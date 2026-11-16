@@ -39,7 +39,7 @@ use crate::error::{ApiError, ApiResult};
 const SWITCH_STEP: &str = "apply_bundle_switch";
 
 /// One declared bundle, as the surface shows it.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ModelBundleView {
     pub id: String,
     pub label: String,
@@ -87,7 +87,7 @@ impl ModelBundleView {
 /// The record in force. `id`/`label` are `None` when the marked agent record
 /// is not one of the declared bundles — the surface says «не объявлена в
 /// конфиге» instead of borrowing the nearest label.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ActiveBundleView {
     pub id: Option<String>,
     pub label: Option<String>,
@@ -109,7 +109,7 @@ pub struct ActiveBundleView {
 
 /// ONE status field (REQ-MS-06): «живая», «не работает», «не доказано»,
 /// «неизвестно» — never two indicators at once.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BundleStatusView {
     /// `live` | `not_working` | `not_proven` | `unknown` | `not_selected`.
     pub state: String,
@@ -165,7 +165,7 @@ impl BundleStatusView {
 
 /// One history row of the bundle surface — a whitelisted projection of the
 /// stored event payload (keys, tokens and base_url cannot appear).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ModelEventView {
     pub at: Timestamp,
     pub kind: String,
@@ -188,7 +188,7 @@ pub struct ModelEventView {
 
 /// A run in flight: task, agent, start. Running rows never decide status —
 /// they are listed so the operator sees the switch's blast radius.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RunningBundleRow {
     pub execution_id: String,
     pub task_id: String,
@@ -199,7 +199,7 @@ pub struct RunningBundleRow {
 /// The refusal banner (REQ-MS-06): shown only when the status is
 /// `not_working`; the suggestion is a bundle with the latest FRESH successful
 /// probe — and it is never applied by itself.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FailuresBanner {
     pub code: String,
     pub text: String,
@@ -207,7 +207,7 @@ pub struct FailuresBanner {
 }
 
 /// THE snapshot — one call, one object (REQ-MS-07).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ModelSnapshot {
     pub snapshot_at: Timestamp,
     pub active: Option<ActiveBundleView>,
@@ -224,7 +224,7 @@ pub struct ModelSnapshot {
 }
 
 /// One probe as the surface returns it.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProbeView {
     pub bundle_id: String,
     pub verdict: String,
@@ -276,7 +276,7 @@ pub struct BundleFormInput {
 /// the driver that chooses its provider itself, and the factory probe policy
 /// the form STARTS from (ASM-5: a starting value, never a substitute for an
 /// empty input).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BundleFormView {
     pub drivers: Vec<String>,
     pub self_provider_driver: String,
@@ -289,7 +289,7 @@ pub struct BundleFormView {
 /// The window prints `id` VERBATIM: `bundle_id_from_label` lives in the
 /// store and is never mirrored on the client — one source, so the id shown
 /// in the form is by construction the id the save writes.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BundleHandleView {
     /// `""` when the label carries no usable latin characters; a create
     /// refuses that label with «выберите другое имя».
@@ -297,7 +297,7 @@ pub struct BundleHandleView {
 }
 
 /// The answer of one applied bundle mutation.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BundleMutationView {
     /// `created` | `updated` | `deleted`.
     pub outcome: String,
@@ -316,7 +316,7 @@ pub struct BundleMutationView {
 
 /// The switch answer. `outcome` is `applied` or `refused_probe`; every other
 /// refusal is a typed `ApiError` raised BEFORE any event is written.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SwitchResultView {
     pub outcome: String,
     pub bundle_id: String,

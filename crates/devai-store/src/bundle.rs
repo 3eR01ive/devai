@@ -84,7 +84,7 @@ pub struct BundleCounts {
     pub dependencies: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ImportOutcome {
     pub task_id: Id,
     pub imported_artifacts: usize,

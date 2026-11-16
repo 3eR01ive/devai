@@ -224,7 +224,7 @@ impl Api {
 /// Улики платформы лежат в `<home>/evidence/<task>/<execution>/role_stdout.txt`;
 /// читаем ХВОСТ с потолком байт, поэтому окно показывает тот же текст, что на
 /// диске, и не пересказывает его.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ExecTranscriptView {
     pub execution: String,
     pub task: String,
@@ -278,7 +278,7 @@ fn tail_text(p: &std::path::Path) -> (String, u64, bool) {
 }
 
 /// Один файл рабочего дерева прогона: как git его видит ПРЯМО СЕЙЧАС.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveFileView {
     pub path: String,
     /// Буква состояния из `git status --porcelain` (M/A/D/R/??).
@@ -290,7 +290,7 @@ pub struct LiveFileView {
 /// Что происходит в рабочем дереве задачи во время прогона. Отчёты и диффы
 /// показывают КОММИТНУТОЕ (baseline..tip), а пока роль работает, её правки ещё
 /// не закоммичены — и окно их не видело вовсе.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveWorktreeView {
     pub task: String,
     pub worktree: Option<String>,
@@ -304,7 +304,7 @@ pub struct LiveWorktreeView {
 }
 
 /// Дифф одного файла живого дерева (незакоммиченные правки).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveDiffView {
     pub path: String,
     pub diff: String,

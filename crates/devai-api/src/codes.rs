@@ -37,6 +37,24 @@ pub const HOMES_REGISTRY_CORRUPT: &str = "homes_registry_corrupt";
 /// boundary needs a registry-IO token distinct from a parse refusal).
 pub const HOMES_REGISTRY_UNAVAILABLE: &str = "homes_registry_unavailable";
 
+// ---- the server plane (REQ-SRV-01..05) ----
+//
+// The tokens of the `devai demon` boundary. They are PART of the published
+// vocabulary because a client branches on them, and every client must branch
+// the same way: the window, the phone and the console see one refusal.
+/// No server is listening: a client says so and names `devai demon`; it
+/// never opens the home itself (REQ-SRV-02 AC1/AC3, REQ-SRV-05 AC1).
+pub const NO_SERVER: &str = "no_server";
+/// The server was started with read scope: a Mutation-class operation is
+/// refused BY THE SERVER, whatever client asked (REQ-SRV-04 AC1).
+pub const READ_ONLY_SERVER: &str = "read_only_server";
+/// The named operation is not in the published registry — the call is
+/// rejected instead of being guessed at (REQ-SRV-03 AC2).
+pub const UNKNOWN_OPERATION: &str = "unknown_operation";
+/// The operation is published but this server build has no route for it yet
+/// (an honest gap, never a silent success).
+pub const NOT_IMPLEMENTED: &str = "not_implemented";
+
 /// Classify the machine code of a failed OBSERVATION OPEN into the homes
 /// vocabulary (R2 quality return, rel/error-context: the probe used to
 /// flatten every cause into `Option<String>`, so a consumer could only see

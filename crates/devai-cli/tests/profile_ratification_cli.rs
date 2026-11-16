@@ -19,6 +19,7 @@ fn devai(home: &Path, args: &[&str]) -> String {
 /// leaked the marker into a "human" call would silently exercise the role
 /// door instead of the operator's.
 fn run(home: &Path, args: &[&str], role_session: bool, expect_success: bool) -> String {
+    common::ensure_server(home);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_devai"));
     cmd.arg("--home")
         .arg(home)
@@ -396,3 +397,5 @@ fn profile_help_snapshot_has_no_drift() {
         );
     }
 }
+
+mod common;

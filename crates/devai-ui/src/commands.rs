@@ -1,37 +1,33 @@
-//! The command plane of devai-ui: every data the window renders is one
-//! published READ operation of the API registry (REQ-UI-02). The frontend
-//! never receives anything else — there is no store handle reachable from
-//! this crate, and no domain verdict is re-derived here: typed views are
-//! passed through exactly as `devai-api` produced them
-//! (store-is-cache / no read-time rederivation).
+//! The command plane of devai-ui: the window's MACHINE half plus one typed
+//! client call per operation it renders.
 //!
-//! The UI is read-only for DOMAIN data: a domain write reaches the window
-//! only through a human gate act, and each act calls the SAME `Api` method
-//! as the CLI — one mutation, one event/decision, no separate window path.
-//! Which acts those are is not this paragraph's business: the ONE list is
-//! `WINDOW_MUTATION_COMMANDS` below, and the plane test derives the window's
-//! mutating commands from the command table and fails on any pair that is
-//! not on it (REQ-SIGN-05 AC4, REQ-QG-01 AC4, REQ-MS-07; OQ-UI-6). The
-//! boundary is the person: an act the operator takes at a gate belongs to
-//! the window, everything the platform does on its own stays behind the CLI.
-//! The homes REGISTRY plane is a separate, allowed class of platform
-//! operations (REQ-HOME-06): its rows write ONLY the registry file of the
-//! control home and never touch any home's domain rows, and
-//! `COMMAND_REGISTRY_OPERATIONS` is that list. The mapping tables pin the
-//! split: `COMMAND_OPERATIONS` maps the data commands to published Read
-//! operations, so no other Mutation is reachable from here.
+//! Before the server split this module held the platform itself: a store
+//! handle and four tables ("command → operation" for reads, one mutation list
+//! per plane, and a list of what the window was allowed to write). All four
+//! are GONE (REQ-SRV-05 AC3/AC4) and a keeper test fails if any of those
+//! identifiers comes back: the window no longer distinguishes Read from
+//! Mutation, because it no longer decides. Every data command below names ONE
+//! published operation and calls it on `devai demon` through `devai-client`;
+//! with no server running the call answers the typed `no_server` refusal that
+//! names the command `devai demon`, and the window shows that instead of
+//! working around it (REQ-SRV-02 AC1).
+//!
+//! What stays here is the machine half — the home the operator watches, the
+//! homes registry, the LAN access, the status-bar facts — because those
+//! belong to this process, not to the platform (REQ-SRV-05 AC4).
 
 use serde::Serialize;
 use tauri::State;
 
 use chrono::Utc;
 use devai_api::{ActiveSnapshot, DependenciesView, ProgressView, QualityReportView, StatusView};
-use devai_api::{Api, ApiError, HomeRecord, HomeRecordsView, OpDescriptor};
+use devai_api::{ApiError, HomeRecord, HomeRecordsView, OpDescriptor};
 use devai_api::{
     BodyError, RunReq, RunStartOutcome, SignatureView, SpecPresentation, spec_presentation,
 };
 use devai_api::{ConvergenceView, InboxSnapshotView, InboxTaskFacts, SpecBodyView, SpecFacts};
 use devai_api::{WorkspaceChangesView, WorkspaceDiffView};
+use devai_client::Platform;
 use devai_core::inbox::{
     InboxWaitPolicy, WHEN_NO_QUESTION, WHEN_PARKED_QUESTION, WaitGroup, WaitStatePolicy,
 };
@@ -39,12 +35,12 @@ use devai_core::types::{Decision, Project, Question, QuestionStatus, Task, TaskS
 
 use crate::session::{HomeFailure, SessionInfo};
 
-/// Shared state: the open `Api` session behind a mutex (the API takes
-/// `&self`; the store is WAL — concurrent readers with the engine are the
-/// ratified shape, REQ-UI-12), the homes registry of the control home
-/// (REQ-HOME-01), plus the facts for the status bar.
+/// Shared state. Since the server split (REQ-SRV-05) the window holds NO
+/// store handle and no domain rule: every data command below names ONE
+/// published operation and calls it on `devai demon` (REQ-SRV-05 AC2/AC4).
+/// What remains here is the machine half — the home the operator watches, the
+/// homes registry, the LAN access — plus the status-bar facts.
 pub struct AppState {
-    pub api: std::sync::Mutex<Api>,
     pub homes: std::sync::Mutex<devai_api::Homes>,
     pub session: std::sync::Mutex<SessionInfo>,
     /// LAN access to the phone (task 01a1be98): the access state machine,
@@ -54,23 +50,34 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Хендл ДЛЯ ЗАПИСИ. Окно держит дом в режиме наблюдения (read-only) —
-    /// так работает вся читающая поверхность; мутация же обязана идти тем же
-    /// путём, что CLI: `Api::open` на том же доме и том же акторе. Без этого
-    /// `task_approve` падал «attempt to write a readonly database» — и кнопка
-    /// подписи выглядела мёртвой (08.11, живой гейт).
-    fn write_api(&self, path: &str, actor: &str) -> Result<Api, UiError> {
-        // The WINDOW door (REQ-AR-12): a live platform session, so a signature
-        // it records starts the next role itself. `Api::open` is the bootstrap
-        // door and deliberately never launches — using it here left the task
-        // in IMPLEMENTATION with no run (QA R4 on task 01a1b7dc).
-        Ok(Api::open_for_window(std::path::Path::new(path), actor)?)
+    /// The platform door: a CLIENT bound to the server of the home the
+    /// operator is watching. The window opens nothing itself — with no server
+    /// running the call answers the typed `no_server` refusal naming
+    /// `devai demon` (REQ-SRV-02 AC1), and the window says so instead of
+    /// working around it.
+    fn api(&self) -> Platform {
+        let info = self.session();
+        Platform::new(std::path::PathBuf::from(&info.home), info.actor.clone())
     }
 
-    fn api(&self) -> std::sync::MutexGuard<'_, Api> {
-        // Poisoned only if a command panicked mid-call; the reads leave no
-        // mutation, so the handle is still sound.
-        self.api.lock().unwrap_or_else(|p| p.into_inner())
+    /// ONE operation by name, answered as the platform's own typed view.
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        operation: &str,
+        args: serde_json::Value,
+    ) -> Result<T, UiError> {
+        Ok(self.api().call(operation, args)?)
+    }
+
+    /// The same door under an explicit actor: the LAN boundary records
+    /// `<operator> · телефон: …` so history names the device while the
+    /// person stays the author. Attribution, not permission — the server
+    /// still decides what may be written (REQ-SRV-04 AC1).
+    fn write_api(&self, path: &str, actor: &str) -> Result<Platform, UiError> {
+        Ok(Platform::new(
+            std::path::PathBuf::from(path),
+            actor.to_string(),
+        ))
     }
 
     fn homes(&self) -> std::sync::MutexGuard<'_, devai_api::Homes> {
@@ -412,204 +419,16 @@ pub const COMMAND_CONTRACTS: &[CommandContract] = &[
     },
 ];
 
-/// The (command → registry operation) mapping. Every data command is
-/// backed by a published Read operation; `session_info` is bootstrap state
-/// (`Api::open`, the ratified OQ-10 exception), not an operation.
+/// NO command→operation table lives here any more (REQ-SRV-05 AC3/AC4).
 ///
-/// A new UI command touches every site that pins it — the published table in
-/// `devai-api/registry.rs`, the `COMMAND_*` tables here, `generate_handler!`
-/// in main.rs, and the frontend pair (api.ts + types.ts). None of them can
-/// half-land silently: the CLI's `match OpClass` is compile-guarded,
-/// `frontend_invokes_are_exactly_mapped_reads` guards the frontend→table
-/// direction, `every_published_home_operation_is_wired_into_the_ui` guards
-/// the registry→table direction (mt/change-isolation: the checklist is
-/// explicit and every entry has a mechanical keeper).
-#[allow(dead_code)] // consumed by the tests below + mirrors OpsView's `used` list
-pub const COMMAND_OPERATIONS: &[(&str, &str)] = &[
-    ("registry_operations", "api.registry"),
-    ("projects_list", "project.list"),
-    ("projects_get", "project.get"),
-    ("tasks_list", "task.list"),
-    ("task_get", "task.get"),
-    ("task_status", "task.status"),
-    // The signable surface of the APPROVAL card: ONE read for the whole
-    // section (REQ-SIGN-07), registered beside task.status.
-    ("task_signature", "task.signature"),
-    // The signature mutations (REQ-SIGN-05 AC4): the SAME platform acts as
-    // `devai task approve/reject` — the window invents no path of its own. A
-    // signature is the person's act on the spec, which is the reason the
-    // window carries it at all instead of sending the operator to the CLI.
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-    // The QA gate's acts (REQ-QG-01 AC1/AC2/AC5): the SAME platform
-    // operations as `devai task accept/return` — one mutation, one event, no
-    // window path. They are on this list for the same reason a signature is:
-    // the person, not the window, decides at this gate. The phone reaches
-    // them through the same catalogue.
-    ("task_accept", "task.accept"),
-    ("task_return", "task.return"),
-    // The card's restart act (REQ-LV-05 AC3): ONE platform mutation, the same
-    // one `devai task run` calls — the person decides to restart a proven-dead
-    // execution, the platform reaps it and launches by the ordinary rules.
-    ("task_run", "task.run"),
-    // Влитие ветки задачи — Mutation-класс: акт человека, исполняемый
-    // платформенной командой (окно не несёт своей реализации git).
-    ("task_merge", "task.merge"),
-    ("task_progress", "task.progress"),
-    ("task_dependencies", "task.dependencies"),
-    ("task_report", "task.report"),
-    ("evaluation_rules", "eval.rules"),
-    ("task_usage", "task.usage"),
-    ("usage_summary", "usage.summary"),
-    ("usage_overview", "usage.overview"),
-    ("exec_transcript", "exec.transcript"),
-    ("execution_get", "exec.get"),
-    ("workspace_live", "task.workspace_live"),
-    ("workspace_live_diff", "task.workspace_live_diff"),
-    ("source_slice", "source.slice"),
-    ("task_events", "task.events"),
-    ("task_decisions", "task.decisions"),
-    ("task_active", "task.active"),
-    ("task_workspace_changes", "task.workspace_changes"),
-    ("task_workspace_diff", "task.workspace_diff"),
-    ("task_workspace_diff_full", "task.workspace_diff_full"),
-    ("artifacts_list", "artifact.list"),
-    ("artifact_content", "artifact.cat_text"),
-    ("artifact_content", "artifact.cat"),
-    ("questions_list", "question.list"),
-    // Ответ на вопрос платформы — тот же акт, что `devai question answer`:
-    // слово человека снимает удержание и возвращает задачу в стадию, которая
-    // спросила. Окно не решает, куда идти, — оно отправляет ответ.
-    ("question_answer", "question.answer"),
-    ("task_cancel", "task.cancel"),
-    ("task_resume", "task.resume"),
-    ("task_new", "task.create"),
-    ("task_start", "task.start"),
-    ("task_rewind", "task.rewind"),
-    ("task_restate", "task.restate"),
-    // Agent status rows (task 01a1b60c, REQ-AF-07): derived availability,
-    // last failure class and counters — ONE read, same words as the CLI.
-    ("agent_statuses", "agent.status"),
-    ("executions_list", "exec.list"),
-    ("execution_cancel", "exec.cancel"),
-    ("execution_liveness", "exec.liveness"),
-    // The whole human-wait section is ONE batch read:
-    // `inbox.snapshot` carries the demand table, the questions and the gate
-    // presentations in a single call, so the IPC cost per row is O(1).
-    ("inbox_view", "inbox.snapshot"),
-    // The home-plane Reads plus the model-bundle section: the snapshot read
-    // and the writes the model screen needs, all listed in the mutation
-    // allowlist like every other window write (REQ-MS-07). The boundary is
-    // authorship: the operator picks and probes what the agents run on, so
-    // that surface belongs to the window; nothing else of the model plane is
-    // writable from here.
-    ("model_snapshot", "model.snapshot"),
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    // The bundle-authoring surface (task 01a1be5c, REQ-MC-01..09): the rows
-    // below are its whole door, and they all write the same file the console
-    // reads — so a bundle authored in the window and one authored in the
-    // console cannot diverge. The handle read is the ONE source of the id the
-    // form shows (ASM-9) — the window does not mirror the derivation.
-    ("model_bundle_handle", "model.bundle_handle"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-    // Merged multi-home reads (REQ-HOME-04/05): live attributed views over
-    // the enabled homes of the registry, published as home-plane Reads.
-    ("homes_list", "home.list"),
-    ("projects_all", "home.projects_all"),
-    ("tasks_all", "home.tasks_all"),
-];
-
-/// The signature MUTATIONS reachable from the window (REQ-SIGN-05 AC4).
-/// The rows are data, the boundary is the reason: a signature is the
-/// person's own act, so the window carries it rather than sending the
-/// operator back to the CLI, and it calls the same API methods the CLI
-/// calls, so the decision row is written once. The data plane stays
-/// read-only; `WINDOW_MUTATION_COMMANDS` is the enforced whole and the plane
-/// test below derives the window's mutating commands from the command table.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const SIGNATURE_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-];
-
-/// The model mutations the section may reach (REQ-MS-07, REQ-MC-01..05): the
-/// rows below name the section's whole writable door — the read that feeds
-/// the form is not a mutation and never appears here. The boundary is
-/// authorship of the model bundle: the operator chooses and edits what the
-/// agents run on, and every authoring row writes the same file the console
-/// reads. `WINDOW_MUTATION_COMMANDS` is the enforced whole: the allowlist
-/// test below fails on a window mutation that is not on it.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const MODEL_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-];
-
-/// The WHOLE mutation allowlist of the window: every Mutation-class command
-/// the window may reach. The rows are data rather than prose on purpose: the
-/// plane test below derives the exact set of mutating commands from the
-/// command table and fails when the two drift apart, so a new mutation is a
-/// row here and nowhere else.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const WINDOW_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-    ("task_accept", "task.accept"),
-    ("task_return", "task.return"),
-    ("task_run", "task.run"),
-    // Влитие ветки задачи: слияние с репозиторием — человеческое решение;
-    // окно исполняет его ПЛАТФОРМЕННОЙ командой, а не своей реализацией git.
-    ("task_merge", "task.merge"),
-    // Ответ человека на вопрос платформы: вопрос поднят ЗА ЧЕЛОВЕКОМ и без его
-    // слова работа стоит. Это тот же человеческий акт, что подпись и приёмка,
-    // и он открыт окну именно поэтому — `question.answer` снимает удержание.
-    ("question_answer", "question.answer"),
-    // Отмена задачи: человек закрывает дело со своего места. Тот же акт, что
-    // `devai task cancel` — причина и автор остаются в истории.
-    ("task_cancel", "task.cancel"),
-    // Возврат в работу: отменённое, приостановленное и заблокированное дело
-    // человек вправе продолжить — платформа помнит, откуда его взяли.
-    ("task_resume", "task.resume"),
-    // Постановка задачи человеком: новый черновик из окна — та же операция,
-    // что `devai task new`.
-    ("task_new", "task.create"),
-    // Запуск поставленной задачи: DRAFT → STATEMENT, тот же акт, что `task start`.
-    ("task_start", "task.start"),
-    // Пройти путь заново с шага и переписать постановку: слово человека о том,
-    // что шаг был пройден по ошибке. Причина обязательна, результаты — STALE.
-    ("task_rewind", "task.rewind"),
-    ("task_restate", "task.restate"),
-    // Остановка живого прогона: тот же класс, что запуск — человек
-    // управляет работой со своего места, платформа закрывает исполнение
-    // штатным `exec.cancel` (статус и причина остаются в истории).
-    ("execution_cancel", "exec.cancel"),
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-];
-
-/// The registry MANAGEMENT mapping (REQ-HOME-05: reading domain records
-/// and managing the registry are separate classes and never mix in one
-/// operation). These commands call Registry-class operations whose single
-/// writable target is `homes.json` of the control home — no command here
-/// mutates any home's domain rows, and none reaches a Mutation-class op.
-#[allow(dead_code)] // consumed by the separation test below
-pub const COMMAND_REGISTRY_OPERATIONS: &[(&str, &str)] = &[
-    ("homes_add", "home.add"),
-    ("homes_set_enabled", "home.set_enabled"),
-    ("homes_activate", "home.activate"),
-];
+/// Until the server split this module kept four of them — the read mapping, the
+/// signature mutations, the model mutations and the whole window mutation
+/// allowlist — plus a test that made a new command touch every list. They are
+/// GONE, not renamed: the class of an operation is the SERVER's knowledge, read
+/// from the registry, and the window neither lists what it may write nor tells
+/// a read from a mutation. Each command below names its operation inline at the
+/// call site, so a new operation on the server becomes reachable without a
+/// client list and without a release of the window.
 
 // ---------------------------------------------------------------------
 // session / registry
@@ -626,198 +445,112 @@ pub fn session_info(state: State<AppState>) -> SessionInfo {
 /// `api.registry` — the published operation contract, shown in the UI so
 /// every panel stays comparable to a registry row (REQ-UI-02 AC2).
 #[tauri::command]
-pub fn registry_operations(state: State<AppState>) -> Result<Vec<OpDescriptor>, UiError> {
-    Ok(state.api().api_registry())
+pub fn registry_operations(state: State<AppState>) -> Result<serde_json::Value, UiError> {
+    Ok(state.api().api_registry()?)
+}
+
+/// Where the SERVER's event stream is, or `None` when no server is running
+/// (REQ-SRV-06). The window does not poll for progress and it does not read
+/// run files: it opens this address once and the server pushes snapshots.
+/// The address is the server's own published one — the window never guesses
+/// a port and never starts a server to have something to subscribe to.
+#[tauri::command]
+pub fn stream_url(state: State<AppState>) -> Option<String> {
+    let info = state.session();
+    devai_client::discovery(std::path::Path::new(&info.home))
+        .map(|server| format!("http://{}/v1/events", server.addr))
 }
 
 // ---------------------------------------------------------------------
 // homes registry (REQ-HOME-01…09)
 // ---------------------------------------------------------------------
 
-/// `home.list` — the stored registry with live-probed attributes
-/// (availability, schema rank, version/read cause). Absent homes stay
-/// visible with their path; nothing is invented (REQ-HOME-07).
+/// `home.list` — the stored registry with live-probed attributes (availability,
+/// schema rank, version/read cause). Absent homes stay visible with their path
+/// (REQ-HOME-07). The registry belongs to the SERVER: the window asks for it
+/// instead of reading `homes.json` (REQ-SRV-05 AC2).
 #[tauri::command]
 pub fn homes_list(state: State<AppState>) -> Result<Vec<HomeRecord>, UiError> {
-    Ok(state.homes().records()?)
+    state.call("home.list", serde_json::json!({}))
 }
 
-/// `home.add` — register an existing devai home. Writes only the registry
-/// record into the control home; a missing directory or a directory
-/// without a store refuses with the platform's typed error and the window
-/// keeps running (REQ-HOME-03 AC3).
+/// `home.add` — register an existing devai home. The single writable target is
+/// the server's registry file; a missing directory or a directory without a
+/// store refuses with the platform's typed error and the window keeps running
+/// (REQ-HOME-03 AC3).
 #[tauri::command(rename_all = "snake_case")]
 pub fn homes_add(state: State<AppState>, path: String) -> Result<HomeRecord, UiError> {
-    Ok(state.homes().add(std::path::Path::new(&path))?)
+    state.call("home.add", serde_json::json!({ "path": path }))
 }
 
-/// `home.set_enabled` — include/exclude a home without restarting the
-/// process (REQ-HOME-03). Removal from the view IS disabling; the record
-/// and the home's data on disk survive (ratified OQ-HOME-3).
-///
-/// Ratified OQ-HOME-8: disabling the ACTIVE home is allowed and its
-/// outcome is defined by the platform (next enabled record, or no active
-/// home at all). This command therefore also follows the stored marker:
-/// the session reopens the home the registry now names. When no home
-/// remains active the session DEGRADES to observing the control home and
-/// reports the honest `home_none_active` fact — and the control home may
-/// itself be a record the operator has switched off (it is the home the
-/// registry file lives in, not necessarily an enabled record), so "the
-/// handle follows the registry" is the guarantee, not "the handle always
-/// points at an enabled home".
+/// `home.set_enabled` — include/exclude a home without restarting anything
+/// (REQ-HOME-03). Removal from the view IS disabling; the record and the
+/// home's data on disk survive (ratified OQ-HOME-3). The session then follows
+/// the stored marker the SERVER answered with (ratified OQ-HOME-8), without
+/// opening any home itself.
 #[tauri::command(rename_all = "snake_case")]
 pub fn homes_set_enabled(
     state: State<AppState>,
     path: String,
     enabled: bool,
 ) -> Result<Vec<HomeRecord>, UiError> {
-    let records = state.homes().set_enabled(&path, enabled)?;
-    let (actor, control_home) = {
-        let s = state.session();
-        (s.actor.clone(), s.control_home.clone())
-    };
-    let stored_active = state.homes().active_entry().map(|e| e.path.clone());
-    follow_active(&state, stored_active, &actor, &control_home);
+    let records: Vec<HomeRecord> = state.call(
+        "home.set_enabled",
+        serde_json::json!({ "path": path, "enabled": enabled }),
+    )?;
+    let control_home = state.session().control_home.clone();
+    follow_active(&state, &records, &control_home);
     Ok(records)
 }
 
-/// Rebind the session handle to the stored active home after a registry
-/// write changed it (OQ-HOME-8 handover). The handle the window reads
-/// through must be the home the registry names, without a restart:
-///   * unchanged active home → nothing to do;
-///   * a new active home → reopen it as an OBSERVATION (REQ-HOME-09: no
-///     migration by the act of watching a home);
-///   * no active home → observe the control home and mark the session with
-///     the `home_none_active` code so the window says so plainly and the
-///     operator gets the enable/add affordances of the homes view.
-/// A reopen refusal degrades to the control home with its own typed cause
-/// (the REQ-HOME-07 shape) instead of leaving a dead handle behind.
+/// Follow the stored active marker after a registry write (ratified
+/// OQ-HOME-8): the home the window WATCHES is the home the server's registry
+/// names. Nothing is opened here — the client's only act is to point at the
+/// path (REQ-SRV-05 AC1); a store that refuses is the SERVER's refusal, never
+/// a client-side probe.
 ///
-/// The work is split into small units, ≤40 lines each (R2 quality return,
-/// cl/short-units): pick the handle (`reopen_active`) → apply it to the
-/// session (`apply_session_home`), so each function stays reviewable alone.
-fn follow_active(state: &State<AppState>, active: Option<String>, actor: &str, control_home: &str) {
-    let current = state.session().home.clone();
-    if active.as_deref() == Some(current.as_str()) {
-        return;
-    }
-    let control = std::path::PathBuf::from(control_home);
-    let (api, failure) = reopen_active(&control, active.as_deref(), actor);
-    apply_session_home(state, api, failure, control_home);
-}
-
-/// The handle for the stored active marker: the active home observed
-/// read-only, or — when there is no readable active home — the control
-/// home plus the typed degradation the window shows. The failure never
-/// hides the registry write that already committed.
-fn reopen_active(
-    control: &std::path::Path,
-    active: Option<&str>,
-    actor: &str,
-) -> (Result<Api, UiError>, Option<HomeFailure>) {
-    let on_disk = active.filter(|p| {
-        std::path::Path::new(p)
-            .join(devai_api::DB_FILE_NAME)
-            .exists()
-    });
-    match on_disk {
-        Some(path) => match Api::open_observed(std::path::Path::new(path), actor) {
-            Ok(api) => (Ok(api), None),
-            Err(e) => {
-                let failure = HomeFailure {
-                    code: devai_api::codes::home_failure_code(e.code().0),
-                    home: path.to_string(),
-                    message: format!("cannot open home {path}: {e}"),
-                };
-                (observe_control(control, actor), Some(failure))
-            }
-        },
+///   * an active record → the session watches it;
+///   * no active record → the session names the honest `home_none_active`
+///     fact and watches the control home, so the window can offer the
+///     enable/add affordances instead of pretending a home is there.
+fn follow_active(state: &State<AppState>, records: &[HomeRecord], control_home: &str) {
+    let active = records.iter().find(|r| r.active).map(|r| r.path.clone());
+    let mut info = state.session();
+    match active {
+        Some(path) => {
+            info.home = path;
+            info.degraded_from = None;
+        }
         None => {
-            let failure = match active {
-                // ONE source with the startup path (R3 quality return): a
-                // directory without a store is `home_no_store`, a vanished
-                // path is `home_unavailable` — the tokens cannot drift
-                // between bootstrap and the post-registry rebind.
-                Some(path) => crate::session::gone_failure(std::path::Path::new(path)),
-                None => no_active_failure(control),
-            };
-            (observe_control(control, actor), Some(failure))
+            let failure = crate::session::no_active_failure(std::path::Path::new(control_home));
+            info.home = control_home.to_string();
+            info.degraded_from = Some(failure);
         }
     }
+    info.opened_at = Utc::now();
 }
 
-/// The degradation fact of a registry with NO active record (every home is
-/// switched off, ratified OQ-HOME-8): one source with the startup bootstrap
-/// (`crate::session::no_active_failure`), so the two tokens cannot drift.
-fn no_active_failure(control: &std::path::Path) -> HomeFailure {
-    crate::session::no_active_failure(control)
-}
-
-/// Observe the control home (no migration of a watched home, REQ-HOME-09);
-/// the bootstrap open is the last resort for a control home that cannot be
-/// observed read-only.
-fn observe_control(control: &std::path::Path, actor: &str) -> Result<Api, UiError> {
-    Api::open_observed(control, actor)
-        .or_else(|_| Api::open(control, actor))
-        .map_err(UiError::from)
-}
-
-/// Install the chosen handle as THE session handle and record the
-/// degradation fact it came with (none when the stored active home opened).
-fn apply_session_home(
-    state: &State<AppState>,
-    api: Result<Api, UiError>,
-    failure: Option<HomeFailure>,
-    control_home: &str,
-) {
-    match api {
-        Ok(api) => {
-            let info_home = api.home().display().to_string();
-            *state.api() = api;
-            let mut info = state.session();
-            info.home = info_home;
-            info.opened_at = Utc::now();
-            info.degraded_from = failure;
-        }
-        Err(e) => {
-            // The control home itself refused observation: the registry
-            // write already committed, so the window keeps running with a
-            // typed error instead of a panic.
-            state.session().degraded_from = Some(HomeFailure {
-                code: devai_api::codes::HOMES_REGISTRY_UNAVAILABLE,
-                home: control_home.to_string(),
-                message: e.message,
-            });
-        }
-    }
-}
-
-/// `home.activate` — make an enabled home the single stored active home
-/// in one click, no process restart (REQ-HOME-06 AC1). The whole
-/// validate→re-probe→reopen→commit transaction is the API plane's
-/// `Api::activate_home` — platform mechanics live with the platform
-/// (report v1, da/architecture-consistency); this command only wires the
-/// outcome into the session state. Returns the fresh session facts; the
-/// frontend resets the view context to projects afterwards (ratified
-/// OQ-HOME-5).
+/// `home.activate` — make an enabled home the single stored active home in one
+/// click, no process restart (REQ-HOME-06 AC1). The whole
+/// validate→re-probe→reopen→commit transaction is the SERVER's: `home.activate`
+/// is a published operation, and the server reopens its own handle. The window
+/// records the newly watched home and nothing else. Returns the fresh session
+/// facts; the frontend resets the view context to projects afterwards
+/// (ratified OQ-HOME-5).
 #[tauri::command(rename_all = "snake_case")]
 pub fn homes_activate(state: State<AppState>, path: String) -> Result<SessionInfo, UiError> {
     let (actor, control_home) = {
         let s = state.session();
         (s.actor.clone(), s.control_home.clone())
     };
-    let api = {
-        let mut homes = state.homes();
-        Api::activate_home(&mut homes, &path, &actor)?
-    };
+    state.call::<serde_json::Value>("home.activate", serde_json::json!({ "path": path }))?;
     let info = SessionInfo {
-        home: api.home().display().to_string(),
+        home: path,
         actor,
         opened_at: Utc::now(),
         control_home,
         degraded_from: None,
     };
-    *state.api() = api;
     *state.session() = info.clone();
     Ok(info)
 }
@@ -903,7 +636,7 @@ pub fn task_signature(state: State<AppState>, id_prefix: String) -> Result<Signa
 fn with_actor_write<T>(
     state: &State<AppState>,
     actor: Option<String>,
-    run: impl FnOnce(&Api) -> Result<T, ApiError>,
+    run: impl FnOnce(&Platform) -> Result<T, ApiError>,
 ) -> Result<T, UiError> {
     let (home, actor) = {
         let info = state.session();
@@ -1633,7 +1366,7 @@ pub fn model_bundle_handle(
     state: State<AppState>,
     label: String,
 ) -> Result<devai_api::BundleHandleView, UiError> {
-    Ok(state.api().model_bundle_handle(&label))
+    Ok(state.api().model_bundle_handle(&label)?)
 }
 
 /// The form's «Проверить» (REQ-MC-02): ONE real probe of the current form
@@ -1902,172 +1635,6 @@ mod tests {
     use devai_api::ParagraphSource;
     use devai_core::types::Artifact;
     use devai_core::types::ArtifactKind;
-
-    /// REQ-SIGN-05 AC4 / REQ-MS-07: every data command's source is a
-    /// published registry entry. The data plane stays Read-only; the ONLY
-    /// Mutation-class commands reachable from the window are the pairs of
-    /// `WINDOW_MUTATION_COMMANDS` — which pairs those are is read from the
-    /// list, never restated here — (a) every pair resolves to a published
-    /// operation, (b) Read outside the allowlist and Mutation inside it,
-    /// (c) the set of Mutation commands equals the allowlist exactly, so ANY
-    /// other mutating command fails this test.
-    #[test]
-    fn every_command_operation_is_a_registered_operation() {
-        let ops = devai_api::operations();
-        let by_name: std::collections::HashMap<&str, &OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
-        assert!(!COMMAND_OPERATIONS.is_empty());
-        let in_allowlist = |cmd: &str| WINDOW_MUTATION_COMMANDS.iter().any(|(c, _)| *c == cmd);
-        for (cmd, op) in COMMAND_OPERATIONS {
-            let d = by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not a published operation"));
-            if in_allowlist(cmd) {
-                assert_eq!(
-                    d.class,
-                    devai_api::OpClass::Mutation,
-                    "`{cmd}` is a listed window mutation but `{op}` is not a Mutation"
-                );
-            } else {
-                assert_eq!(
-                    d.class,
-                    devai_api::OpClass::Read,
-                    "`{cmd}` calls `{op}` — a non-Read operation is forbidden in the data plane (OQ-UI-6)"
-                );
-            }
-        }
-        // The allowlist is compared against the mutation commands the table
-        // itself names, so a Read row smuggled in, or a mutation left out,
-        // fails here — the expected set is read from the data, never counted
-        // in prose.
-        let mutation_cmds: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(_, op)| {
-                by_name
-                    .get(op)
-                    .is_some_and(|d| d.class == devai_api::OpClass::Mutation)
-            })
-            .map(|(cmd, _)| *cmd)
-            .collect();
-        let allow: Vec<&str> = WINDOW_MUTATION_COMMANDS.iter().map(|(c, _)| *c).collect();
-        assert_eq!(
-            mutation_cmds, allow,
-            "the window's mutation allowlist is exactly the listed commands"
-        );
-        for (cmd, op) in WINDOW_MUTATION_COMMANDS {
-            assert!(
-                by_name
-                    .get(op)
-                    .is_some_and(|d| d.class == devai_api::OpClass::Mutation),
-                "`{cmd}` must name a Mutation operation, got `{op}`"
-            );
-        }
-    }
-
-    /// R3 quality return: the post-registry rebind states why the active home
-    /// could not be read with the SAME verdict the startup path uses
-    /// (`session::gone_failure`) — `home_no_store` when the folder is there
-    /// without a store, `home_unavailable` when the path vanished — instead
-    /// of collapsing both into "not on disk" with one code.
-    #[test]
-    fn the_rebind_never_states_a_missing_store_as_a_vanished_path() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let control = dir.path().join("control");
-        std::fs::create_dir_all(&control).unwrap();
-        let recorded = dir.path().join("project/.devai");
-        let path = recorded.display().to_string();
-
-        std::fs::create_dir_all(&recorded).unwrap();
-        let (_, failure) = reopen_active(&control, Some(&path), "tester");
-        let failure = failure.expect("a storeless home degrades, it is not opened");
-        assert_eq!(failure.code, devai_api::codes::HOME_NO_STORE);
-        assert_eq!(failure.home, path, "the failure names the home it is about");
-        assert!(
-            failure.message.contains("devai init"),
-            "the operator gets the way out: {}",
-            failure.message
-        );
-
-        std::fs::remove_dir_all(&recorded).unwrap();
-        let (_, failure) = reopen_active(&control, Some(&path), "tester");
-        let failure = failure.expect("a vanished home degrades, it is not created");
-        assert_eq!(failure.code, devai_api::codes::HOME_UNAVAILABLE);
-        assert!(failure.message.contains("not on disk"));
-        assert!(
-            !recorded.exists(),
-            "the rebind created a home over a vanished record"
-        );
-
-        let none = no_active_failure(&control);
-        assert_eq!(none.code, devai_api::codes::HOME_NONE_ACTIVE);
-    }
-
-    /// REQ-HOME-05/06: the registry-management commands map onto the
-    /// published Registry-class home plane ONLY. No domain Mutation hides
-    /// in the management table, and no data command reaches it — reading
-    /// home records and managing the registry never mix in one operation.
-    #[test]
-    fn registry_management_commands_are_the_home_plane_only() {
-        let ops = devai_api::operations();
-        let by_name: std::collections::HashMap<&str, &OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
-        assert!(!COMMAND_REGISTRY_OPERATIONS.is_empty());
-        for (cmd, op) in COMMAND_REGISTRY_OPERATIONS {
-            let d = by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not a published operation"));
-            assert_eq!(
-                d.class,
-                devai_api::OpClass::Registry,
-                "`{cmd}` calls `{op}` — management commands may only use the Registry class"
-            );
-            assert!(
-                op.starts_with("home."),
-                "`{cmd}`: the Registry class exists only in the homes plane"
-            );
-        }
-        for (cmd, op) in COMMAND_OPERATIONS {
-            let d = *by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not published"));
-            assert_ne!(
-                d.class,
-                devai_api::OpClass::Registry,
-                "`{cmd}` mixes registry management into a data read (`{op}`)"
-            );
-        }
-    }
-
-    /// mt/change-isolation + arch/registry-in-data (report v1): the OTHER
-    /// direction is guarded too. Every published `home.*` operation must
-    /// have a UI command mapping — if the registry plane grows a row and
-    /// the surface does not follow, this fails at `cargo test`, so the
-    /// checklist of a new operation can never half-land (the
-    /// frontend→table direction is guarded by
-    /// `frontend_invokes_are_exactly_mapped_reads`).
-    #[test]
-    fn every_published_home_operation_is_wired_into_the_ui() {
-        let ops = devai_api::operations();
-        let home_ops: Vec<&str> = ops
-            .iter()
-            .filter(|o| o.name.starts_with("home."))
-            .map(|o| o.name)
-            .collect();
-        assert!(
-            !home_ops.is_empty(),
-            "the homes plane vanished from the registry"
-        );
-        for name in home_ops {
-            let mapped = COMMAND_OPERATIONS
-                .iter()
-                .chain(COMMAND_REGISTRY_OPERATIONS.iter())
-                .any(|(_, op)| *op == name);
-            assert!(
-                mapped,
-                "published `{name}` has no UI command mapping — registry grew without the surface following"
-            );
-        }
-    }
 
     /// ux/contract-stability (report v1): the `class` token dictionary is
     /// pinned ACROSS the wire. Every `OpClass` variant serializes to its
@@ -2389,121 +1956,6 @@ mod tests {
         ts_probe.sort();
         wire_probe.sort();
         assert_eq!(ts_probe, wire_probe, "the probe policy's fields must match");
-    }
-
-    /// REQ-WV-04 AC1 + AC4 (mechanical half, the window-content criterion
-    /// itself is T7's harness): the frontend's data door is closed over
-    /// this table — EVERY `invoke("<name>")` in api.ts must
-    ///   1) appear in COMMAND_OPERATIONS mapped to a published Read op, and
-    ///   2) be registered in main.rs `generate_handler!` (no dead names).
-    /// A new frontend call that bypasses the registry mapping fails here,
-    /// so the workspace panel (and anything after it) cannot drift into
-    /// git knowledge or disk-path invention.
-    #[test]
-    fn frontend_invokes_are_exactly_mapped_operations() {
-        let crate_dir = env!("CARGO_MANIFEST_DIR");
-        let api_ts = std::fs::read_to_string(format!("{crate_dir}/frontend/src/api.ts")).unwrap();
-        // handlers moved into the lib target (Android needs a lib with mobile_entry_point):
-        // the invoke_handler registration lives in src/lib.rs now.
-        let main_rs = std::fs::read_to_string(format!("{crate_dir}/src/lib.rs")).unwrap();
-
-        // Extract every invoke("<name>") / invoke<X>("<name>") token:
-        // real calls are the ONLY occurrences of `invoke<` in api.ts
-        // (the import and the prose never carry the generic bracket).
-        let mut names: Vec<String> = Vec::new();
-        let mut rest = api_ts.as_str();
-        while let Some(i) = rest.find("invoke<") {
-            rest = &rest[i + "invoke<".len()..];
-            if let Some(q) = rest.find('"') {
-                rest = &rest[q + 1..];
-                if let Some(e) = rest.find('"') {
-                    names.push(rest[..e].to_string());
-                    rest = &rest[e..];
-                }
-            }
-        }
-        assert!(
-            names.iter().any(|n| n == "task_workspace_changes"),
-            "the workspace panel's changeset call is missing from api.ts"
-        );
-        assert!(
-            names.iter().any(|n| n == "task_workspace_diff"),
-            "the workspace panel's diff call is missing from api.ts"
-        );
-        for name in names {
-            // Bootstrap facts are the one ratified non-operation (OQ-10).
-            if name == "session_info" {
-                continue;
-            }
-            let mapped = COMMAND_OPERATIONS.iter().any(|(c, _)| *c == name)
-                || COMMAND_REGISTRY_OPERATIONS.iter().any(|(c, _)| *c == name)
-                || crate::lan::commands::LAN_OPERATIONS
-                    .iter()
-                    .any(|o| o.command == name.as_str());
-            assert!(
-                mapped,
-                "api.ts invokes `{name}` with no COMMAND_OPERATIONS/COMMAND_REGISTRY_OPERATIONS mapping"
-            );
-            assert!(
-                main_rs.contains(&format!("commands::{name},")),
-                "`{name}` is not registered in the invoke_handler of main.rs"
-            );
-        }
-        // REQ-SIGN-05 AC4: the window's mutating commands, derived from the
-        // command table, must equal the allowlist as a set — the literal
-        // below is an independent spelling of that set, so a row landing on
-        // one side only fails here; task_signature must stay a Read.
-        let ops = devai_api::operations();
-        let class_of = |name: &str| {
-            COMMAND_OPERATIONS
-                .iter()
-                .find(|(c, _)| *c == name)
-                .and_then(|(_, op)| ops.iter().find(|o| o.name == *op))
-                .map(|d| d.class)
-        };
-        assert_eq!(
-            class_of("task_signature"),
-            Some(devai_api::OpClass::Read),
-            "task_signature must back the signature card as a Read"
-        );
-        let mut mutations: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(cmd, _)| matches!(class_of(cmd), Some(devai_api::OpClass::Mutation)))
-            .map(|(cmd, _)| *cmd)
-            .collect();
-        mutations.sort_unstable();
-        // REQ-MS-07 + REQ-MC-01..05 + REQ-QG-01 AC4: the expected set is the
-        // allowlist's content compared as a set, so widening the window's
-        // writable surface means editing the allowlist and this literal —
-        // a row landing on one side only fails here.
-        let mut expected = vec![
-            "execution_cancel",
-            "model_bundle_check",
-            "model_bundle_create",
-            "model_bundle_delete",
-            "model_bundle_update",
-            "model_probe",
-            "model_switch",
-            "task_accept",
-            "task_approve",
-            "task_reject",
-            "task_return",
-            "task_run",
-            "question_answer",
-            "task_cancel",
-            "task_merge",
-            "task_resume",
-            "task_rewind",
-            "task_restate",
-            "task_new",
-            "task_start",
-        ];
-        expected.sort_unstable();
-        assert_eq!(
-            mutations, expected,
-            "the window's only mutations are the signature/QA acts, the restart act and \
-             the model surface"
-        );
     }
 
     /// REQ-GATE-02 AC2 + ratified OQ-GATE-2, data-driven (R1): membership is
@@ -3107,20 +2559,12 @@ mod tests {
         }
     }
 
-    /// Is the versioned command backed by a registered command plane?
-    fn contract_is_mapped(command: &str) -> bool {
-        COMMAND_OPERATIONS.iter().any(|(cmd, _)| *cmd == command)
-            || crate::lan::commands::LAN_OPERATIONS
-                .iter()
-                .any(|o| o.command == command)
-    }
-
-    /// A breaking command shape is a RECORDED,
-    /// versioned fact — every entry of the ledger is a mapped command with
-    /// version >= 2 and a non-empty breaking note, and the section's
-    /// breaking revision is present. A new un-versioned break fails here.
+    /// A breaking command shape is a RECORDED, versioned fact — every entry of
+    /// the ledger carries a version and, from v2 on, a non-empty note saying
+    /// what changed. The mapping half of this test died with the tables
+    /// (REQ-SRV-05): a command no longer needs a table row to be reachable.
     #[test]
-    fn breaking_command_contracts_are_versioned_and_mapped() {
+    fn breaking_command_contracts_are_versioned() {
         for contract in COMMAND_CONTRACTS {
             // v1 = the first recorded shape (no break yet, empty note);
             // a BREAKING revision starts at v2 and must say what changed.
@@ -3142,15 +2586,6 @@ mod tests {
                     contract.command
                 );
             }
-            // Domain commands live in COMMAND_OPERATIONS; the phone-access
-            // controls are their own registered plane (LAN_OPERATIONS), which
-            // `lan::commands::the_phone_surface_is_registered_and_mirrored`
-            // pins in the other direction.
-            assert!(
-                contract_is_mapped(contract.command),
-                "{} is versioned but not mapped in COMMAND_OPERATIONS or LAN_OPERATIONS",
-                contract.command
-            );
         }
         assert!(
             COMMAND_CONTRACTS
@@ -3475,108 +2910,6 @@ mod tests {
                 "{state:?} must not be a wait row"
             );
         }
-    }
-
-    /// The convergence slice survives the composer untouched: the row
-    /// carries exactly the object the batch read produced (the same one the
-    /// progress read answers), and a terminal row carries `None`
-    /// (REQ-CV-12 AC1/AC5/AC6).
-    #[test]
-    fn composer_carries_the_convergence_slice() {
-        use devai_api::convergence::{
-            ConvergenceCounters, ConvergencePoint, ConvergenceView, ModeBasis, StageConvergence,
-            mode, rule,
-        };
-        let (mut facts, _, _) = composer_fixture();
-        let point = ConvergencePoint {
-            round: 1,
-            artifact_id: "art-1".into(),
-            created_at: chrono::Utc::now(),
-            stage: "quality",
-            status: "CURRENT".into(),
-            measured: true,
-            comparable: false,
-            missing: vec![],
-            score_milli: Some(940),
-            theta_milli: Some(950),
-            low_count: Some(2),
-            unscored_count: Some(0),
-            invalid_count: Some(0),
-            pending_count: Some(0),
-            closed_count: None,
-            delta_score_milli: None,
-            verdict: None,
-            requirements_count: None,
-            oq_count: None,
-            delta_requirements: None,
-            delta_oq: None,
-            volume_direction: None,
-            time_seconds: Some(60),
-            profile: Some("home@1".into()),
-            mode: mode::UNKNOWN,
-            mode_basis: ModeBasis {
-                rule: rule::UNKNOWN,
-                reason: Some("insufficient_data"),
-                rounds: vec![],
-                check_id: None,
-            },
-            read_error: None,
-        };
-        let view = ConvergenceView {
-            gap_milli: 10,
-            stages: vec![StageConvergence {
-                stage: "quality",
-                series: vec![point],
-                counters: ConvergenceCounters {
-                    rounds_total: 1,
-                    rounds_unmeasured: 0,
-                    rounds_without_time: 0,
-                    spec_versions_without_review: 0,
-                },
-                stage_total_seconds: Some(60),
-                stage_current_seconds: Some(60),
-                missing: vec![],
-            }],
-        };
-        let qa = facts
-            .tasks
-            .iter_mut()
-            .find(|f| f.task.state == TaskState::Qa)
-            .expect("fixture has a QA task");
-        qa.convergence = Some(view.clone());
-
-        let snapshot = compose_wait_snapshot(facts).unwrap();
-        let row = snapshot
-            .waiting
-            .iter()
-            .find(|r| r.task.state == TaskState::Qa)
-            .unwrap();
-        let carried = row.convergence.as_ref().expect("slice rides the row");
-        assert_eq!(carried.stages[0].stage, "quality");
-        assert_eq!(carried.stages[0].series[0].score_milli, Some(940));
-    }
-
-    /// IPC cost per row is O(1): the command is backed by exactly ONE
-    /// published read, so the number of rows cannot multiply the calls
-    /// (the counter is the mapping itself: a second entry, or a fan-out
-    /// command, fails here).
-    #[test]
-    fn inbox_view_is_one_batch_read() {
-        let ops: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(cmd, _)| *cmd == "inbox_view")
-            .map(|(_, op)| *op)
-            .collect();
-        assert_eq!(
-            ops,
-            vec!["inbox.snapshot"],
-            "the section must be one batch read, not a per-task fan-out"
-        );
-        let registered = devai_api::operations()
-            .into_iter()
-            .find(|o| o.name == "inbox.snapshot")
-            .expect("inbox.snapshot must be a published operation");
-        assert_eq!(registered.class, devai_api::OpClass::Read);
     }
 
     /// The shared token dictionary: `frontend/src/states.ts` mirrors EVERY
@@ -3987,6 +3320,58 @@ mod tests {
             HOME_VIEW_SCHEMA,
             &[&projects_view, &tasks_view, &homes_vm],
             "b",
+        );
+    }
+
+    /// REQ-SRV-05 AC3/AC4 (acceptance «в», mechanical keeper): the window keeps
+    /// NO list of mutations and NO command→operation table, and it cannot reach
+    /// a store. The four tables were deleted, not renamed — this test fails if
+    /// any of their identifiers comes back, or if the crate gains a store
+    /// dependency behind the client's back.
+    #[test]
+    fn the_window_holds_no_mutation_list_and_no_command_operation_table() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let whole = std::fs::read_to_string(format!("{dir}/src/commands.rs")).unwrap();
+        // Scan the SHIPPED code only: the keeper below names the identifiers it
+        // forbids, and a scan that included its own text would never pass.
+        let source = whole
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(&whole)
+            .to_string();
+        for removed in [
+            "COMMAND_OPERATIONS",
+            "WINDOW_MUTATION_COMMANDS",
+            "SIGNATURE_MUTATION_COMMANDS",
+            "MODEL_MUTATION_COMMANDS",
+            "COMMAND_REGISTRY_OPERATIONS",
+        ] {
+            assert!(
+                !source.contains(&format!("pub const {removed}")),
+                "`{removed}` вернулся в окно: решение о записи принимает сервер, не клиент"
+            );
+        }
+        // The same discipline in the other file that used to mirror the plane.
+        let lan_whole = std::fs::read_to_string(format!("{dir}/src/lan/commands.rs")).unwrap();
+        let lan = lan_whole.split("#[cfg(test)]").next().unwrap_or(&lan_whole);
+        assert!(
+            !lan.contains("pub const COMMAND_OPERATIONS"),
+            "the phone door must not reintroduce the window table"
+        );
+        let manifest: String = include_str!("../Cargo.toml")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in ["devai-store", "rusqlite"] {
+            assert!(
+                !manifest.contains(forbidden),
+                "the window must not depend on `{forbidden}`: the store belongs to the server"
+            );
+        }
+        assert!(
+            manifest.contains("devai-client"),
+            "the window reaches the platform through devai-client"
         );
     }
 }

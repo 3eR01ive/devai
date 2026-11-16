@@ -31,6 +31,7 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -471,3 +472,5 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
     );
     println!("──── dogfood evidence: APPROVED_DECISIONS with backfilled rows ────\n{section}");
 }
+
+mod common;

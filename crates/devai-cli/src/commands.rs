@@ -29,7 +29,9 @@ use devai_api::{
 };
 
 pub struct Ctx {
-    api: Api,
+    platform: crate::platform::Platform,
+    home: PathBuf,
+    actor: String,
 }
 
 impl Ctx {
@@ -44,33 +46,46 @@ impl Ctx {
         };
         let actor =
             actor.unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "user".into()));
-        // Cycle 2 (REQ-MUT-04, human-ratified Q2): the API opens the home
-        // and OWNS the store handle — the bootstrap entry stays outside the
-        // operation registry (RATIFIED OQ-10) but is no longer consumer-
-        // side store access. Every command dispatches through `Ctx::api`.
-        //
-        // RV4 AC2: the CLI is also the one place that can tell a human shell
-        // from a role run. The adapters export the run's artifact sink
-        // (`DEVAI_EVIDENCE_DIR`, REQ-WT-05) to every role process they spawn
-        // and the agent never chooses it, so a `devai` invocation inheriting
-        // that marker IS a role run; the API then refuses the human-only acts
-        // against the declared session instead of trusting the actor string.
+        // Since the server split (REQ-SRV-05) the console is a THIN CLIENT:
+        // it opens no home, holds no store and reads no rule of its own. It
+        // connects to `devai demon` on the first operation that needs it, and
+        // a missing server is a typed `no_server` refusal naming the command
+        // (REQ-SRV-02 AC1) — never a silent local shortcut.
+        Ok(Ctx {
+            platform: crate::platform::Platform::new(dir.clone(), actor.clone()),
+            home: dir,
+            actor,
+        })
+    }
+
+    /// The platform door the console calls operations through. After the
+    /// server split this is a CLIENT handle, not a store: reads and mutations
+    /// alike are one published operation each, executed by the server.
+    pub fn api(&self) -> &crate::platform::Platform {
+        &self.platform
+    }
+
+    /// The one home the console was pointed at — the DIRECTORY a server is
+    /// discovered in. Reading it opens nothing.
+    pub fn home_dir(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+
+    /// The BOOTSTRAP door (ratified OQ-10, kept out of the operation
+    /// registry): `devai init` seeds a home BEFORE any server can exist, and
+    /// the hidden `__supervise` runner is the platform's own child process —
+    /// both are the platform, not clients of it. Nothing else may use this.
+    pub fn bootstrap_api(&self) -> Result<Api> {
         let session = if std::env::var_os("DEVAI_EVIDENCE_DIR").is_some() {
             devai_api::SessionKind::Role
         } else {
             devai_api::SessionKind::Human
         };
-        let api = Api::open_session(&dir, &actor, session).context("open local store")?;
-        Ok(Ctx { api })
-    }
-
-    /// The platform API surface this CLI consumes as its first consumer
-    /// (REQ-API-03, ratified OQ-1: in-process crate). After cycle 2 this
-    /// is the ONLY path to data: reads (REQ-API-03 AC1) and mutations
-    /// (REQ-MUT-02) alike — no direct store handle exists in this crate
-    /// (pinned by tests/api_cycle2_mutations.rs::cli_sources_touch_no_store).
-    pub fn api(&self) -> &Api {
-        &self.api
+        Ok(Api::open_session(&self.home, &self.actor, session).context("open local store")?)
     }
 }
 
@@ -113,6 +128,9 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
             force_reaudit,
         } => supervise(ctx, task, run, ack, agent, workspace, force_reaudit, json),
         Cmd::Api(c) => api_registry(ctx, c, json),
+        // THE SERVER (REQ-SRV-02): the one command that brings the platform
+        // up. Everything else in this binary is a client of it.
+        Cmd::Demon { addr, scope } => demon(ctx, addr.as_deref(), scope.as_deref()),
         Cmd::Usage {
             task,
             day,
@@ -276,19 +294,18 @@ fn api_registry(ctx: &Ctx, cmd: ApiCmd, json: bool) -> Result<()> {
             // the versioned PUBLICATION (single source SURFACE_VERSION);
             // the human view stays byte-identical — the version belongs to
             // the contract artifact, not to operator prose.
-            let publication = ctx.api().api_registry_publication();
+            let publication = ctx
+                .api()
+                .api_registry_publication()
+                .map_err(render_api_error)?;
             if json {
                 outln!("{}", serde_json::to_string_pretty(&publication)?);
             } else {
                 let ops = publication.operations;
                 for o in &ops {
-                    let class = match o.class {
-                        devai_api::OpClass::Read => "read",
-                        devai_api::OpClass::Mutation => "mutation",
-                        // Homes-registry cycle: the platform plane renders
-                        // as its own token; existing rows stay byte-identical.
-                        devai_api::OpClass::Registry => "registry",
-                    };
+                    // The class token comes from the server, verbatim: the
+                    // console does not map classes of its own.
+                    let class = o.class.as_str();
                     outln!("{}  [{class}]  in={}  out={}", o.name, o.input, o.output);
                     outln!("    {}", o.description);
                 }
@@ -303,27 +320,56 @@ fn api_registry(ctx: &Ctx, cmd: ApiCmd, json: bool) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// demon — the platform SERVER (REQ-SRV-02 AC1/AC2)
+// ---------------------------------------------------------------------------
+
+/// `devai demon`: bring the platform up. The command is the ONLY way the
+/// server exists (no unit, no autostart), it prints the address it bound and
+/// the OpenAPI document, and a second start against the same home is refused
+/// with the running one — never a silent second server.
+fn demon(ctx: &Ctx, addr: Option<&str>, scope: Option<&str>) -> Result<()> {
+    let scope = match scope {
+        Some(text) => devai_server::Scope::parse(text)
+            .with_context(|| format!("unknown scope `{text}`: use `write` (default) or `read`"))?,
+        None => devai_server::Scope::Write,
+    };
+    let bind = addr.unwrap_or("127.0.0.1:0");
+    devai_server::serve(devai_server::Options {
+        home: ctx.home_dir().to_path_buf(),
+        actor: Some(ctx.actor().to_string()),
+        bind: bind.to_string(),
+        scope,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+// ---------------------------------------------------------------------------
 // init
 // ---------------------------------------------------------------------------
 
 fn init(ctx: &Ctx, config_dir: Option<&Path>, json: bool) -> Result<()> {
+    // The bootstrap pair (ratified OQ-10) is the ONE thing that runs BEFORE a
+    // server can exist: initialising the home is what creates the store the
+    // server will own. It stays local by design (spec open question 1) and is
+    // not an operation of the registry.
+    let api = ctx.bootstrap_api()?;
     let (seeded, cfg_path) = match config_dir {
         Some(dir) => (
-            ctx.api().seed_config(Some(dir)).map_err(render_api_error)?,
+            api.seed_config(Some(dir)).map_err(render_api_error)?,
             dir.to_path_buf(),
         ),
         None => {
-            let dir = ctx.api().home().join("config");
-            (ctx.api().seed_config(None).map_err(render_api_error)?, dir)
+            let dir = api.home().join("config");
+            (api.seed_config(None).map_err(render_api_error)?, dir)
         }
     };
     if json {
         outln!(
             "{}",
-            serde_json::json!({"home": ctx.api().home(), "config": cfg_path, "roles_seeded": seeded})
+            serde_json::json!({"home": api.home(), "config": cfg_path, "roles_seeded": seeded})
         );
     } else {
-        outln!("devai home: {}", ctx.api().home().display());
+        outln!("devai home: {}", api.home().display());
         outln!("config tree: {}", cfg_path.display());
         if seeded > 0 {
             outln!("seeded/updated {seeded} role version(s) from config");
@@ -1763,10 +1809,8 @@ fn supervise(
         run_id: run,
         ack,
     };
-    let result = ctx
-        .api()
-        .task_run_supervised(&req)
-        .map_err(render_api_error);
+    let api = ctx.bootstrap_api()?;
+    let result = api.task_run_supervised(&req).map_err(render_api_error);
     let code = if matches!(&result, Ok(Some(_)) | Ok(None)) {
         0
     } else {

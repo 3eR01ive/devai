@@ -15,6 +15,7 @@ use devai_core::types::{decision_kind, event_kind, json_field};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -44,6 +45,7 @@ fn devai_json(home: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 fn devai_fail(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -495,3 +497,5 @@ fn rework_that_actually_changes_something_is_never_touched_by_the_gate() {
         "the new stamp differs from the previous report's"
     );
 }
+
+mod common;

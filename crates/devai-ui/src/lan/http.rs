@@ -47,6 +47,12 @@ pub trait Surface: Send + Sync + 'static {
         command: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError>;
+    /// The address of the SERVER's event stream (REQ-SRV-06), or `None` when
+    /// no server is running. The phone does not poll files and does not keep
+    /// its own idea of progress: it subscribes here and draws what arrives.
+    /// `None` is answered as an honest 503 naming `devai demon` — the phone is
+    /// a client of the server, not a second platform.
+    fn events_url(&self, task: Option<&str>) -> Option<String>;
 }
 
 pub struct AppSurface {
@@ -76,6 +82,18 @@ impl Surface for AppSurface {
     ) -> Result<serde_json::Value, UiError> {
         dispatch_rpc(&self.app, device, command, params)
     }
+
+    fn events_url(&self, task: Option<&str>) -> Option<String> {
+        use tauri::Manager;
+        let state = self.app.state::<crate::commands::AppState>();
+        let info = state.session();
+        let server = devai_client::discovery(std::path::Path::new(&info.home))?;
+        let base = format!("http://{}/v1/events", server.addr);
+        Some(match task {
+            Some(id) => format!("{base}?task={id}"),
+            None => base,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -100,6 +118,7 @@ pub fn routes(lan: Arc<LanAccess>, surface: Arc<dyn Surface>) -> axum::Router {
         .route("/", axum::routing::get(page))
         .route("/pair", axum::routing::get(pair_probe))
         .route("/rpc", axum::routing::post(rpc))
+        .route("/events", axum::routing::get(events))
         .route("/*path", axum::routing::get(asset))
         .with_state(ctx)
 }
@@ -225,6 +244,116 @@ async fn rpc(
             axum::http::StatusCode::OK,
             serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } }),
         ),
+    }
+}
+
+/// `GET /events[?task=…]` — the phone's door to the SERVER's stream
+/// (REQ-SRV-06 AC2). The machine is a transparent pipe: it forwards the same
+/// bytes the window receives, adds no data of its own and keeps no second
+/// picture, so window and phone cannot show different runs. No server — an
+/// honest 503 naming the command, exactly like every other data door.
+async fn events(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    let claim = DeviceClaim::new(header_str(&headers, "user-agent").unwrap_or(""), peer);
+    let cookie = cookie_value(&headers, SESSION_COOKIE);
+    if ctx.lan.touch_session(cookie.as_deref(), &claim).is_none() {
+        return plain(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "нужен код приглашения",
+        );
+    }
+    let Some(url) = ctx
+        .surface
+        .events_url(query.get("task").map(String::as_str))
+    else {
+        return plain(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "сервер платформы не запущен — поднимите его командой `devai demon`",
+        );
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(64);
+    std::thread::spawn(move || pipe_stream(&url, tx));
+    let body =
+        axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }));
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+        .header(axum::http::header::CACHE_CONTROL, "no-cache")
+        .body(body)
+        .unwrap_or_else(|_| {
+            plain(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "поток не собрался",
+            )
+        })
+}
+
+/// Blocking byte pipe from the server's SSE to the phone's connection. The
+/// response header block belongs to THIS hop and is dropped once; everything
+/// after it is forwarded verbatim, so the phone parses the server's own event
+/// format rather than a machine-shaped copy of it.
+fn pipe_stream(
+    url: &str,
+    tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+) {
+    use std::io::{Read, Write};
+    let Some(rest) = url.strip_prefix("http://") else {
+        return;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/v1/events"),
+    };
+    let Ok(mut socket) = std::net::TcpStream::connect(authority) else {
+        return;
+    };
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    if socket.write_all(request.as_bytes()).is_err() {
+        return;
+    }
+    let mut buffer = [0u8; 8192];
+    let mut pending: Vec<u8> = Vec::new();
+    let mut headers_done = false;
+    loop {
+        match socket.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                if !headers_done {
+                    pending.extend_from_slice(&buffer[..read]);
+                    let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let body = pending.split_off(end + 4);
+                    pending.clear();
+                    headers_done = true;
+                    if body.is_empty() {
+                        continue;
+                    }
+                    if tx
+                        .blocking_send(Ok(axum::body::Bytes::copy_from_slice(&body)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if tx
+                    .blocking_send(Ok(axum::body::Bytes::copy_from_slice(&buffer[..read])))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
     }
 }
 
@@ -412,7 +541,10 @@ mod tests {
     use axum::http::{HeaderMap, Request, StatusCode};
     use tower::ServiceExt;
 
-    struct FakeSurface;
+    struct FakeSurface {
+        /// Whether this fake MACHINE has a server to forward the stream to.
+        has_server: bool,
+    }
 
     impl Surface for FakeSurface {
         fn asset(&self, path: &str) -> Option<Asset> {
@@ -441,6 +573,16 @@ mod tests {
                 "params": params,
             }))
         }
+
+        fn events_url(&self, task: Option<&str>) -> Option<String> {
+            if !self.has_server {
+                return None;
+            }
+            Some(match task {
+                Some(id) => format!("http://127.0.0.1:1/v1/events?task={id}"),
+                None => "http://127.0.0.1:1/v1/events".to_string(),
+            })
+        }
     }
 
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -461,7 +603,27 @@ mod tests {
     }
 
     fn router(lan: Arc<LanAccess>) -> axum::Router {
-        routes(lan, Arc::new(FakeSurface))
+        routes(lan, Arc::new(FakeSurface { has_server: false }))
+    }
+
+    /// `GET /events` is the phone's door to the SERVER's stream: without a
+    /// paired session it reveals nothing, and with one but no server it says
+    /// so honestly instead of serving a machine-made picture (REQ-SRV-06).
+    #[test]
+    fn the_phone_stream_requires_a_session_and_names_the_missing_server() {
+        let (lan, _dir) = context();
+        let router = router(lan.clone());
+        let (status, _, _) = call(&router, "GET", "/events", None, "");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let invite = lan.new_invite().expect("access is on");
+        let (_, cookie) = pair(&router, &invite);
+        let (status, _, body) = call(&router, "GET", "/events?task=01a1", Some(&cookie), "");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body.contains("devai demon"),
+            "the refusal names the command that starts the server: {body}"
+        );
     }
 
     fn call(

@@ -20,6 +20,7 @@ import { windowBridge } from "./pairingNative";
 import type { PairTask } from "./pairingNative";
 import { pairingRunner, setPairingRunner, watchScans } from "./pairingWatch";
 import { pairNotice } from "./pairState";
+import { closeStream, openStream, streamBreak } from "./stream";
 import { sessionStore } from "./session";
 import { fmtTime } from "./settings";
 import type { SessionInfo, UiError } from "./types";
@@ -64,6 +65,9 @@ onMounted(async () => {
   }
   unsubscribe = subscribeWait();
   unsubscribeActive = subscribeActive();
+  // Поток сервера — ОДИН на приложение (REQ-SRV-06): без задачи он несёт
+  // активные работы; карточка задачи переоткрывает его с её идентификатором.
+  void openStream(null);
   // Отзыв доступа замечает сама страница, которую отдала машина — и в
   // браузере, и в окне приложения это один и тот же опрос `/pair`
   // (REQ-QRAPP-05; сеть в Rust запрещена гейтом `no-network`).
@@ -99,6 +103,7 @@ onUnmounted(() => {
   window.removeEventListener("hashchange", clearRenderError);
   unsubscribe?.();
   unsubscribeActive?.();
+  closeStream();
   stopPairing?.();
   stopScans?.();
   setPairingRunner(null);
@@ -141,6 +146,12 @@ onUnmounted(() => {
       </div>
       <div v-if="degraded" class="errorbox">
         <span class="code">{{ session?.degraded_from?.code }}</span>{{ degraded }}
+      </div>
+      <!-- Поток состояния оборвался (REQ-SRV-06 AC3): экран прямо говорит,
+           что живые данные больше не идут, и не выдаёт последний снимок за
+           текущий. Восстановится — пометка уйдёт сама. -->
+      <div v-if="streamBreak" class="errorbox" data-testid="stream-break">
+        <span class="code">{{ streamBreak.code }}</span>{{ streamBreak.message }}
       </div>
       <!-- Доступ отозван (или машина замолчала): экран честно говорит, что
            случилось, и не стирает уже показанные данные молча — они остаются,

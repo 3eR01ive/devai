@@ -14,6 +14,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> std::process::Output {
+    common::ensure_server(home);
     Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -156,3 +157,5 @@ fn exec_reap_says_what_it_closed_and_closes_nothing_it_cannot_prove() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v.as_array().map(|a| a.len()), Some(0), "clean home: {v}");
 }
+
+mod common;

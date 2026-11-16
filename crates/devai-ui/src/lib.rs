@@ -57,6 +57,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::session_info,
         commands::registry_operations,
+        commands::stream_url,
         commands::homes_list,
         commands::homes_add,
         commands::homes_set_enabled,
@@ -185,7 +186,6 @@ pub fn run() {
             #[cfg(not(mobile))]
             let session = bootstrap();
             app.manage(commands::AppState {
-                api: Mutex::new(session.api),
                 homes: Mutex::new(session.homes),
                 session: Mutex::new(session.info),
                 lan: lan.clone(),

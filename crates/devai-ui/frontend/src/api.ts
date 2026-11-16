@@ -1,6 +1,9 @@
 // Единственная дверь фронта в данные: invoke к Rust-командам devai-ui.
-// Каждая команда — ровно одна опубликованная read-операция реестра API
-// (REQ-UI-02); список команд зеркалит COMMAND_OPERATIONS в src/commands.rs.
+// Каждая команда — ровно одна опубликованная операция реестра API; сама
+// команда ничего не решает: она называет операцию и передаёт вход, а класс
+// (чтение/мутация) и право записи проверяет СЕРВЕР (REQ-SRV-04). Перечня
+// «команда → операция» и списка разрешённых мутаций здесь больше нет —
+// они удалены вместе с серверным переездом (REQ-SRV-05 AC3/AC4).
 //
 // Два транспорта, ОДНА дверь (task 01a1be98, REQ-LAN-05): в окне вызов идёт
 // через Tauri IPC, на телефоне — через POST /rpc того же процесса, который
@@ -125,6 +128,12 @@ async function rpc<T>(command: string, params?: Record<string, unknown>): Promis
 // IPC-дверь остаётся одной (выбор транспорта и адрес машины решаются здесь).
 export const invoke = <T,>(command: string, params?: Record<string, unknown>): Promise<T> =>
   useRpc ? rpc<T>(command, params) : tauriInvoke<T>(command, params);
+
+/// Какой транспорт говорит этот экран: HTTP машины (`/rpc`, `/events` —
+/// телефон и отданная машиной страница) или IPC окна. Поток и приглашение
+/// выбирают адрес по этому же признаку, чтобы «окно» и «телефон» не
+/// разошлись в том, куда они ходят.
+export const isRpcTransport = (): boolean => useRpc;
 
 export const api = {
   sessionInfo: () => invoke<SessionInfo>("session_info"),

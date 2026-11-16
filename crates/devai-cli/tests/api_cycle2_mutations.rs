@@ -20,6 +20,7 @@ struct Out {
 }
 
 fn devai(home: &Path, args: &[&str]) -> Out {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -666,6 +667,7 @@ fn statement_ok(home: &std::path::Path, id: &str) {
     let body = r#"{"verdict":"APPROVED","human_paragraph":"Сейчас постановка проверена: названы пользователь, наблюдаемый результат, границы и объём работы, поэтому аналитику не придётся ничего домысливать по дороге. После этой проверки задача переходит к анализу, где появится первая версия требований с вопросами к человеку.","checklist":[{"item":"user","ok":true},{"item":"observable","ok":true},{"item":"boundaries","ok":true},{"item":"volume","ok":true},{"item":"acceptance","ok":true},{"item":"single_milestone","ok":true}]}"#;
     let p = home.join("statement-review.json");
     std::fs::write(&p, body).unwrap();
+    common::ensure_server(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -686,3 +688,5 @@ fn statement_ok(home: &std::path::Path, id: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+mod common;

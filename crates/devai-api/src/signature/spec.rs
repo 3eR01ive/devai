@@ -29,7 +29,7 @@ const PRE_PROTOCOL: &str =
 /// The REQUIREMENTS_SPEC presentation the human-wait row renders — the
 /// shape the window published before the moves (REQ-SIGN-10 AC7: unchanged
 /// on the wire, `ipc_shapes.json` passes as-is).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize)]
 pub struct SpecPresentation {
     pub artifact: Artifact,
     /// false when there is no CURRENT REQUIREMENTS_SPEC and this is the
@@ -46,7 +46,7 @@ pub struct SpecPresentation {
 }
 
 /// Origin of the paragraph text shown for an APPROVAL row.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParagraphSource {
     /// The spec's own top-level `human_paragraph`.
@@ -67,7 +67,7 @@ impl ParagraphSource {
 
 /// One requirement of the spec body as stored (REQ-SIGN-02): formulation and
 /// criteria are printed verbatim, never translated or rewritten.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct RequirementView {
     pub id: String,
     pub statement: String,
@@ -79,7 +79,7 @@ pub struct RequirementView {
 /// failing to read/parse the body only changes `unavailable_note` and
 /// `body_problem`, never the shape, so the card and the wait row cannot
 /// disagree.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct ParsedSpec {
     pub human_paragraph: Option<String>,
     pub paragraph_source: ParagraphSource,

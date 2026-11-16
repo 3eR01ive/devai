@@ -40,8 +40,8 @@ pub struct SurfaceContract {
 pub const LAN_SURFACE_CONTRACTS: &[SurfaceContract] = &[
     SurfaceContract {
         surface: "phone-http",
-        version: 2,
-        shape: "GET / ?token=<invite> | cookie -> 200 shell / 401 / 403; GET /pair[?token] -> 200 {state:paired|invite} / 401 / 403; POST /rpc {command,params} -> {ok,data|error}; GET /*path -> paired asset",
+        version: 3,
+        shape: "GET / ?token=<invite> | cookie -> 200 shell / 401 / 403; GET /pair[?token] -> 200 {state:paired|invite} / 401 / 403; POST /rpc {command,params} -> {ok,data|error}; GET /events[?task] -> 200 text/event-stream (the SERVER's own stream, forwarded byte for byte) / 401 / 503 сервера нет; GET /*path -> paired asset",
     },
     SurfaceContract {
         surface: "phone-rpc",
@@ -159,6 +159,10 @@ pub const RPC_COMMANDS: &[RpcCommand] = &[
     RpcCommand {
         name: "registry_operations",
         handler: registry_operations_rpc,
+    },
+    RpcCommand {
+        name: "stream_url",
+        handler: stream_url_rpc,
     },
     RpcCommand {
         name: "homes_list",
@@ -503,6 +507,18 @@ fn registry_operations_rpc(
     _params: &serde_json::Value,
 ) -> Result<serde_json::Value, UiError> {
     to_json(crate::commands::registry_operations(state(app))?)
+}
+
+/// The address of the server's stream. The phone page asks for its OWN door
+/// (`./events` on the machine it was served from) and never calls this; the
+/// entry exists because the phone surface is the window's command plane, not a
+/// second catalogue that could drift from it.
+fn stream_url_rpc(
+    app: &tauri::AppHandle,
+    _device: &DeviceClaim,
+    _params: &serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    to_json(crate::commands::stream_url(state(app)))
 }
 
 fn homes_list_rpc(

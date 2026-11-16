@@ -60,6 +60,11 @@ pub use inbox::{
 // The home-layout facts of the store crate, re-exported so the UI reaches
 // them through the API door only (REQ-UI-02: the UI graph must not gain a
 // devai-store dependency to name `devai.db` or `.devai` correctly).
+/// The bundle vocabulary is published through the API door too (the export /
+/// import operations answer with these types): a thin client names them
+/// without depending on `devai-store` — the client crate must never be able
+/// to reach a store handle (REQ-SRV-05 AC1).
+pub use devai_store::bundle;
 pub use devai_store::{DB_FILE_NAME, HOME_DIR_NAME};
 pub use models::{
     ActiveBundleView, BundleFormInput, BundleFormView, BundleHandleView, BundleMutationView,
@@ -81,7 +86,9 @@ pub use quality_gate::{
     NO_CURRENT_REPORT, OPEN_BLOCKERS, QualityGateDenial, QualityGateView, audit_running,
     is_audit_role, is_live_audit, quality_gate,
 };
-pub use registry::{OpClass, OpDescriptor, RegistryPublication, SURFACE_VERSION, operations};
+pub use registry::{
+    OpClass, OpDescriptor, RegistryPublication, SURFACE_VERSION, operations, publication,
+};
 pub use signature::{
     BodyError, BodyProblem, BodyProblemKind, DENIAL_CODES, DiffLine, DiffParagraphState,
     DiffRefusal, ParagraphSource, PreviousView, RequirementView, ReviewParagraphSource, ReviewView,
@@ -100,8 +107,8 @@ use devai_core::types::*;
 use devai_core::workflow;
 use devai_runtime::liveness;
 use devai_runtime::{RuntimeError, worktree};
-use devai_store::{Store, bundle};
-use serde::Serialize;
+use devai_store::Store;
+use serde::{Deserialize, Serialize};
 
 /// Child rows (questions / artifacts) indexed by their stored task id:
 /// built in one pass, consumed in one lookup per task. `Id` is the stored
@@ -280,7 +287,7 @@ fn audit_note(
 /// human-only act must not be reachable from a role/engine run, and the
 /// caller's actor string is not evidence of what it is — the session kind is.
 /// The API, not the door, decides what a non-human session may not do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum SessionKind {
     /// The operator's own process: an interactive shell, no run marker.
     Human,
@@ -1758,14 +1765,14 @@ fn artifact_view(labels: &devai_store::config::ArtifactLabels, a: &Artifact) -> 
 /// `«название вида · vN»` produced by the platform from the declarative table
 /// (REQ-NM-01). The label is NOT stored in the artifact and never rewrites
 /// its stored `name`.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ArtifactView {
     #[serde(flatten)]
     pub artifact: Artifact,
     pub display: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StatusView {
     pub task: Task,
     pub allowed_operations: Vec<String>,
@@ -1820,7 +1827,7 @@ fn pipeline_view(task: &Task) -> PipelineView {
     }
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PipelineView {
     pub order: Vec<String>,
     pub current: String,
@@ -1830,7 +1837,7 @@ pub struct PipelineView {
     pub terminal: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RunningExecutionView {
     pub id: String,
     pub role: String,
@@ -1857,7 +1864,7 @@ pub struct RunningExecutionView {
 /// plus the liveness observation of its owner — present ONLY for an
 /// unfinished row (REQ-LV-06 AC4: a finished execution is not checked and
 /// carries no mark).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ExecutionView {
     #[serde(flatten)]
     pub execution: RoleExecution,
@@ -1870,7 +1877,7 @@ pub struct ExecutionView {
     pub liveness_line: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProgressView {
     pub task: Task,
     pub snapshot_at: DateTime<Utc>,
@@ -1901,7 +1908,7 @@ pub struct ProgressView {
 /// is folded from stored executions, failure windows and the series at read
 /// time (REQ-AF-07 AC3). `line` is the ONE rendered sentence the CLI and the
 /// window both print (AC6).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AgentStatusView {
     pub name: String,
     pub driver: String,
@@ -2090,7 +2097,7 @@ pub fn agent_failure_view(
     }
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ActiveRow {
     pub id: String,
     pub task_id: String,
@@ -2123,13 +2130,13 @@ pub struct ActiveRow {
     pub note: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ActiveSnapshot {
     pub snapshot_at: DateTime<Utc>,
     pub rows: Vec<ActiveRow>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct QualityReportView {
     pub task: String,
     pub artifact: String,
@@ -2174,20 +2181,20 @@ pub use devai_runtime::human_view::first_layer::FirstLayerView;
 /// it.
 pub use devai_runtime::human_view::present::ReportFreshness;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DependenciesView {
     pub task: Task,
     pub outgoing: Vec<TaskDependency>,
     pub incoming: Vec<TaskDependency>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GraphView {
     pub graph: Vec<DependencyNode>,
     pub ready: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LivenessView {
     pub id: String,
     pub task_id: String,
@@ -2204,7 +2211,7 @@ pub struct LivenessView {
 /// One changed file in the task's committed changeset: git's own status
 /// token (A/M/D — `--no-renames`, the canonical digest precedent) plus the
 /// path, in git's path-sorted order (REQ-WV-05 AC2).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WorkspaceFileChange {
     pub status: String,
     pub path: String,
@@ -2213,7 +2220,7 @@ pub struct WorkspaceFileChange {
 /// One platform commit stamp: the `worktree.committed` event data — which
 /// execution produced which commit on the task's branch (REQ-WV-03 AC1:
 /// per-run history).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WorkspaceCommitStamp {
     pub execution: String,
     pub commit: String,
@@ -2234,7 +2241,7 @@ pub mod workspace_state {
 
 /// Output of `task.workspace_changes` — the file list plus the stored
 /// facts the range was composed from (baseline, tip, stamps, merge heads).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WorkspaceChangesView {
     pub task: String,
     pub state: String,
@@ -2258,7 +2265,7 @@ pub struct WorkspaceChangesView {
 
 /// Output of `task.workspace_diff` — one file's readable diff over exactly
 /// the range the changeset view used.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WorkspaceDiffView {
     pub task: String,
     pub path: String,

@@ -34,12 +34,12 @@
 use chrono::{DateTime, Utc};
 use devai_core::inbox::InboxWaitPolicy;
 use devai_core::types::{AgentFailureView, Artifact, ArtifactKind, ArtifactStatus, Question, Task};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ApiResult, ConvergenceView, QualityReportView};
 
 /// The whole section input in one snapshot: policy + per-task facts.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InboxSnapshotView {
     pub snapshot_at: DateTime<Utc>,
     /// The declarative demand table as loaded for THIS home (user-editable
@@ -54,7 +54,7 @@ pub struct InboxSnapshotView {
 /// Per-task facts of the section. Questions are the stored rows as-is (the
 /// UI filters the OPEN token — the single filtering site); `spec`/`report`
 /// are present only for the stored gate states that present them.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InboxTaskFacts {
     pub task: Task,
     pub questions: Vec<Question>,
@@ -85,7 +85,7 @@ pub struct InboxTaskFacts {
 /// is false when there is no CURRENT REQUIREMENTS_SPEC and this is the LAST
 /// spec artifact — the row says so and approves are impossible (ratified
 /// OQ-GATE-3: not a silent hole, not a fake).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SpecFacts {
     pub artifact: Artifact,
     /// REQ-NM-01: `«спека · vN»` — the heading; the artifact id is secondary.
@@ -97,7 +97,7 @@ pub struct SpecFacts {
 /// The spec body as read from the blob store: text, an honest binary fact
 /// with the stored size (raw bytes are never rendered), or the platform's
 /// error text — the presentation always has something honest to show.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "shape", rename_all = "lowercase")]
 pub enum SpecBodyView {
     Text { text: String },

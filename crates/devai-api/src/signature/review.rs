@@ -11,7 +11,7 @@ use super::body::BodyError;
 
 /// Origin of the reviewer paragraph (REQ-SIGN-11 AC3): exactly three values,
 /// `none` only for a missing/unreadable report.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewParagraphSource {
     ReviewReport,
@@ -27,7 +27,7 @@ impl ReviewParagraphSource {
 }
 
 /// One parsed reviewer report — the fields the card prints, nothing derived.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub struct ReviewParse {
     pub verdict: Option<String>,
     pub paragraph_source: ReviewParagraphSource,

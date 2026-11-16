@@ -30,10 +30,10 @@ use devai_store::{Store, StoreResult};
 use crate::liveness::{Liveness, boot_time_epoch, check_owner};
 
 /// One execution the platform closed, with the class it recorded.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reclaimed {
     pub execution: RoleExecution,
-    pub class: &'static str,
+    pub class: String,
     /// The observation that justified the closure, as text (evidence payload).
     pub evidence: String,
 }
@@ -51,7 +51,7 @@ pub fn reclaim(store: &Store, task: Option<devai_core::types::Id>) -> StoreResul
         close_row(store, &e, class, &evidence)?;
         closed.push(Reclaimed {
             execution: e,
-            class,
+            class: class.to_string(),
             evidence,
         });
     }

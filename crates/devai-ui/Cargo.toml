@@ -26,6 +26,10 @@ serde_json.workspace = true
 dirs.workspace = true
 devai-core.workspace = true
 devai-api.workspace = true
+# The thin-client door (REQ-SRV-05): the window calls published operations on
+# `devai demon` and holds NO store handle of its own — `devai-client` has no
+# devai-store dependency by construction.
+devai-client.workspace = true
 # Слияние живёт в платформенной команде (REQ-WT-07: единый путь). Окну нужен
 # тот же резолвер раннера, что у лаунчера, — не своя копия правил.
 devai-runtime.workspace = true
@@ -42,6 +46,10 @@ tauri-plugin-dialog = "2"
 # (getifaddrs) for the LAN binding and the network-change watchdog.
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }
+# The phone's `/events` door forwards the server's stream as an axum body
+# (REQ-SRV-06 AC2); `unfold` is the smallest Stream adapter that turns the
+# blocking pipe's channel into one, and it needs no extra runtime.
+futures-util = { version = "0.3", default-features = false }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 libc = "0.2"
 # REQ-QRAPP-02: the invitation link is a `devai://pair` scheme. On Android the

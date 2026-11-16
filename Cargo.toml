@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/devai-core", "crates/devai-store", "crates/devai-api", "crates/devai-runtime", "crates/devai-cli", "crates/devai-ui"]
+members = ["crates/devai-core", "crates/devai-store", "crates/devai-api", "crates/devai-runtime", "crates/devai-client", "crates/devai-server", "crates/devai-cli", "crates/devai-ui"]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +12,8 @@ devai-core = { path = "crates/devai-core" }
 devai-store = { path = "crates/devai-store" }
 devai-api = { path = "crates/devai-api" }
 devai-runtime = { path = "crates/devai-runtime" }
+devai-client = { path = "crates/devai-client" }
+devai-server = { path = "crates/devai-server" }
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }

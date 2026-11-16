@@ -13,6 +13,10 @@ export const HOME_CODES = {
   noneActive: "home_none_active",
   registryCorrupt: "homes_registry_corrupt",
   registryUnavailable: "homes_registry_unavailable",
+  noServer: "no_server",
+  readOnlyServer: "read_only_server",
+  unknownOperation: "unknown_operation",
+  notImplemented: "not_implemented",
 } as const;
 
 /** Every home machine code the platform can emit on the wire. */

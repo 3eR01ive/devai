@@ -33,6 +33,7 @@ fn devai(home: &Path, args: &[&str]) -> String {
 }
 
 fn devai_out(home: &Path, args: &[&str]) -> std::process::Output {
+    common::ensure_server(home);
     Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -208,3 +209,5 @@ fn update_usage_help_snapshot() {
 fn usage_snapshot_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-snapshot/help_usage.txt")
 }
+
+mod common;

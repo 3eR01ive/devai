@@ -104,7 +104,7 @@ pub struct HomeEntry {
 /// descriptor plus the attributes probed at read (availability, stored
 /// schema rank, and the cause text when the home is absent or of a
 /// different version — REQ-HOME-07 / REQ-HOME-09 honesty requirements).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct HomeRecord {
     pub path: String,
     pub project: String,
@@ -140,7 +140,7 @@ pub struct HomeRecord {
 /// the verdict is about, `hint` is the platform's own operator advice and
 /// `message` is the human text. The previous shape was `Option<String>`, so
 /// a UI could only see "there is text" and never branch on the kind.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct HomeIssue {
     pub code: String,
     pub path: String,
@@ -181,7 +181,7 @@ impl HomeIssue {
 /// REQ-HOME-08). `error` localizes an unreadable home without collapsing
 /// the view (`HomeIssue`: machine code + path + hint + text); `records`
 /// stays honestly empty then.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize)]
 pub struct HomeRecordsView<T> {
     pub snapshot_at: DateTime<Utc>,
     pub home_path: String,
@@ -815,7 +815,7 @@ fn apply_label(e: &mut HomeEntry, probe: &LabelProbe) -> bool {
 /// registry did not know before may be created on disk; a recorded home
 /// whose path vanished is `home_unavailable` (R4 quality return —
 /// REQ-HOME-07 in private).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct LaunchResolution {
     pub active: Option<PathBuf>,
     pub registered_here: bool,

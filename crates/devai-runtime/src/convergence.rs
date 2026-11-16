@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use devai_core::types::{Artifact, ArtifactKind, Id, RoleExecution};
 use devai_store::StoreError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The step that counts as progress (REQ-CV-07): 0.01, compared in whole
 /// thousandths, a platform constant — NOT a config knob.
@@ -137,28 +137,28 @@ const SPEC_FIELDS: &[&str] = &[
 const COMMON_FIELDS: &[&str] = &["time_seconds"];
 
 /// One `missing[]` record: the field that is null and the reason why.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MissingEntry {
-    pub field: &'static str,
-    pub token: &'static str,
+    pub field: String,
+    pub token: String,
 }
 
 /// A store read failure kept on the point (QA R2): the typed machine code
 /// and the store's own message, so a real storage fault never looks like a
 /// corrupt report body.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ReadError {
-    pub code: &'static str,
+    pub code: String,
     pub message: String,
 }
 
 /// The basis of a point's mode (REQ-CV-09): the fired rule, an honest
 /// reason only for UNKNOWN, the rounds the rule read, and the check id
 /// only for STUCK.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ModeBasis {
-    pub rule: &'static str,
-    pub reason: Option<&'static str>,
+    pub rule: String,
+    pub reason: Option<String>,
     pub rounds: Vec<u32>,
     pub check_id: Option<String>,
 }
@@ -166,8 +166,8 @@ pub struct ModeBasis {
 impl ModeBasis {
     fn unknown(reason: &'static str) -> ModeBasis {
         ModeBasis {
-            rule: rule::UNKNOWN,
-            reason: Some(reason),
+            rule: rule::UNKNOWN.to_string(),
+            reason: Some(reason.to_string()),
             rounds: Vec::new(),
             check_id: None,
         }
@@ -175,7 +175,7 @@ impl ModeBasis {
 
     fn fired(rule: &'static str, rounds: Vec<u32>) -> ModeBasis {
         ModeBasis {
-            rule,
+            rule: rule.to_string(),
             reason: None,
             rounds,
             check_id: None,
@@ -187,12 +187,12 @@ impl ModeBasis {
 /// present (REQ-CV-05). Fields that do not apply to the stage are null and
 /// carry no `missing[]` record. QA R2 adds `read_error`: null unless the
 /// store itself failed to produce this round's body.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ConvergencePoint {
     pub round: u32,
     pub artifact_id: String,
     pub created_at: DateTime<Utc>,
-    pub stage: &'static str,
+    pub stage: String,
     pub status: String,
     pub measured: bool,
     pub comparable: bool,
@@ -210,17 +210,17 @@ pub struct ConvergencePoint {
     pub oq_count: Option<usize>,
     pub delta_requirements: Option<i64>,
     pub delta_oq: Option<i64>,
-    pub volume_direction: Option<&'static str>,
+    pub volume_direction: Option<String>,
     pub time_seconds: Option<i64>,
     pub profile: Option<String>,
-    pub mode: &'static str,
+    pub mode: String,
     pub mode_basis: ModeBasis,
     pub read_error: Option<ReadError>,
 }
 
 /// Stage counters (REQ-CV-12): all four are counts over the series, never a
 /// derived volume.
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConvergenceCounters {
     pub rounds_total: usize,
     pub rounds_unmeasured: usize,
@@ -232,9 +232,12 @@ pub struct ConvergenceCounters {
 /// stage-level gaps. `stage_current_seconds` is the profile segment the
 /// stage is currently in (REQ-CV-11): the LAST segment for quality, the
 /// whole series for spec_review (no profile exists there).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StageConvergence {
-    pub stage: &'static str,
+    /// The published stage token. Owned here rather than `&'static str`: the
+    /// same view is deserialized by a thin client (REQ-SRV-05), and a borrowed
+    /// static cannot cross the wire — the JSON is identical either way.
+    pub stage: String,
     pub series: Vec<ConvergencePoint>,
     pub counters: ConvergenceCounters,
     pub stage_total_seconds: Option<i64>,
@@ -244,7 +247,7 @@ pub struct StageConvergence {
 
 /// The whole response of the read: `gap_milli` and `stages[]`. No own
 /// snapshot time — that lives on the reading envelopes (REQ-CV-12).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ConvergenceView {
     pub gap_milli: i64,
     pub stages: Vec<StageConvergence>,
@@ -296,7 +299,7 @@ impl<'a> BodyCache<'a> {
                 Err(StoreError::NotFound(..)) => Body::Absent,
                 // QA R2: keep the typed category AND the store's message.
                 Err(e) => Body::Failed(ReadError {
-                    code: e.code(),
+                    code: e.code().to_string(),
                     message: e.to_string(),
                 }),
             }),
@@ -869,7 +872,7 @@ fn stuck_bases(out: &[Draft]) -> Vec<Option<ModeBasis>> {
             continue;
         };
         let basis = ModeBasis {
-            rule: rule::STUCK,
+            rule: rule::STUCK.to_string(),
             reason: None,
             rounds,
             check_id: Some(check_id),
@@ -933,17 +936,17 @@ fn spec_modes(out: &mut [Draft]) {
         let approved = out[i].verdict.as_deref() == Some("APPROVED");
         let rounds = vec![out[i - 1].round, out[i].round];
         match out[i].volume {
-            Some(volume::SHRINKING) => {
+            Some(v) if v == volume::SHRINKING => {
                 out[i].mode = mode::CONVERGING;
                 out[i].basis = ModeBasis::fired(rule::CONVERGING, rounds);
             }
-            Some(volume::GROWING) if !approved => {
+            Some(v) if v == volume::GROWING && !approved => {
                 out[i].mode = mode::DIVERGING;
                 out[i].basis = ModeBasis::fired(rule::DIVERGING, rounds);
             }
             // REQ-CV-08 / ratified 08.11: a flat volume is a plateau FROM
             // THE FIRST flat round, whatever the verdict (APPROVED included).
-            Some(volume::FLAT) => {
+            Some(v) if v == volume::FLAT => {
                 out[i].mode = mode::PLATEAU;
                 out[i].basis = ModeBasis::fired(rule::PLATEAU, rounds);
             }
@@ -1026,8 +1029,8 @@ fn missing_entries(d: &Draft, stage: &'static str) -> Vec<MissingEntry> {
         .copied()
         .filter(|field| is_null(d, stage, field))
         .map(|field| MissingEntry {
-            field,
-            token: token_of(d, field),
+            field: field.to_string(),
+            token: token_of(d, field).to_string(),
         })
         .collect()
 }
@@ -1041,7 +1044,7 @@ fn into_point(d: Draft, stage: &'static str) -> ConvergencePoint {
         round: d.round,
         artifact_id: d.artifact.id.to_string(),
         created_at: d.artifact.created_at,
-        stage,
+        stage: stage.to_string(),
         status: d.artifact.status.as_str().to_string(),
         measured: d.measured,
         comparable: d.comparable,
@@ -1059,10 +1062,10 @@ fn into_point(d: Draft, stage: &'static str) -> ConvergencePoint {
         oq_count: d.oq,
         delta_requirements: d.delta_req,
         delta_oq: d.delta_oq,
-        volume_direction: d.volume,
+        volume_direction: d.volume.map(str::to_string),
         time_seconds: d.time_seconds,
         profile: d.profile,
-        mode: d.mode,
+        mode: d.mode.to_string(),
         mode_basis: d.basis,
         read_error: d.read_error,
     }
@@ -1128,14 +1131,14 @@ fn stage_missing(total: Option<i64>, current_known: bool) -> Vec<MissingEntry> {
     let mut missing = Vec::new();
     if total.is_none() {
         missing.push(MissingEntry {
-            field: "stage_total_seconds",
-            token: token::STAGE_TIME,
+            field: "stage_total_seconds".to_string(),
+            token: token::STAGE_TIME.to_string(),
         });
     }
     if !current_known {
         missing.push(MissingEntry {
-            field: "stage_current_seconds",
-            token: token::STAGE_TIME,
+            field: "stage_current_seconds".to_string(),
+            token: token::STAGE_TIME.to_string(),
         });
     }
     missing
@@ -1150,7 +1153,7 @@ fn stage(
     let counters = counters_of(&series, spec_versions_without_review);
     let times = stage_times(name, &series);
     StageConvergence {
-        stage: name,
+        stage: name.to_string(),
         series,
         counters,
         stage_total_seconds: times.total,

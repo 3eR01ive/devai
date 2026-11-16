@@ -219,7 +219,7 @@ fn an_unprovable_owner_is_left_running_and_a_pre_owner_row_is_closed_by_the_rati
     h.store.start_execution(&legacy).unwrap();
 
     let closed = reclaim::reclaim(&h.store, None).unwrap();
-    let classes: Vec<&str> = closed.iter().map(|c| c.class).collect();
+    let classes: Vec<&str> = closed.iter().map(|c| c.class.as_str()).collect();
     assert_eq!(classes, vec![failure_class::LOST_BEFORE_OWNERSHIP]);
     assert_eq!(
         h.store

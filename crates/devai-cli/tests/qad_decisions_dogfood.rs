@@ -28,6 +28,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -275,3 +276,5 @@ fn dogfood_qa_auditor_prompt_carries_approved_decision_rationale() {
 
     println!("──── dogfood evidence: APPROVED_DECISIONS section (audit 2) ────\n{section2}");
 }
+
+mod common;

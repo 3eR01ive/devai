@@ -8,6 +8,7 @@
 
 mod commands;
 mod out;
+mod platform;
 
 use clap::{Parser, Subcommand};
 use commands::Ctx;
@@ -108,6 +109,19 @@ enum Cmd {
         workspace: Option<std::path::PathBuf>,
         #[arg(long)]
         force_reaudit: bool,
+    },
+    /// Запустить СЕРВЕР платформы (`devai demon`): он держит дом, стор и
+    /// единственную запись, а окно, телефон и консоль приходят к нему по API.
+    /// Поднимается только этой командой — фоновая служба и автозапуск не
+    /// входят в веху. Печатает адрес и адрес OpenAPI-спецификации.
+    Demon {
+        /// Куда слушать (по умолчанию 127.0.0.1 и свободный порт)
+        #[arg(long)]
+        addr: Option<String>,
+        /// Область сервера: write (по умолчанию) или read — тогда любая
+        /// мутация отвергается сервером одинаково для всех клиентов
+        #[arg(long)]
+        scope: Option<String>,
     },
     /// Export a task bundle for portability (domain data + artifacts, no caches)
     Export {

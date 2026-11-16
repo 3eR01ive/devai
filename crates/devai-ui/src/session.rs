@@ -81,6 +81,15 @@ pub fn resolve_actor(lookup: &dyn Fn(&str) -> Option<String>) -> String {
 /// registry, and the facts the status bar renders (REQ-UI-01 AC3: the home
 /// path must be visible; REQ-HOME-01: which home is active is stored data).
 pub struct Session {
+    /// The BOOTSTRAP observation handle: opening the watched home read-only is
+    /// what tells this process the home on disk is readable at all (and it
+    /// keeps a lagging-schema home from being migrated by the act of watching
+    /// it — REQ-HOME-09). NO command reads domain data through it any more:
+    /// since the server split (REQ-SRV-05) every read and write is one
+    /// published operation answered by `devai demon`. Closing the remaining
+    /// gap — deriving the bootstrap verdict without an open — is a follow-up,
+    /// recorded in the task notes.
+    #[allow(dead_code)]
     pub api: Api,
     pub homes: Homes,
     pub info: SessionInfo,

@@ -26,13 +26,13 @@ use devai_store::StoreError;
 use devai_store::config::{
     ClassWords, CounterSource, LaunchAftermathWords, ParkReasons, ParkWords,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiError, ApiResult};
 
 /// Why the task is standing still — one read of the history, human words
 /// resolved from the declaration.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct StopView {
     /// The closed stop-kind token (`rounds_without_shift`, `agent_failure`, …).
     pub kind: String,
@@ -73,7 +73,7 @@ pub struct StopView {
 /// A role launch that did NOT happen (REQ-PK-02): the class, the time, the
 /// stored reason verbatim and the proposed action — visible whether it parked
 /// the task or the task kept going.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LaunchFailureView {
     pub failure_class: String,
     pub class_word: String,
@@ -105,7 +105,7 @@ pub struct LaunchFailureView {
 }
 
 /// How one history event names the stop it records.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Deserialize)]
 enum KindSource {
     /// `process.parked` carries the brake token in its payload (one of
     /// `stop_kind::BRAKES`).
