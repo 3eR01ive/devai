@@ -43,11 +43,6 @@ pub const DISCOVERY_FILE: &str = discovery::DISCOVERY_FILE;
 /// not answering (a home with a long-running operation must not look hung).
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long the client waits for the FIRST event of a subscription. Later
-/// ticks are guarded by the server's own tick; a stream that goes silent is
-/// reported as broken by the reader (`Subscription::next_event`).
-const STREAM_TIMEOUT: Duration = Duration::from_secs(60);
-
 pub use devai_api::discovery::ServerInfo;
 
 /// Read the discovery record of a home, if a server published one.
@@ -180,11 +175,16 @@ impl Client {
 
     /// Open the streaming subscription of the server (REQ-SRV-06): task
     /// progress when a task ref is given, the cross-task snapshot otherwise.
+    ///
+    /// No read timeout is set on purpose: the stream speaks on a CHANGE and is
+    /// silent otherwise, so a quiet minute is normal, not a symptom. The end of
+    /// the stream is the server's own fact — `bye` before a graceful stop, or
+    /// the socket closing when the process is gone.
     pub fn subscribe(&self, task: Option<&str>) -> ApiResult<Subscription> {
         let line = json!({ "subscribe": { "task": task } }).to_string();
         let mut stream = self.connect_socket()?;
         stream
-            .set_read_timeout(Some(STREAM_TIMEOUT))
+            .set_write_timeout(Some(CALL_TIMEOUT))
             .map_err(|e| self.unreachable(e))?;
         stream
             .write_all(format!("{line}\n").as_bytes())

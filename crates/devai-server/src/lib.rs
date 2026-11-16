@@ -19,8 +19,10 @@
 //!   tools use it, and it serves the OpenAPI document a generated client reads.
 //!
 //! Module map: `demon` holds the ownership and the one dispatch door, `dispatch`
-//! the table lookup, `events` the typed stream, `instance` the single-instance
-//! guard, `http`/`ipc` the two transports, `openapi` the generated document.
+//! the table lookup, `stream` the subscription every client waits on, `watch`
+//! the kernel-side wake when the home changes, `events` the typed stream,
+//! `instance` the single-instance guard, `http`/`ipc` the two transports,
+//! `openapi` the generated document.
 
 pub mod demon;
 pub mod dispatch;
@@ -29,6 +31,8 @@ pub mod http;
 pub mod instance;
 pub mod ipc;
 pub mod openapi;
+pub mod stream;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,9 +41,15 @@ use std::time::Duration;
 use devai_api::ApiError;
 
 pub use demon::{Caller, Demon, Scope};
-pub use events::{StreamError, StreamSnapshot, TICK_MS};
+pub use events::{KEEP_ALIVE_MS, StreamError, StreamEvent, StreamSnapshot};
 pub use http::router;
 pub use instance::{Instance, Occupied};
+pub use stream::{Stream, Subscription};
+
+/// How long a graceful stop waits for its subscribers to read their `bye`.
+/// The wait ends as soon as the last subscriber is gone; the bound only covers
+/// a client that stopped reading and would otherwise hold the stop forever.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// What the operator asked for on the command line.
 pub struct Options {
@@ -122,6 +132,9 @@ async fn run(
     let tcp = tokio::net::TcpListener::bind(bind).await?;
     let addr = tcp.local_addr()?;
     demon.bind_addr(&addr.to_string());
+    // Before the readiness line: a subscriber that arrives after it reads must
+    // never have missed a change of the home it asks about.
+    demon.watch_home().map_err(ServeError::Io)?;
     instance.publish(&demon.info())?;
     print_readiness(&demon, addr);
     tokio::spawn(ipc::serve(demon.clone(), listener));
@@ -132,13 +145,15 @@ async fn run(
     served.map_err(ServeError::Io)
 }
 
-/// The operator's Ctrl-C: announce the stop, give every live subscription one
-/// tick to deliver its `bye`, then let the sockets close.
+/// The operator's Ctrl-C: announce the stop, then wait for every live
+/// subscription to receive its `bye` and close — an event, not a guessed
+/// sleep. The wait is bounded so a client that stopped reading cannot hold the
+/// stop open forever; after it the sockets close.
 async fn announce_stop(demon: Arc<Demon>) {
     let _ = tokio::signal::ctrl_c().await;
     demon.begin_stop();
     println!("devai demon: останавливаюсь — подписчики получают `bye`");
-    tokio::time::sleep(Duration::from_millis(TICK_MS + 200)).await;
+    demon.stream().wait_until_idle(STOP_GRACE).await;
 }
 
 /// What the operator reads on start: where the server is, what it holds, and

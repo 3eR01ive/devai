@@ -159,9 +159,9 @@ fn add_server_paths(paths: &mut Map<String, Value>) {
         json!({ "get": {
             "operationId": "events.subscribe",
             "summary": "Подписка на живое состояние (SSE): ход прогона и активные исполнения.",
-            "description": "Поток событий сервера: клиент не опрашивает файлы. Тот же набор \
-                            событий отдаётся местной IPC-двери, поэтому окно и телефон видят \
-                            один и тот же прогон. Формат объявлен в `x-devai-events`.",
+            "description": "Поток событий сервера: клиент не опрашивает файлы и ничего не перечитывает \
+                            по таймеру — сервер сам присылает снимок на каждое изменение, окно и \
+                            телефон видят один и тот же прогон. Формат объявлен в `x-devai-events`.",
             "parameters": [{
                 "name": "task", "in": "query", "required": false,
                 "schema": { "type": "string" },
@@ -208,7 +208,8 @@ fn ipc_contract() -> Value {
     })
 }
 
-/// The event contract: addresses, event names, payload models, tick.
+/// The event contract: addresses, event names, payload models, and when an
+/// event leaves the server.
 fn events_contract() -> Value {
     json!({
         "transport": "Server-Sent Events (HTTP) и строки JSON (IPC) — одни и те же события",
@@ -218,15 +219,20 @@ fn events_contract() -> Value {
             { "name": "hello", "description": "Открытие подписки: факты сессии сервера.",
               "data": { "$ref": "#/components/schemas/ServerInfo" } },
             { "name": "snapshot", "description": "Текущее состояние: прогресс задачи (когда названа) \
-              и активные исполнения; приходит сразу и далее по тику. Поле `error` означает, что \
-              картинка неполная — клиент помечает разрыв, а не выдаёт её за текущую.",
+              и активные исполнения. Приходит сразу при открытии подписки и далее НА КАЖДОЕ \
+              изменение состояния дома; повторных снимков по таймеру нет. Поле `error` означает, \
+              что картинка неполная — клиент помечает разрыв, а не выдаёт её за текущую.",
               "data": { "$ref": "#/components/schemas/StreamSnapshot" } },
             { "name": "bye", "description": "Сервер штатно останавливается: клиент помечает разрыв \
               и переходит в состояние «сервера нет».", "data": { "type": "object",
                 "properties": { "code": { "type": "string" }, "reason": { "type": "string" } },
                 "required": ["code", "reason"] } }
         ],
-        "tick_ms": crate::events::TICK_MS,
+        "delivery": "события приходят по факту изменения состояния; опроса «есть ли новое» и \
+                     таймера-тика нет",
+        "keep_alive_ms": crate::events::KEEP_ALIVE_MS,
+        "keep_alive": "служебный SSE-комментарий транспорта, чтобы прокси не закрыл молчащее \
+                       соединение; событием не является и клиентом не разбирается",
         "no_server": { "code": "no_server", "message": NO_SERVER_HINT }
     })
 }

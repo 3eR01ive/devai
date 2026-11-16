@@ -12,7 +12,7 @@
 //! ← {"ok": true, "data": {...}}                      // or {"ok": false, "error": {...}}
 //! → {"subscribe": {"task": "01a1"}}
 //! ← {"event": "hello", "data": {...}}
-//! ← {"event": "snapshot", "data": {...}}             // then once per tick
+//! ← {"event": "snapshot", "data": {...}}             // now, and on every change
 //! ← {"event": "bye", "data": {...}}                  // graceful stop, stream ends
 //! → {"document": "openapi"}                          // session | registry | openapi
 //! ← {"ok": true, "data": {...}}
@@ -33,7 +33,8 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::demon::{Caller, Demon};
 use crate::dispatch::Failure;
-use crate::events::{StreamEvent, TICK_MS};
+use crate::events::StreamEvent;
+use crate::stream::Subscription;
 
 /// How long a connection may stay silent before the server closes it: a client
 /// that connected and asked nothing must not hold a task forever.
@@ -235,30 +236,19 @@ fn refusal(code: &str, message: &str) -> Value {
     json!({ "ok": false, "error": { "code": code, "message": message } })
 }
 
-/// The state subscription: the same typed events the HTTP stream carries.
+/// The state subscription: the same typed events the HTTP stream carries, and
+/// the same source — the events the server says happened, one line each, and
+/// nothing at all while the home stands still.
 async fn stream_events(
     demon: Arc<Demon>,
     subscription: Subscribe,
     mut write_half: tokio::net::unix::OwnedWriteHalf,
 ) -> std::io::Result<()> {
-    write_event(&mut write_half, &StreamEvent::Hello(demon.info())).await?;
-    let task = subscription.task;
-    loop {
-        tokio::time::sleep(Duration::from_millis(TICK_MS)).await;
-        if demon.is_stopping() {
-            write_event(
-                &mut write_half,
-                &StreamEvent::Bye(crate::events::Bye {
-                    code: codes::NO_SERVER.to_string(),
-                    reason: "сервер штатно остановлен".to_string(),
-                }),
-            )
-            .await?;
-            return Ok(());
-        }
-        let snapshot = StreamEvent::Snapshot(demon.snapshot(task.as_deref()));
-        write_event(&mut write_half, &snapshot).await?;
+    let mut events = Subscription::open(demon, subscription.task);
+    while let Some(event) = events.next().await {
+        write_event(&mut write_half, &event).await?;
     }
+    Ok(())
 }
 
 async fn write_event(

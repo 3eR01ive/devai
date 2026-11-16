@@ -3,10 +3,11 @@
 //! guard. These tests drive the real `axum` router — no socket, no display.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use devai_server::{Demon, Instance, Scope};
+use devai_server::{Caller, Demon, Instance, Scope, StreamEvent, Subscription};
 use tower::ServiceExt;
 
 fn home(dir: &std::path::Path) {
@@ -374,4 +375,233 @@ fn the_server_marks_a_provably_dead_run_interrupted_on_start() {
         "FAILED",
         "the interrupted run is closed, never silently gone: {body}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// the subscription: on a CHANGE, not on a timer (REQ-SRV-06)
+// ---------------------------------------------------------------------------
+
+/// Create a task through the server's own door — a real store write, which is
+/// what the stream is supposed to hear.
+fn create_task(demon: &Demon, title: &str) -> String {
+    let value = demon
+        .call(
+            "task.create",
+            &serde_json::json!({
+                "title": title,
+                "description": "живой снимок",
+                "project_id": null,
+                "parent": [],
+                "blocked_by": [],
+            }),
+            Caller::HUMAN,
+        )
+        .expect("the server runs its own published operation");
+    value["task"]["id"]
+        .as_str()
+        .expect("the created task carries its id")
+        .to_string()
+}
+
+#[test]
+fn a_store_write_wakes_the_subscription_without_any_tick() {
+    // REQ-SRV-06 AC1: the subscriber waits for the server to say something
+    // happened. Nothing here calls the stream directly — the write goes to the
+    // store, the home watcher hears the kernel, and the event follows.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    demon.watch_home().expect("the home watcher starts");
+    let rt = runtime();
+    create_task(&demon, "первая");
+
+    let mut subscription = Subscription::open(Arc::clone(&demon), None);
+    let opened = rt.block_on(async {
+        let hello = subscription.next().await;
+        let snapshot = subscription.next().await;
+        (hello, snapshot)
+    });
+    assert!(matches!(opened.0, Some(StreamEvent::Hello(_))));
+    assert!(
+        matches!(opened.1, Some(StreamEvent::Snapshot(_))),
+        "opening the subscription delivers the current picture at once"
+    );
+
+    let second = create_task(&demon, "вторая");
+    let woken = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), subscription.next()).await
+    });
+    let event = woken.expect("a store write wakes the subscriber");
+    match event {
+        Some(StreamEvent::Snapshot(snapshot)) => assert!(
+            snapshot.at > 0,
+            "the woken snapshot is the server's own picture (task {second})"
+        ),
+        other => panic!("a change must deliver a snapshot, got {}", describe(&other)),
+    }
+}
+
+#[test]
+fn an_idle_home_sends_nothing_between_changes() {
+    // REQ-SRV-06 AC1: no timer. A subscription to a home nobody writes to is
+    // silent after the opening snapshot — the old tick used to send the same
+    // picture every couple of seconds forever.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    demon.watch_home().expect("the home watcher starts");
+    let rt = runtime();
+
+    let mut subscription = Subscription::open(Arc::clone(&demon), None);
+    rt.block_on(async {
+        assert!(subscription.next().await.is_some(), "hello");
+        assert!(subscription.next().await.is_some(), "the opening snapshot");
+    });
+    let quiet = rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(2500), subscription.next()).await
+    });
+    assert!(
+        quiet.is_err(),
+        "an idle subscription must receive nothing, got {}",
+        match &quiet {
+            Ok(event) => describe(event),
+            Err(_) => "nothing".to_string(),
+        }
+    );
+}
+
+#[test]
+fn one_snapshot_read_is_shared_by_every_subscriber_of_the_revision() {
+    // The store is read once per change, not once per subscriber: two clients
+    // on the same task and the same revision get the SAME computed picture.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    let rt = runtime();
+    let task = create_task(&demon, "shared");
+
+    let before = demon.stream().computed();
+    let (first, second) = rt.block_on(async {
+        let first = demon.shared_snapshot(7, Some(task.clone())).await;
+        let second = demon.shared_snapshot(7, Some(task.clone())).await;
+        (first, second)
+    });
+    assert_eq!(
+        demon.stream().computed(),
+        before + 1,
+        "the revision is read from the store once, however many subscribers ask"
+    );
+    assert_eq!(
+        first.at, second.at,
+        "both subscribers receive the same computed snapshot"
+    );
+}
+
+#[test]
+fn the_graceful_stop_wakes_the_waiting_subscriber_with_bye() {
+    // REQ-SRV-02 AC3: a planned stop is announced to a subscriber that is
+    // waiting for a change — the announcement itself is a change, not a tick.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    demon.watch_home().expect("the home watcher starts");
+    let rt = runtime();
+
+    let mut subscription = Subscription::open(Arc::clone(&demon), None);
+    rt.block_on(async {
+        assert!(subscription.next().await.is_some(), "hello");
+        assert!(subscription.next().await.is_some(), "the opening snapshot");
+        demon.begin_stop();
+        let bye = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+            .await
+            .expect("the stop wakes the waiting subscription");
+        match bye {
+            Some(StreamEvent::Bye(bye)) => assert_eq!(
+                bye.code,
+                devai_api::codes::NO_SERVER,
+                "the stop announces the platform's own code"
+            ),
+            other => panic!("the stop must deliver `bye`, got {}", describe(&other)),
+        }
+        assert!(
+            subscription.next().await.is_none(),
+            "the stream ends after the single `bye`"
+        );
+    });
+}
+
+#[test]
+fn a_stopped_server_waits_for_its_subscribers_instead_of_sleeping() {
+    // The wait is an event: with no subscriber it returns at once, with one it
+    // holds until that subscriber released the stream.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    let rt = runtime();
+
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            demon.stream().wait_until_idle(Duration::from_secs(30)),
+        )
+        .await
+        .expect("an idle stream returns immediately");
+    });
+
+    let subscription = Subscription::open(Arc::clone(&demon), None);
+    let busy = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            demon.stream().wait_until_idle(Duration::from_secs(30)),
+        )
+        .await
+    });
+    assert!(
+        busy.is_err(),
+        "a live subscriber keeps the stop waiting for its `bye`"
+    );
+    drop(subscription);
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            demon.stream().wait_until_idle(Duration::from_secs(30)),
+        )
+        .await
+        .expect("releasing the subscription ends the wait")
+    });
+}
+
+#[test]
+fn the_event_contract_declares_change_driven_delivery() {
+    // corr/spec-fidelity: the document says WHEN an event leaves the server.
+    // A timer in the contract is a promise of polling; there is none.
+    let doc = devai_server::openapi::document("127.0.0.1:1");
+    let events = &doc["x-devai-events"];
+    assert!(
+        events["tick_ms"].is_null(),
+        "a tick is not the contract: {events}"
+    );
+    assert_eq!(
+        events["keep_alive_ms"].as_u64().unwrap(),
+        devai_server::KEEP_ALIVE_MS,
+        "the transport's own heartbeat is declared"
+    );
+    assert!(
+        events["delivery"]
+            .as_str()
+            .unwrap()
+            .contains("по факту изменения"),
+        "the contract names the delivery rule: {events}"
+    );
+}
+
+/// A readable rendering of an event for a failing assertion (the event type is
+/// a wire value, not a Debug-friendly struct).
+fn describe(event: &Option<StreamEvent>) -> String {
+    match event {
+        Some(StreamEvent::Hello(_)) => "hello".to_string(),
+        Some(StreamEvent::Snapshot(_)) => "snapshot".to_string(),
+        Some(StreamEvent::Bye(_)) => "bye".to_string(),
+        None => "end of stream".to_string(),
+    }
 }

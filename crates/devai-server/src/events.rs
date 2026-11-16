@@ -13,9 +13,14 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-/// How often the subscription sends a snapshot (declared in the OpenAPI
-/// document as `tick_ms`, so a client never guesses).
-pub const TICK_MS: u64 = 2000;
+/// How often the SSE transport may stay silent before a comment line is sent.
+///
+/// This is NOT a data tick: a snapshot leaves the server on a CHANGE only
+/// (REQ-SRV-06 AC1). A stream with nothing to say is silent, and a proxy in
+/// between would eventually drop it, so the transport keeps itself warm with
+/// an SSE comment — declared in the OpenAPI document, so a client never reads
+/// the comment as an event.
+pub const KEEP_ALIVE_MS: u64 = 20_000;
 
 /// A read that failed while building a snapshot: WHICH part, with the
 /// platform's own code and sentence.
@@ -55,7 +60,8 @@ pub struct Bye {
 pub enum StreamEvent {
     /// Opening the subscription: the server's own facts.
     Hello(ServerInfo),
-    /// Current state, sent immediately and then once per tick.
+    /// Current state: sent as soon as the subscription opens, then on every
+    /// change of what it shows — a snapshot never repeats itself on a timer.
     Snapshot(StreamSnapshot),
     /// The server is stopping gracefully; the stream ends after this.
     Bye(Bye),

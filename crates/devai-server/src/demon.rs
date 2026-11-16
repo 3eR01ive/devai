@@ -9,6 +9,7 @@
 //! the local IPC door are thin adapters over this one method.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +20,8 @@ use serde_json::Value;
 
 use crate::dispatch::{self, Failure};
 use crate::events::StreamSnapshot;
+use crate::stream::{Stream, bump};
+use crate::watch::HomeWatch;
 
 /// What the server permits. Read scope serves the observation plane only; a
 /// write-class call is refused HERE, by the server, with one code every client
@@ -79,6 +82,13 @@ pub struct Demon {
     bound: Mutex<Option<String>>,
     /// The ONE write handle of the whole milestone.
     inner: Mutex<Inner>,
+    /// What the subscription stream shows and who listens to it: the revision
+    /// counter, the shared snapshot of that revision, the live subscriber
+    /// count (REQ-SRV-06).
+    stream: Stream,
+    /// The home watcher, once the serving phase started it. Held here so it
+    /// lives exactly as long as the server it feeds.
+    watch: Mutex<Option<HomeWatch>>,
     stopping: AtomicBool,
     /// Runs the server found provably dead and closed at start (ratified OQ2).
     orphans_closed: usize,
@@ -107,6 +117,8 @@ impl Demon {
             rows: published_rows(),
             bound: Mutex::new(None),
             inner: Mutex::new(Inner { api, homes }),
+            stream: Stream::new(),
+            watch: Mutex::new(None),
             stopping: AtomicBool::new(false),
             orphans_closed,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
@@ -129,6 +141,21 @@ impl Demon {
     /// OpenAPI document are rendered from the SAME rows.
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// The live state subscribers wait on.
+    pub fn stream(&self) -> &Stream {
+        &self.stream
+    }
+
+    /// Start hearing the home: every committed store write — this process's own
+    /// or a detached runner's — bumps the stream revision. Called by the serving
+    /// phase, once, before the readiness line: a subscriber that arrives first
+    /// must never miss the first change.
+    pub fn watch_home(&self) -> std::io::Result<()> {
+        let watch = HomeWatch::start(&self.home, self.stream.changes())?;
+        *self.watch.lock().unwrap_or_else(|p| p.into_inner()) = Some(watch);
+        Ok(())
     }
 
     /// How many provably-dead runs this start closed (printed on readiness: a
@@ -227,12 +254,25 @@ impl Demon {
         })
     }
 
+    /// The snapshot for one REVISION of the home: read once from the store and
+    /// shared with every subscriber that is about the same task, so an idle
+    /// server does no reads and a busy one reads once per change (REQ-SRV-06).
+    pub async fn shared_snapshot(
+        &self,
+        revision: u64,
+        task: Option<String>,
+    ) -> Arc<StreamSnapshot> {
+        self.stream
+            .snapshot(revision, &task, || self.snapshot(task.as_deref()))
+            .await
+    }
+
     /// One streaming snapshot: the task's progress when a task is named, the
     /// cross-task executions always. A read that FAILED is reported as a
     /// failure with its reason — never as "there is nothing" (rl/error-handling):
     /// a client that sees `error` marks the break instead of drawing a stale
     /// picture as current.
-    pub fn snapshot(&self, task: Option<&str>) -> StreamSnapshot {
+    fn snapshot(&self, task: Option<&str>) -> StreamSnapshot {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let Inner { api, .. } = &mut *inner;
         let mut snapshot = StreamSnapshot {
@@ -263,11 +303,14 @@ impl Demon {
         self.stopping.load(Ordering::SeqCst)
     }
 
-    /// Announce the graceful stop. The event streams deliver ONE `bye` with the
-    /// reason and then close, so a client marks the break instead of keeping
-    /// the last picture as current (REQ-SRV-02 AC3).
+    /// Announce the graceful stop. The wake comes BEFORE the streams read the
+    /// flag: every subscription waiting on a change is woken by the revision
+    /// bump, finds `stopping` set, delivers ONE `bye` with the reason and then
+    /// closes, so a client marks the break instead of keeping the last picture
+    /// as current (REQ-SRV-02 AC3).
     pub fn begin_stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        bump(&self.stream.changes());
     }
 }
 

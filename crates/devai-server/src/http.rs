@@ -18,17 +18,18 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use devai_api::{ApiError, SessionKind, codes, publication};
-use futures_util::stream::{self, Stream, StreamExt};
+use futures_util::stream::{self, Stream};
 use serde_json::{Value, json};
 
 use crate::demon::{Caller, Demon};
 use crate::dispatch::Failure;
-use crate::events::{StreamEvent, TICK_MS};
+use crate::events::{KEEP_ALIVE_MS, StreamEvent};
+use crate::stream::Subscription;
 
-/// How long a keep-alive comment may be absent before the browser gives up on
-/// the stream. Shorter than the tick is useless, longer than a stop takes to
-/// announce is a lie; one tick is the honest bound.
-const KEEP_ALIVE: Duration = Duration::from_secs(TICK_MS);
+/// How long the SSE transport may go without a comment line. A stream with no
+/// change to report is silent by design; the comment keeps a proxy from
+/// mistaking that silence for a dead connection (see [`KEEP_ALIVE_MS`]).
+const KEEP_ALIVE: Duration = Duration::from_millis(KEEP_ALIVE_MS);
 
 /// The whole HTTP surface. `demon` is the state every route shares.
 pub fn router(demon: Arc<Demon>) -> axum::Router {
@@ -210,43 +211,15 @@ async fn events(
     Query(query): Query<HashMap<String, String>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let task = query.get("task").cloned();
-    let hello = StreamEvent::Hello(demon.info());
-    let opening = stream::once(async move { Ok(sse_event(&hello)) });
-    let ticks = stream::unfold((demon, task, 0usize), |(demon, task, tick)| async move {
-        next_tick(demon, task, tick).await
+    let subscription = Subscription::open(demon, task);
+    // One event per thing the server says: `hello`, a snapshot when the state
+    // changed, `bye` on the graceful stop. The stream ends when the
+    // subscription does — there is no ticker to keep it going.
+    let events = stream::unfold(subscription, |mut subscription| async move {
+        let event = subscription.next().await?;
+        Some((Ok(sse_event(&event)), subscription))
     });
-    Sse::new(opening.chain(ticks)).keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
-}
-
-/// One tick of the subscription: sleep, then either the graceful-stop `bye`
-/// (once, after which the stream ends) or the current snapshot.
-async fn next_tick(
-    demon: Arc<Demon>,
-    task: Option<String>,
-    tick: usize,
-) -> Option<(
-    Result<Event, Infallible>,
-    (Arc<Demon>, Option<String>, usize),
-)> {
-    // `STOP_SENTINEL` is the "the `bye` was already delivered" marker: the
-    // stream ENDS there instead of repeating the stop event until the socket
-    // closes.
-    const STOP_SENTINEL: usize = usize::MAX;
-    if tick == STOP_SENTINEL {
-        return None;
-    }
-    if tick > 0 {
-        tokio::time::sleep(Duration::from_millis(TICK_MS)).await;
-    }
-    if demon.is_stopping() {
-        let bye = StreamEvent::Bye(crate::events::Bye {
-            code: codes::NO_SERVER.to_string(),
-            reason: "сервер штатно остановлен".to_string(),
-        });
-        return Some((Ok(sse_event(&bye)), (demon, task, STOP_SENTINEL)));
-    }
-    let snapshot = StreamEvent::Snapshot(demon.snapshot(task.as_deref()));
-    Some((Ok(sse_event(&snapshot)), (demon, task, tick + 1)))
+    Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
 }
 
 fn sse_event(event: &StreamEvent) -> Event {
