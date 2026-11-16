@@ -24,6 +24,7 @@
 //!                       actor marks the session and registry management
 //!                       only.
 
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -101,7 +102,7 @@ pub struct Session {
 /// gone; `home_no_store` — path present, no initialised store;
 /// `home_schema_version` — the stored rank refused this build), never a
 /// category re-parsed from prose. `message` keeps the operator-facing text.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct HomeFailure {
     pub code: &'static str,
     pub home: String,
@@ -204,7 +205,7 @@ fn registry_failure(control: &Path, error: &ApiError) -> BootstrapError {
     )
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct SessionInfo {
     pub home: String,
     pub actor: String,

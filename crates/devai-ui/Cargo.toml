@@ -26,6 +26,7 @@ serde_json.workspace = true
 dirs.workspace = true
 devai-core.workspace = true
 devai-api.workspace = true
+schemars.workspace = true
 # The thin-client door (REQ-SRV-05): the window calls published operations on
 # `devai demon` and holds NO store handle of its own — `devai-client` has no
 # devai-store dependency by construction.

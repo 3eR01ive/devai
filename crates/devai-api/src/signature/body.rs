@@ -8,6 +8,7 @@
 
 use devai_core::types::Artifact;
 use devai_store::Store;
+use schemars::JsonSchema;
 use serde::Serialize;
 
 /// Why the stored bytes are not text.
@@ -45,7 +46,7 @@ impl BodyError {
 }
 
 /// Machine class of a refused body — the token a consumer branches on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyProblemKind {
     NotText,
@@ -55,7 +56,7 @@ pub enum BodyProblemKind {
 
 /// A body that never became a parsed document: unreadable bytes or text that
 /// is not JSON. `reason` is the sentence shown to the operator.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct BodyProblem {
     pub kind: BodyProblemKind,
     pub reason: String,

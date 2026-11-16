@@ -1,0 +1,11 @@
+Запустить СЕРВЕР платформы (`devai demon`): он держит дом, стор и единственную запись, а окно, телефон и консоль приходят к нему по API. Поднимается только этой командой — фоновая служба и автозапуск не входят в веху. Печатает адрес HTTP-двери, путь местной IPC-двери (`<дом>/demon.sock`) и адрес OpenAPI-спецификации
+
+Usage: devai demon [OPTIONS]
+
+Options:
+      --addr <ADDR>    Куда слушать (по умолчанию 127.0.0.1 и свободный порт)
+      --home <HOME>    Data directory (default: $DEVAI_HOME or ~/.devai) [env: DEVAI_HOME=]
+      --actor <ACTOR>  Actor identity recorded in events/decisions (default: $DEVAI_USER or $USER) [env: DEVAI_USER=]
+      --scope <SCOPE>  Область сервера: write (по умолчанию) или read — тогда любая мутация отвергается сервером одинаково для всех клиентов
+      --json           Machine-readable JSON output where supported
+  -h, --help           Print help

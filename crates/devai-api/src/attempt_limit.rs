@@ -49,6 +49,7 @@ use devai_core::types::{
 };
 use devai_runtime::convergence::{self, ConvergenceView, StageConvergence};
 use devai_store::config::ProcessPolicy;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiError, ApiResult};
@@ -70,7 +71,7 @@ fn series_judges(policy: &ProcessPolicy, stage: &str, role: &str) -> bool {
 /// line publish: the role, the derived count and the declared limit (`None`
 /// = «без предела»). `line` is the exact sentence the operator reads on every
 /// surface, so the numbers can never disagree between them (REQ-AL-07 AC1).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AttemptLimitView {
     pub role: String,
     /// Completed executions of this role after the last substantive shift

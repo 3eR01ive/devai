@@ -24,6 +24,7 @@
 //! "encapsulated bootstrap", never into the operation surface.
 
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use devai_core::types::*;
@@ -125,7 +126,7 @@ fn corrupt_stop_fact(key: &str) -> ApiError {
 // ---------------------------------------------------------------------------
 
 /// `project.add` — the fields `Project::new` consumed directly before.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProjectAddReq {
     pub name: String,
     pub description: String,
@@ -138,7 +139,7 @@ pub struct ProjectAddReq {
 /// checked against the declarative task-name template before any write);
 /// `expected_lock` is the OPTIONAL optimistic lock the writer added last —
 /// a stale value refuses typed `conflict` before any write.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameReq {
     pub id: String,
     pub name: String,
@@ -148,7 +149,7 @@ pub struct TaskRenameReq {
 /// The outcome of `task.rename`: the task row AS STORED after the call plus
 /// the accepted (trimmed) name; `changed=false` exactly when the task
 /// already carried it and nothing was written.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameOutcome {
     pub task: Task,
     pub human_name: String,
@@ -165,7 +166,7 @@ pub struct TaskRenameOutcome {
 /// commit is already registered returns the original task and its edges
 /// — the recovery path when a successful create's response was lost.
 /// `None` keeps the plain every-call-creates semantics.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreateReq {
     pub title: String,
     pub project_id: Option<Id>,
@@ -175,7 +176,7 @@ pub struct TaskCreateReq {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreated {
     pub task: Task,
     pub linked: Vec<TaskDependency>,
@@ -190,7 +191,7 @@ pub struct TaskCreated {
 /// base for machine consumers that loaded the task earlier: a stale version
 /// refuses with the typed `conflict` BEFORE anything is written. The CLI
 /// passes `None` and gets the store's own concurrency guard.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetReq {
     pub id: String,
     pub project: String,
@@ -201,7 +202,7 @@ pub struct TaskProjectSetReq {
 /// (lock bumped only when the binding actually changed) and `changed` —
 /// false for an idempotent re-apply of the project already bound, which
 /// writes NO row change and NO event (REQ-BIND-02 AC2).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetOutcome {
     pub task: Task,
     pub changed: bool,
@@ -212,7 +213,7 @@ pub struct TaskProjectSetOutcome {
 /// terminal history and other projects' tasks are left untouched) sorts
 /// the store into. `bound` lists what the call changed; the rest document
 /// what it deliberately did NOT.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectBackfillOutcome {
     pub bound: Vec<Id>,
     pub already_bound: Vec<Id>,
@@ -224,7 +225,7 @@ pub struct TaskProjectBackfillOutcome {
 /// closure table. The dispatch stays one code path
 /// (`Api::task_op`); every named operation delegates to it
 /// (REQ-MUT-05 AC3: dispatch and dedicated command execute the same path).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub enum WorkflowOp {
     Start,
     Review {
@@ -273,7 +274,7 @@ pub enum WorkflowOp {
 /// `op()` rendered: transition text, event kind, STALE/SUPERSEDED counts
 /// and the next allowed operations. No unit proxy: the caller reads
 /// real workflow data (REQ-MUT-01 AC1).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MutationResult {
     pub task: Task,
     pub previous_state: TaskState,
@@ -287,7 +288,7 @@ pub struct MutationResult {
 
 /// `task.approve` — the mutation PLUS the `requirements_approval`
 /// decision row the approve act persists (precedent 01a1a0b5-0fcf).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ApproveOutcome {
     pub mutation: MutationResult,
     pub decision: Decision,
@@ -296,7 +297,7 @@ pub struct ApproveOutcome {
 /// `task.run` — the engine drive of one task through the autonomous
 /// stages. All store effects stay inside the engine; the outcome carries
 /// the rendering facts (fresh-report identity, gate report text).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunReq {
     pub id: String,
     pub agent: String,
@@ -304,7 +305,7 @@ pub struct RunReq {
     pub force_reaudit: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunOutcome {
     pub report: RunReport,
     /// The CURRENT quality report row (the `ReportFresh` gate names it).
@@ -336,7 +337,7 @@ pub struct RunOutcome {
 /// The typed outcome of an ASYNC launch (REQ-AR-04): the run number, the
 /// execution the caller can quote, and which of the three states happened.
 /// `--wait` is a separate caller concern; this type never waits.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RunStartOutcome {
     /// The run number — an id minted by the launch itself (`task_run`,
     /// `new_id()`), NOT the id of any execution: the row that carries it is
@@ -357,7 +358,7 @@ pub struct RunStartOutcome {
     pub line: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunLaunch {
     Started,
@@ -366,7 +367,7 @@ pub enum RunLaunch {
 }
 
 /// The supervisor's request: one detached runner, one run.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct SupervisedRunReq {
     pub task_id: String,
     pub agent: String,
@@ -399,7 +400,7 @@ fn spec_size_guard(kind: ArtifactKind, len: usize) -> ApiResult<()> {
 /// `task.revise` — publish a REQUIREMENTS_SPEC from consumer-supplied
 /// bytes (the file read is input handling, not persistence) and move the
 /// task to REVIEW through the same core command.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseReq {
     pub id: String,
     /// Display name of the source (the stored artifact name, as before).
@@ -408,7 +409,7 @@ pub struct ReviseReq {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseOutcome {
     pub task: Task,
     /// Ids of artifacts marked STALE by the revision (full ids, as the
@@ -422,7 +423,7 @@ pub struct ReviseOutcome {
 /// them at the exact position the pre-cycle-2 CLI did (error-order
 /// parity): the contract reference AFTER the execution-row check, the
 /// verdict only when REVIEW_REPORT advances.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishReq {
     pub id: String,
     pub kind: ArtifactKind,
@@ -439,7 +440,7 @@ pub struct PublishReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishedRow {
     pub artifact: Artifact,
     /// The task row as resolved BEFORE publication (its state feeds the
@@ -449,7 +450,7 @@ pub struct PublishedRow {
 
 /// The workflow advance certain artifact kinds carry
 /// (`artifact.advance`, and the second phase of `artifact_publish`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceReq {
     pub id: String,
     pub artifact_id: String,
@@ -457,7 +458,7 @@ pub struct AdvanceReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceOutcome {
     pub from: TaskState,
     pub to: TaskState,
@@ -466,7 +467,7 @@ pub struct AdvanceOutcome {
     pub rework_gate: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishOutcome {
     pub publish: PublishedRow,
     pub advanced: Option<AdvanceOutcome>,
@@ -475,7 +476,7 @@ pub struct PublishOutcome {
 /// `task.depend` / `task.unlink` — typed dependency edges. The kinds are
 /// parsed by the consumer from its argument text (`DependencyKind::parse`,
 /// a core rule), the edges are written here.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct DependReq {
     pub id: String,
     pub on: String,
@@ -485,14 +486,14 @@ pub struct DependReq {
 /// `task.unlink` result: the edge AS IT WAS while ACTIVE (the store hands
 /// the superseded row back unchanged) plus who superseded it — the row's
 /// own `actor` is the original author, never the superseder.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct UnlinkResult {
     pub edge: TaskDependency,
     pub superseded_by: String,
 }
 
 /// `task.override` — the human dependency-gate escape (ratified OQ2).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct OverrideResult {
     pub task: Task,
     pub override_blockers: Vec<String>,
@@ -504,7 +505,7 @@ pub struct OverrideResult {
 /// merge path behind the human CLI subcommand so no engine or runtime code
 /// reaches it. This operation records the act as data (decision + event),
 /// never touching task state.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeRecordReq {
     pub id: String,
     pub branch: String,
@@ -514,7 +515,7 @@ pub struct MergeRecordReq {
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeResult {
     pub task_id: Id,
     pub branch: String,
@@ -526,7 +527,7 @@ pub struct MergeResult {
 /// `task.ratify_empty_rework` — the EMPTY-REWORK GATE escape (REQ-RG-03):
 /// records/reuses the pair-bound decision, releases the gate question,
 /// runs the withheld transition. One operation, one set of facts.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RatifyResult {
     /// The task as it stood before the withheld transition landed (its
     /// state feeds the «state: X → QA» line).
@@ -542,7 +543,7 @@ pub struct RatifyResult {
 
 /// `question.ask` — raise a question; blocking parks the task through
 /// `workflow::raise_question` exactly as before.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AskReq {
     pub id: String,
     pub text: String,
@@ -552,7 +553,7 @@ pub struct AskReq {
     pub execution: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct QuestionAsked {
     pub question: Question,
     /// The task moved (blocking question parked it in WAITING_FOR_INPUT).
@@ -561,7 +562,7 @@ pub struct QuestionAsked {
 
 /// `question.answer` — the answered row plus the state transition the
 /// answer drove (the old handler printed «state: X → Y»).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AnsweredOutcome {
     pub question_id: Id,
     pub from_state: TaskState,
@@ -569,7 +570,7 @@ pub struct AnsweredOutcome {
 }
 
 /// `agent.add` — credentials stay outside the store, as before.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AgentAddReq {
     pub name: String,
     pub provider: String,
@@ -578,14 +579,14 @@ pub struct AgentAddReq {
 }
 
 /// `contract.add` result — the registration as data (no unit proxy).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractAddReq {
     pub name: String,
     pub version: u32,
     pub schema: String,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractRegistration {
     pub name: String,
     pub version: u32,
@@ -594,7 +595,7 @@ pub struct ContractRegistration {
 /// `exec.start` — the platform-side facts (role version, workspace
 /// revision, owner columns) are computed INSIDE the operation, never
 /// supplied by the caller (REQ-001/REQ-006, REQ-SW-03).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStartReq {
     pub id: String,
     pub role: String,
@@ -606,7 +607,7 @@ pub struct ExecStartReq {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStarted {
     pub execution: RoleExecution,
     pub task: Task,
@@ -3320,7 +3321,7 @@ impl Api {
 /// the current edition (the decision still stores the full explicit list).
 /// `rationale` is mandatory: a ratification is a stated human ground, never
 /// a bare button.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyReq {
     pub task: String,
     pub project: String,
@@ -3331,13 +3332,13 @@ pub struct ProfileRatifyReq {
 
 /// `profile.revoke` — the HUMAN act that takes an APPROVED ratification out
 /// of force. The rules file is not touched (RV6).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeReq {
     pub decision: String,
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyOutcome {
     pub task_id: String,
     pub decision: Decision,
@@ -3351,7 +3352,7 @@ pub struct ProfileRatifyOutcome {
     pub items: Vec<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeOutcome {
     pub decision: Decision,
     pub revoked: Decision,
@@ -3362,7 +3363,7 @@ pub struct ProfileRevokeOutcome {
 }
 
 /// State of ONE item of a project's rules file (RV9).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileStateItem {
     pub target_id: String,
     pub in_force: bool,
@@ -3375,7 +3376,7 @@ pub struct ProfileStateItem {
 /// The read-only view of a project's rules state (RV9): the current edition
 /// fingerprint and every item's force state. Nothing is written; the
 /// fingerprint is computed the same way the ratification computes it.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileState {
     pub project_id: String,
     pub project_name: String,

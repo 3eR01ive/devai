@@ -10,6 +10,7 @@
 //!   draft human score can never harden into a final FAIL or PASS;
 //! * `report_text` renders §2.6 for the human, and is only a rendering.
 
+use schemars::JsonSchema;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
@@ -23,7 +24,7 @@ use serde_json::Value;
 
 use crate::human_view::{self, HumanReportView, Ratified};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProbeState {
     Pass,
@@ -31,7 +32,7 @@ pub enum ProbeState {
     Blocked,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GateOutcome {
     pub id: String,
     pub state: ProbeState,
@@ -46,7 +47,7 @@ pub struct ProbeOutcome {
     pub output: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CheckOutcome {
     pub id: String,
     pub verify: String,
@@ -329,7 +330,7 @@ fn guarantee_evidence(c: &mut CheckOutcome, assessment_execution: &str) {
 /// no second ad-hoc shape a reader may invent, and a body the model cannot
 /// recognise at the stored contract version is a loud error, never empty
 /// quotes.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EvaluationBlock {
     /// PASS | FAIL | INCONCLUSIVE — the machine verdict, §2.5.
     pub verdict: String,
@@ -352,7 +353,7 @@ pub struct EvaluationBlock {
     pub checks: Vec<CheckOutcome>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileIdentity {
     pub project: String,
     pub version: u32,
@@ -364,7 +365,7 @@ pub struct ProfileIdentity {
 /// `workspace_revision` became required only at @4; @3 bodies load it as
 /// None via the serde default (the legacy-vs-current dispatch is decided by
 /// the STORED contract ref, not by sniffing keys).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct QualityReportDoc {
     /// ACCEPT | RETURN | ESCALATE — the platform recommendation to the human.
     pub verdict: String,

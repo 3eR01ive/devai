@@ -7,6 +7,7 @@
 //! do what the workflow already permits. Human gates (APPROVAL, final
 //! acceptance in QA) and holds stop the run; the engine does not "pass" them.
 
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -208,7 +209,7 @@ pub enum RuntimeError {
 pub type RuntimeResult<T> = Result<T, RuntimeError>;
 
 /// Where the engine stopped and why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Gate {
     /// Awaiting a human `approve`/`reject` in APPROVAL.
@@ -240,7 +241,7 @@ impl std::fmt::Display for Gate {
 }
 
 /// One autonomous stage the engine actually ran.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct StepOutcome {
     pub from: TaskState,
     pub to: TaskState,
@@ -252,7 +253,7 @@ pub struct StepOutcome {
     pub summary: Option<String>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunReport {
     pub task_id: Id,
     pub now: TaskState,

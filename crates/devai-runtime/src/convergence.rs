@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use devai_core::types::{Artifact, ArtifactKind, Id, RoleExecution};
 use devai_store::StoreError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The step that counts as progress (REQ-CV-07): 0.01, compared in whole
@@ -137,7 +138,7 @@ const SPEC_FIELDS: &[&str] = &[
 const COMMON_FIELDS: &[&str] = &["time_seconds"];
 
 /// One `missing[]` record: the field that is null and the reason why.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MissingEntry {
     pub field: String,
     pub token: String,
@@ -146,7 +147,7 @@ pub struct MissingEntry {
 /// A store read failure kept on the point (QA R2): the typed machine code
 /// and the store's own message, so a real storage fault never looks like a
 /// corrupt report body.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ReadError {
     pub code: String,
     pub message: String,
@@ -155,7 +156,7 @@ pub struct ReadError {
 /// The basis of a point's mode (REQ-CV-09): the fired rule, an honest
 /// reason only for UNKNOWN, the rounds the rule read, and the check id
 /// only for STUCK.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ModeBasis {
     pub rule: String,
     pub reason: Option<String>,
@@ -187,7 +188,7 @@ impl ModeBasis {
 /// present (REQ-CV-05). Fields that do not apply to the stage are null and
 /// carry no `missing[]` record. QA R2 adds `read_error`: null unless the
 /// store itself failed to produce this round's body.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct ConvergencePoint {
     pub round: u32,
     pub artifact_id: String,
@@ -220,7 +221,7 @@ pub struct ConvergencePoint {
 
 /// Stage counters (REQ-CV-12): all four are counts over the series, never a
 /// derived volume.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConvergenceCounters {
     pub rounds_total: usize,
     pub rounds_unmeasured: usize,
@@ -232,7 +233,7 @@ pub struct ConvergenceCounters {
 /// stage-level gaps. `stage_current_seconds` is the profile segment the
 /// stage is currently in (REQ-CV-11): the LAST segment for quality, the
 /// whole series for spec_review (no profile exists there).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct StageConvergence {
     /// The published stage token. Owned here rather than `&'static str`: the
     /// same view is deserialized by a thin client (REQ-SRV-05), and a borrowed
@@ -247,7 +248,7 @@ pub struct StageConvergence {
 
 /// The whole response of the read: `gap_milli` and `stages[]`. No own
 /// snapshot time — that lives on the reading envelopes (REQ-CV-12).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct ConvergenceView {
     pub gap_milli: i64,
     pub stages: Vec<StageConvergence>,

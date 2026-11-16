@@ -43,6 +43,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{StoreError, StoreResult};
@@ -69,7 +70,7 @@ fn default_fresh_secs() -> u64 {
 
 /// Probe policy of one bundle (ASM-4: the factory values are a starting
 /// point, the home owns them; the timeout is a POLICY, not a business rule).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProbePolicy {
     /// The single phrase the probe call carries — short and cheap.
@@ -103,7 +104,7 @@ impl ProbePolicy {
 /// One declared bundle. The field names ARE the config vocabulary:
 /// `driver` / `llm_provider` / `model` / `reasoning` — «provider» alone never
 /// appears.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
 pub struct ModelBundle {
     pub id: String,
     pub label: String,

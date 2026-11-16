@@ -534,6 +534,18 @@ fn help_snapshots_have_no_drift() {
         "task help snapshot must list `active`"
     );
 
+    let demon_help = devai(h, &["demon", "--help"]);
+    let stored = read_snapshot(demon_snapshot_path());
+    assert_eq!(
+        stored.trim_end(),
+        demon_help.trim_end(),
+        "help_demon snapshot drifted from `devai demon --help`"
+    );
+    assert!(
+        stored.contains("demon.sock"),
+        "the demon help names the local IPC door the platform's clients use"
+    );
+
     let exec_help = devai(h, &["exec", "--help"]);
     let stored = read_snapshot(exec_snapshot_path());
     assert_eq!(
@@ -561,6 +573,11 @@ fn update_help_snapshots() {
         devai(home.path(), &["exec", "--help"]),
     )
     .expect("write exec snapshot");
+    std::fs::write(
+        demon_snapshot_path(),
+        devai(home.path(), &["demon", "--help"]),
+    )
+    .expect("write demon snapshot");
 }
 
 fn read_snapshot(path: std::path::PathBuf) -> String {
@@ -573,6 +590,10 @@ fn task_snapshot_path() -> std::path::PathBuf {
 
 fn exec_snapshot_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-snapshot/help_exec.txt")
+}
+
+fn demon_snapshot_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-snapshot/help_demon.txt")
 }
 
 /// Process v4: a fresh task stops on the statement checker. The checker's

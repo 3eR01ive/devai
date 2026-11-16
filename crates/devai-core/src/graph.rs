@@ -14,6 +14,7 @@
 //! a value outside them is never produced, so a consumer can switch on them
 //! safely.
 
+use schemars::JsonSchema;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -110,7 +111,7 @@ pub fn node_status_word(status: &str) -> &'static str {
 }
 
 /// The whole path the card receives in ONE read (REQ-RG-01).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleGraph {
     /// The declared role/human stages in DECLARED order — the axis. The
     /// interface prints this array in order and holds no order of its own.
@@ -140,7 +141,7 @@ pub struct RoleGraph {
 
 /// One contract schema, verbatim as stored: the rule a role's input or output
 /// must satisfy. `key` is `name@v` — the same spelling the node carries.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphContract {
     pub key: String,
     pub name: String,
@@ -148,7 +149,7 @@ pub struct GraphContract {
     pub schema: serde_json::Value,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphStage {
     pub state: String,
     /// Human label: the declared role's name, the gate's declared demand,
@@ -161,7 +162,7 @@ pub struct GraphStage {
     pub status_word: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphNode {
     /// Stable id: `role:<slug>`, `gate:<STATE>` or `final`.
     pub id: String,
@@ -188,7 +189,7 @@ pub struct GraphNode {
     pub artifacts: Vec<GraphArtifact>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphExecution {
     pub id: String,
     pub role_slug: String,
@@ -201,7 +202,7 @@ pub struct GraphExecution {
     pub finished_at: Option<Timestamp>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphArtifact {
     pub id: String,
     pub kind: String,
@@ -213,7 +214,7 @@ pub struct GraphArtifact {
     pub display: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphEdge {
     pub from: String,
     pub to: String,
@@ -223,14 +224,14 @@ pub struct GraphEdge {
     pub carrier: GraphCarrier,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphCarrier {
     pub kind: String,
     pub id: String,
     pub label: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphPosition {
     pub kind: String,
     pub anchor: String,
@@ -243,7 +244,7 @@ pub struct GraphPosition {
     pub line: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ReworkLoop {
     /// Number of stored human returns (1..N, no gaps).
     pub rounds: u32,
@@ -252,7 +253,7 @@ pub struct ReworkLoop {
     pub note: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphRunning {
     pub execution_id: String,
     pub role_slug: String,
@@ -263,7 +264,7 @@ pub struct GraphRunning {
     pub note: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphWait {
     pub node: String,
     pub state: String,
@@ -274,7 +275,7 @@ pub struct GraphWait {
     pub presentation: Option<GraphPresentation>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphPresentation {
     pub artifact_id: String,
     pub display: String,

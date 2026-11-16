@@ -7,6 +7,7 @@
 //! actor (`<operator> · телефон: …`), reads stay observational
 //! (REQ-LAN-05, REQ-LAN-06, REQ-LAN-10).
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use tauri::State;
 
@@ -57,7 +58,7 @@ pub const RPC_ENVELOPE_FIELDS: &[&str] = &["ok", "data", "error"];
 
 /// The wire shape the phone reads. It exists only to pin the envelope keys.
 #[allow(dead_code)]
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 pub struct RpcEnvelope<T> {
     pub ok: bool,
     pub data: Option<T>,

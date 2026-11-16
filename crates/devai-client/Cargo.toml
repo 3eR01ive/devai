@@ -8,6 +8,7 @@ description = "Devai platform client: the ONE door a thin client (window, phone,
 [dependencies]
 devai-core.workspace = true
 devai-api.workspace = true
+schemars.workspace = true
 # The one runtime type a published operation answers with (`exec.reap` rows);
 # naming it is not reaching a store — the crate still has no store dependency.
 devai-runtime.workspace = true

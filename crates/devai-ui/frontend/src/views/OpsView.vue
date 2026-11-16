@@ -8,8 +8,8 @@ import { api, toUiError } from "../api";
 import StateChip from "../components/StateChip.vue";
 import type { OpDescriptor, UiError } from "../types";
 
-// Источник истины — COMMAND_OPERATIONS в src/commands.rs (там же тест, что
-// каждая из них — опубликованная Read-операция реестра).
+// Источник истины — ОПУБЛИКОВАННЫЙ реестр сервера (`api.registry`): экран
+// перечисляет его же операции и не держит собственного списка прав.
 const used = [
   "api.registry",
   "project.list", "project.get",

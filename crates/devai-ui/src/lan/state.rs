@@ -11,6 +11,7 @@
 //! while no device is reachable and can never say «выключен» while the
 //! listener serves (REQ-LAN-01 AC4, REQ-LAN-09 AC5).
 
+use schemars::JsonSchema;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -48,7 +49,7 @@ const QR_RENDER_FAILED: &str = "QR не построился — откройт�
 ///
 /// The variant is serialized lower-case, which is exactly the wire token a
 /// second consumer reads — and the token `LanState::token` pins for tests.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LanState {
     Off,
@@ -76,7 +77,7 @@ impl LanState {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct LanDevice {
     /// Stable session id, so the window can disconnect ONE device.
     pub id: String,
@@ -89,7 +90,7 @@ pub struct LanDevice {
     pub live: bool,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct LanStatus {
     /// Derived fact, never an intention flag (REQ-LAN-01 AC4).
     pub state: LanState,

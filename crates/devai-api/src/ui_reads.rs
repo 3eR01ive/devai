@@ -16,19 +16,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiResult};
 
 // ── правила оценки ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleDetectView {
     pub t: String,
     pub sev: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleView {
     pub id: String,
     pub weight: Option<f64>,
@@ -40,14 +41,14 @@ pub struct RuleView {
     pub detects: Vec<RuleDetectView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleGroupView {
     pub group: String,
     pub weight: f64,
     pub items: Vec<RuleView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RulebookView {
     pub profile_version: Option<String>,
     pub project: Option<String>,
@@ -224,7 +225,7 @@ impl Api {
 /// Улики платформы лежат в `<home>/evidence/<task>/<execution>/role_stdout.txt`;
 /// читаем ХВОСТ с потолком байт, поэтому окно показывает тот же текст, что на
 /// диске, и не пересказывает его.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecTranscriptView {
     pub execution: String,
     pub task: String,
@@ -278,7 +279,7 @@ fn tail_text(p: &std::path::Path) -> (String, u64, bool) {
 }
 
 /// Один файл рабочего дерева прогона: как git его видит ПРЯМО СЕЙЧАС.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveFileView {
     pub path: String,
     /// Буква состояния из `git status --porcelain` (M/A/D/R/??).
@@ -290,7 +291,7 @@ pub struct LiveFileView {
 /// Что происходит в рабочем дереве задачи во время прогона. Отчёты и диффы
 /// показывают КОММИТНУТОЕ (baseline..tip), а пока роль работает, её правки ещё
 /// не закоммичены — и окно их не видело вовсе.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveWorktreeView {
     pub task: String,
     pub worktree: Option<String>,
@@ -304,7 +305,7 @@ pub struct LiveWorktreeView {
 }
 
 /// Дифф одного файла живого дерева (незакоммиченные правки).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveDiffView {
     pub path: String,
     pub diff: String,
@@ -492,7 +493,7 @@ impl Api {
 
 // ── кусок исходника по ссылке «путь:строки» ───────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSliceView {
     pub path: String,
     pub rev: String,

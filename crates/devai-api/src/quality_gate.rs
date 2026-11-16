@@ -21,6 +21,7 @@ use devai_core::types::{
 };
 use devai_core::workflow;
 use devai_runtime::liveness::{self, Liveness};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// A quality audit is running: the gate is not waiting for a human yet.
@@ -52,7 +53,7 @@ pub const AUDIT_RUNNING_LABEL: &str = "идёт аудит";
 /// One typed refusal: a stable code for branching plus the platform sentence
 /// for the operator. The window prints the sentence verbatim and never
 /// rebuilds it from task state.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct QualityGateDenial {
     pub code: String,
     pub text: String,
@@ -69,7 +70,7 @@ impl QualityGateDenial {
 
 /// The whole availability fact of the QA gate. `None` outside QA: the actions
 /// do not exist there (REQ-QG-01 AC3), so there is nothing to offer.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct QualityGateView {
     pub audit_running: bool,
     /// The CURRENT quality report's artifact id, when one exists.

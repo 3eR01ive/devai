@@ -12,6 +12,19 @@ use std::sync::Mutex;
 
 use crate::Client;
 use devai_api::bundle::{BundleManifest, ImportOutcome};
+use devai_api::surface::{
+    ArtifactCatReq, ArtifactCatTextReq, ArtifactListReq, ContractGetReq, ExecCancelReq,
+    ExecFailReq, ExecFinishReq, ExecGetReq, ExecListReq, ExecLivenessReq, ExecReapReq,
+    ExecTranscriptReq, ExportBundleReq, ImportBundleReq, ModelBundleDeleteReq,
+    ModelBundleHandleReq, ModelProbeReq, ModelSwitchReq, ProfileStateReq, ProjectGetReq,
+    QuestionAnswerReq, QuestionListReq, RoleGetReq, SourceSliceReq, TaskAcceptReq, TaskApproveReq,
+    TaskBlockReq, TaskCancelReq, TaskDecisionsReq, TaskDependenciesReq, TaskEventsReq, TaskFailReq,
+    TaskGetReq, TaskOverrideReq, TaskPauseReq, TaskProgressReq, TaskProjectBackfillReq,
+    TaskRatifyEmptyReworkReq, TaskRejectReq, TaskReportReq, TaskRestateReq, TaskResumeReq,
+    TaskReturnReq, TaskReviewReq, TaskRewindReq, TaskSignatureReq, TaskStartReq, TaskStatusReq,
+    TaskUsageReq, TaskWorkspaceChangesReq, TaskWorkspaceDiffFullReq, TaskWorkspaceDiffReq,
+    TaskWorkspaceLiveDiffReq, TaskWorkspaceLiveReq, UsageSummaryReq,
+};
 use devai_api::{
     AdvanceReq, AgentAddReq, AgentStatusView, ApiError, ApiResult, ApproveOutcome, ArtifactView,
     AskReq, BundleHandleView, BundleMutationView, ContractAddReq, ContractRegistration, DependReq,
@@ -32,23 +45,12 @@ use devai_core::types::{
 };
 use serde_json::{Value, json};
 
-/// The published registry, read as DATA from the server (REQ-SRV-03 AC3).
-/// The console only prints it — it never owns the table and cannot drift from
-/// the server's version.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct RegistryDoc {
-    pub surface_version: String,
-    pub operations: Vec<OpDoc>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct OpDoc {
-    pub name: String,
-    pub class: String,
-    pub input: String,
-    pub output: String,
-    pub description: String,
-}
+/// The published registry is read as DATA from the server (REQ-SRV-03 AC3) in
+/// the type the API itself publishes: `RegistryPublication` is serialized by
+/// the server and DEserialized here, so the console prints the server's
+/// document and cannot drift from its shape. (The local mirror that used to
+/// live here — `RegistryDoc`/`OpDoc` — was deleted with the single-source
+/// rework of 01a1e0d0.)
 
 /// The client handle the console carries: it knows the home it was pointed
 /// at and connects to the server ON FIRST USE, so a command that never
@@ -105,10 +107,27 @@ impl Platform {
         self.client()?.call(operation, args)
     }
 
+    /// One published operation through its declared request MODEL: the same
+    /// struct the server deserializes, so a renamed field breaks the client at
+    /// COMPILE time instead of at runtime (REQ-SRV-03).
+    pub fn op<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+        &self,
+        operation: &str,
+        request: &Req,
+    ) -> ApiResult<Res> {
+        self.client()?.op(operation, request)
+    }
+
+    /// The server's live subscription (REQ-SRV-06): the same typed events the
+    /// HTTP stream carries, over the client's local door.
+    pub fn subscribe(&self, task: Option<&str>) -> ApiResult<crate::Subscription> {
+        self.client()?.subscribe(task)
+    }
+
     /// The published operation table as RAW JSON: the registry is data the
     /// clients render, never a list they keep.
     pub fn api_registry(&self) -> ApiResult<Value> {
-        let doc = self.client()?.get_raw("/v1/registry")?;
+        let doc = self.client()?.document("registry")?;
         Ok(doc.get("operations").cloned().unwrap_or(Value::Null))
     }
 
@@ -120,11 +139,14 @@ impl Platform {
         exec_id: &str,
         reason: Option<&str>,
     ) -> ApiResult<ExecutionView> {
-        let cancelled: RoleExecution = self.call(
+        let cancelled: RoleExecution = self.op(
             "exec.cancel",
-            json!({ "exec_id": exec_id, "reason": reason }),
+            &ExecCancelReq {
+                exec_id: exec_id.to_string(),
+                reason: reason.map(str::to_string),
+            },
         )?;
-        let rows: Vec<ExecutionView> = self.call("exec.list", json!({ "task": null }))?;
+        let rows: Vec<ExecutionView> = self.op("exec.list", &ExecListReq { task: None })?;
         let id = cancelled.id.to_string();
         rows.into_iter()
             .find(|r| r.execution.id.to_string() == id)
@@ -140,10 +162,10 @@ impl Platform {
 
     /// The published registry with the surface version — the server's own
     /// document, so the console cannot print a version the server does not
-    /// run (REQ-SRV-03 AC3). The console reads it as DATA (the local mirror
-    /// below); it does not carry its own copy of the table.
-    pub fn api_registry_publication(&self) -> ApiResult<RegistryDoc> {
-        let doc = self.client()?.get_raw("/v1/registry")?;
+    /// run (REQ-SRV-03 AC3). The console reads it in the API's own type; it
+    /// does not carry a copy of the table or of the document's shape.
+    pub fn api_registry_publication(&self) -> ApiResult<devai_api::RegistryPublication> {
+        let doc = self.client()?.document("registry")?;
         serde_json::from_value(doc).map_err(|e| {
             ApiError::from_server("bad_response", format!("реестр не разобрался: {e}"))
         })
@@ -165,7 +187,12 @@ impl Platform {
     }
 
     pub fn project_get(&self, id_or_name: &str) -> ApiResult<Option<Project>> {
-        self.call("project.get", json!({ "id_or_name": id_or_name }))
+        self.op(
+            "project.get",
+            &ProjectGetReq {
+                id_or_name: id_or_name.to_string(),
+            },
+        )
     }
 
     // ---- tasks: reads ---------------------------------------------------
@@ -175,19 +202,39 @@ impl Platform {
     }
 
     pub fn task_get(&self, id_prefix: &str) -> ApiResult<Task> {
-        self.call("task.get", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.get",
+            &TaskGetReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_status(&self, id_prefix: &str) -> ApiResult<StatusView> {
-        self.call("task.status", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.status",
+            &TaskStatusReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_signature(&self, id_prefix: &str) -> ApiResult<SignatureView> {
-        self.call("task.signature", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.signature",
+            &TaskSignatureReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_progress(&self, id_prefix: &str) -> ApiResult<ProgressView> {
-        self.call("task.progress", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.progress",
+            &TaskProgressReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_active(&self) -> ApiResult<devai_api::ActiveSnapshot> {
@@ -195,11 +242,21 @@ impl Platform {
     }
 
     pub fn task_report(&self, id_prefix: &str) -> ApiResult<QualityReportView> {
-        self.call("task.report", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.report",
+            &TaskReportReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_usage(&self, id_prefix: &str) -> ApiResult<TaskUsageView> {
-        self.call("task.usage", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.usage",
+            &TaskUsageReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_events(
@@ -207,18 +264,31 @@ impl Platform {
         id_prefix: &str,
         limit: Option<usize>,
     ) -> ApiResult<Vec<WorkflowEvent>> {
-        self.call(
+        self.op(
             "task.events",
-            json!({ "id_prefix": id_prefix, "limit": limit }),
+            &TaskEventsReq {
+                id_prefix: id_prefix.to_string(),
+                limit: limit,
+            },
         )
     }
 
     pub fn task_decisions(&self, id_prefix: &str) -> ApiResult<Vec<Decision>> {
-        self.call("task.decisions", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.decisions",
+            &TaskDecisionsReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_dependencies(&self, id_prefix: &str) -> ApiResult<DependenciesView> {
-        self.call("task.dependencies", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.dependencies",
+            &TaskDependenciesReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_epics(&self) -> ApiResult<Vec<devai_core::types::EpicVertex>> {
@@ -230,13 +300,21 @@ impl Platform {
     }
 
     pub fn task_workspace_changes(&self, id_prefix: &str) -> ApiResult<WorkspaceChangesView> {
-        self.call("task.workspace_changes", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.workspace_changes",
+            &TaskWorkspaceChangesReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn task_workspace_diff(&self, id_prefix: &str, path: &str) -> ApiResult<WorkspaceDiffView> {
-        self.call(
+        self.op(
             "task.workspace_diff",
-            json!({ "id_prefix": id_prefix, "path": path }),
+            &TaskWorkspaceDiffReq {
+                id_prefix: id_prefix.to_string(),
+                path: path.to_string(),
+            },
         )
     }
 
@@ -245,20 +323,31 @@ impl Platform {
         id_prefix: &str,
         path: &str,
     ) -> ApiResult<WorkspaceDiffView> {
-        self.call(
+        self.op(
             "task.workspace_diff_full",
-            json!({ "id_prefix": id_prefix, "path": path }),
+            &TaskWorkspaceDiffFullReq {
+                id_prefix: id_prefix.to_string(),
+                path: path.to_string(),
+            },
         )
     }
 
     pub fn workspace_live(&self, id_prefix: &str) -> ApiResult<LiveWorktreeView> {
-        self.call("task.workspace_live", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "task.workspace_live",
+            &TaskWorkspaceLiveReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn workspace_live_diff(&self, id_prefix: &str, path: &str) -> ApiResult<LiveDiffView> {
-        self.call(
+        self.op(
             "task.workspace_live_diff",
-            json!({ "id_prefix": id_prefix, "path": path }),
+            &TaskWorkspaceLiveDiffReq {
+                id_prefix: id_prefix.to_string(),
+                path: path.to_string(),
+            },
         )
     }
 
@@ -269,7 +358,12 @@ impl Platform {
     }
 
     pub fn task_start(&self, id: &str) -> ApiResult<MutationResult> {
-        self.call("task.start", json!({ "id_prefix": id }))
+        self.op(
+            "task.start",
+            &TaskStartReq {
+                id_prefix: id.to_string(),
+            },
+        )
     }
 
     pub fn task_revise(&self, req: ReviseReq) -> ApiResult<ReviseOutcome> {
@@ -282,64 +376,113 @@ impl Platform {
         verdict: Verdict,
         summary: Option<String>,
     ) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.review",
-            json!({ "id_prefix": id, "verdict": verdict, "summary": summary }),
+            &TaskReviewReq {
+                id_prefix: id.to_string(),
+                summary: summary,
+                verdict: verdict,
+            },
         )
     }
 
     pub fn task_approve(&self, id: &str, rationale: Option<String>) -> ApiResult<ApproveOutcome> {
-        self.call(
+        self.op(
             "task.approve",
-            json!({ "id_prefix": id, "rationale": rationale }),
+            &TaskApproveReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+            },
         )
     }
 
     pub fn task_reject(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.reject",
-            json!({ "id_prefix": id, "rationale": rationale }),
+            &TaskRejectReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+            },
         )
     }
 
     pub fn task_accept(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.accept",
-            json!({ "id_prefix": id, "rationale": rationale }),
+            &TaskAcceptReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+            },
         )
     }
 
     pub fn task_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.return",
-            json!({ "id_prefix": id, "rationale": rationale }),
+            &TaskReturnReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+            },
         )
     }
 
     pub fn task_pause(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
-        self.call("task.pause", json!({ "id_prefix": id, "reason": reason }))
+        self.op(
+            "task.pause",
+            &TaskPauseReq {
+                id_prefix: id.to_string(),
+                reason: reason,
+            },
+        )
     }
 
     pub fn task_resume(&self, id: &str) -> ApiResult<MutationResult> {
-        self.call("task.resume", json!({ "id_prefix": id }))
+        self.op(
+            "task.resume",
+            &TaskResumeReq {
+                id_prefix: id.to_string(),
+            },
+        )
     }
 
     pub fn task_block(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
-        self.call("task.block", json!({ "id_prefix": id, "reason": reason }))
+        self.op(
+            "task.block",
+            &TaskBlockReq {
+                id_prefix: id.to_string(),
+                reason: reason,
+            },
+        )
     }
 
     pub fn task_cancel(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
-        self.call("task.cancel", json!({ "id_prefix": id, "reason": reason }))
+        self.op(
+            "task.cancel",
+            &TaskCancelReq {
+                id_prefix: id.to_string(),
+                reason: reason,
+            },
+        )
     }
 
     pub fn task_fail(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
-        self.call("task.fail", json!({ "id_prefix": id, "reason": reason }))
+        self.op(
+            "task.fail",
+            &TaskFailReq {
+                id_prefix: id.to_string(),
+                reason: reason,
+            },
+        )
     }
 
     pub fn task_rewind(&self, id: &str, to: &str, reason: &str) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.rewind",
-            json!({ "id_prefix": id, "to": to, "reason": reason }),
+            &TaskRewindReq {
+                id_prefix: id.to_string(),
+                to: to.to_string(),
+                reason: reason.to_string(),
+            },
         )
     }
 
@@ -350,9 +493,14 @@ impl Platform {
         description: Option<String>,
         reason: &str,
     ) -> ApiResult<MutationResult> {
-        self.call(
+        self.op(
             "task.restate",
-            json!({ "id_prefix": id, "title": title, "description": description, "reason": reason }),
+            &TaskRestateReq {
+                id_prefix: id.to_string(),
+                title: title,
+                description: description,
+                reason: reason.to_string(),
+            },
         )
     }
 
@@ -374,9 +522,13 @@ impl Platform {
         blocker: Vec<String>,
         rationale: Option<String>,
     ) -> ApiResult<OverrideResult> {
-        self.call(
+        self.op(
             "task.override",
-            json!({ "id_prefix": id, "blockers": blocker, "rationale": rationale }),
+            &TaskOverrideReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+                blockers: blocker,
+            },
         )
     }
 
@@ -389,9 +541,12 @@ impl Platform {
         id: &str,
         rationale: Option<String>,
     ) -> ApiResult<RatifyResult> {
-        self.call(
+        self.op(
             "task.ratify_empty_rework",
-            json!({ "id_prefix": id, "rationale": rationale }),
+            &TaskRatifyEmptyReworkReq {
+                id_prefix: id.to_string(),
+                rationale: rationale,
+            },
         )
     }
 
@@ -400,7 +555,12 @@ impl Platform {
     }
 
     pub fn task_project_backfill(&self, project: &str) -> ApiResult<TaskProjectBackfillOutcome> {
-        self.call("task.project.backfill", json!({ "id_or_name": project }))
+        self.op(
+            "task.project.backfill",
+            &TaskProjectBackfillReq {
+                id_or_name: project.to_string(),
+            },
+        )
     }
 
     /// The async launch (REQ-AR-04): the RUN belongs to the server, so the
@@ -413,15 +573,30 @@ impl Platform {
     // ---- artifacts ------------------------------------------------------
 
     pub fn artifact_list(&self, id_prefix: &str) -> ApiResult<Vec<ArtifactView>> {
-        self.call("artifact.list", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "artifact.list",
+            &ArtifactListReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn artifact_bytes(&self, artifact_id: &str) -> ApiResult<Vec<u8>> {
-        self.call("artifact.cat", json!({ "artifact_id": artifact_id }))
+        self.op(
+            "artifact.cat",
+            &ArtifactCatReq {
+                artifact_id: artifact_id.to_string(),
+            },
+        )
     }
 
     pub fn artifact_text(&self, artifact_id: &str) -> ApiResult<String> {
-        self.call("artifact.cat_text", json!({ "artifact_id": artifact_id }))
+        self.op(
+            "artifact.cat_text",
+            &ArtifactCatTextReq {
+                artifact_id: artifact_id.to_string(),
+            },
+        )
     }
 
     pub fn artifact_publish_row(&self, req: PublishReq) -> ApiResult<PublishedRow> {
@@ -439,7 +614,12 @@ impl Platform {
     // ---- questions ------------------------------------------------------
 
     pub fn question_list(&self, id_prefix: &str) -> ApiResult<Vec<Question>> {
-        self.call("question.list", json!({ "id_prefix": id_prefix }))
+        self.op(
+            "question.list",
+            &QuestionListReq {
+                id_prefix: id_prefix.to_string(),
+            },
+        )
     }
 
     pub fn question_ask(&self, req: AskReq) -> ApiResult<QuestionAsked> {
@@ -451,9 +631,12 @@ impl Platform {
         question_id: &str,
         text: &str,
     ) -> ApiResult<devai_api::AnsweredOutcome> {
-        self.call(
+        self.op(
             "question.answer",
-            json!({ "question_id": question_id, "text": text }),
+            &QuestionAnswerReq {
+                question_id: question_id.to_string(),
+                text: text.to_string(),
+            },
         )
     }
 
@@ -464,7 +647,12 @@ impl Platform {
     }
 
     pub fn role_get(&self, slug: &str) -> ApiResult<Option<RoleDefinition>> {
-        self.call("role.get", json!({ "slug": slug }))
+        self.op(
+            "role.get",
+            &RoleGetReq {
+                slug: slug.to_string(),
+            },
+        )
     }
 
     pub fn role_add(&self, role: RoleDefinition) -> ApiResult<RoleDefinition> {
@@ -488,7 +676,13 @@ impl Platform {
     }
 
     pub fn contract_get(&self, name: &str, version: u32) -> ApiResult<Option<String>> {
-        self.call("contract.get", json!({ "name": name, "version": version }))
+        self.op(
+            "contract.get",
+            &ContractGetReq {
+                name: name.to_string(),
+                version: version,
+            },
+        )
     }
 
     // ---- executions -----------------------------------------------------
@@ -498,40 +692,72 @@ impl Platform {
     }
 
     pub fn exec_finish(&self, exec_id: &str, summary: Option<String>) -> ApiResult<RoleExecution> {
-        self.call(
+        self.op(
             "exec.finish",
-            json!({ "exec_id": exec_id, "summary": summary }),
+            &ExecFinishReq {
+                exec_id: exec_id.to_string(),
+                summary: summary,
+            },
         )
     }
 
     pub fn exec_fail(&self, exec_id: &str, error: &str) -> ApiResult<RoleExecution> {
-        self.call("exec.fail", json!({ "exec_id": exec_id, "error": error }))
+        self.op(
+            "exec.fail",
+            &ExecFailReq {
+                exec_id: exec_id.to_string(),
+                error: error.to_string(),
+            },
+        )
     }
 
     pub fn exec_cancel(&self, exec_id: &str, reason: Option<&str>) -> ApiResult<RoleExecution> {
-        self.call(
+        self.op(
             "exec.cancel",
-            json!({ "exec_id": exec_id, "reason": reason }),
+            &ExecCancelReq {
+                exec_id: exec_id.to_string(),
+                reason: reason.map(str::to_string),
+            },
         )
     }
 
     pub fn exec_list(&self, task_ref: Option<&str>) -> ApiResult<Vec<ExecutionView>> {
-        self.call("exec.list", json!({ "task": task_ref }))
+        self.op(
+            "exec.list",
+            &ExecListReq {
+                task: task_ref.map(str::to_string),
+            },
+        )
     }
 
     pub fn exec_get(&self, exec_id: &str) -> ApiResult<RoleExecution> {
-        self.call("exec.get", json!({ "exec_id": exec_id }))
+        self.op(
+            "exec.get",
+            &ExecGetReq {
+                exec_id: exec_id.to_string(),
+            },
+        )
     }
 
     pub fn exec_liveness(&self, exec_id: &str) -> ApiResult<LivenessView> {
-        self.call("exec.liveness", json!({ "exec_id": exec_id }))
+        self.op(
+            "exec.liveness",
+            &ExecLivenessReq {
+                exec_id: exec_id.to_string(),
+            },
+        )
     }
 
     pub fn exec_reap(
         &self,
         task_ref: Option<&str>,
     ) -> ApiResult<Vec<devai_runtime::reclaim::Reclaimed>> {
-        self.call("exec.reap", json!({ "task": task_ref }))
+        self.op(
+            "exec.reap",
+            &ExecReapReq {
+                task: task_ref.map(str::to_string),
+            },
+        )
     }
 
     pub fn exec_transcript(
@@ -539,9 +765,12 @@ impl Platform {
         id_prefix: &str,
         execution: &str,
     ) -> ApiResult<ExecTranscriptView> {
-        self.call(
+        self.op(
             "exec.transcript",
-            json!({ "id_prefix": id_prefix, "execution": execution }),
+            &ExecTranscriptReq {
+                id_prefix: id_prefix.to_string(),
+                execution: execution.to_string(),
+            },
         )
     }
 
@@ -553,9 +782,13 @@ impl Platform {
         group_by: &str,
         task_ref: Option<&str>,
     ) -> ApiResult<UsageSummaryView> {
-        self.call(
+        self.op(
             "usage.summary",
-            json!({ "period": period, "group_by": group_by, "task": task_ref }),
+            &UsageSummaryReq {
+                period: period.to_string(),
+                group_by: group_by.to_string(),
+                task: task_ref.map(str::to_string),
+            },
         )
     }
 
@@ -579,9 +812,15 @@ impl Platform {
         from: u32,
         to: u32,
     ) -> ApiResult<SourceSliceView> {
-        self.call(
+        self.op(
             "source.slice",
-            json!({ "id_prefix": id_prefix, "rev": rev, "path": path, "from": from, "to": to }),
+            &SourceSliceReq {
+                id_prefix: id_prefix.to_string(),
+                rev: rev.to_string(),
+                path: path.to_string(),
+                from: from,
+                to: to,
+            },
         )
     }
 
@@ -594,15 +833,31 @@ impl Platform {
     /// The id a NEW bundle will carry, derived by the SERVER (ASM-9): the
     /// window prints it verbatim instead of mirroring the rule.
     pub fn model_bundle_handle(&self, label: &str) -> ApiResult<BundleHandleView> {
-        self.call("model.bundle_handle", json!({ "label": label }))
+        self.op(
+            "model.bundle_handle",
+            &ModelBundleHandleReq {
+                label: label.to_string(),
+            },
+        )
     }
 
     pub fn model_probe(&self, id: &str) -> ApiResult<ProbeView> {
-        self.call("model.probe", json!({ "bundle_id": id }))
+        self.op(
+            "model.probe",
+            &ModelProbeReq {
+                bundle_id: id.to_string(),
+            },
+        )
     }
 
     pub fn model_switch(&self, id: &str, reason: &str) -> ApiResult<SwitchResultView> {
-        self.call("model.switch", json!({ "bundle_id": id, "reason": reason }))
+        self.op(
+            "model.switch",
+            &ModelSwitchReq {
+                bundle_id: id.to_string(),
+                reason: reason.to_string(),
+            },
+        )
     }
 
     pub fn model_bundle_check(&self, input: &devai_api::BundleFormInput) -> ApiResult<ProbeView> {
@@ -628,16 +883,24 @@ impl Platform {
         id: &str,
         file_revision: &str,
     ) -> ApiResult<BundleMutationView> {
-        self.call(
+        self.op(
             "model.bundle_delete",
-            json!({ "bundle_id": id, "file_revision": file_revision }),
+            &ModelBundleDeleteReq {
+                bundle_id: id.to_string(),
+                file_revision: file_revision.to_string(),
+            },
         )
     }
 
     // ---- profiles / bundles ---------------------------------------------
 
     pub fn profile_state(&self, project: &str) -> ApiResult<ProfileState> {
-        self.call("profile.state", json!({ "project_id_or_name": project }))
+        self.op(
+            "profile.state",
+            &ProfileStateReq {
+                project_id_or_name: project.to_string(),
+            },
+        )
     }
 
     pub fn profile_ratify(&self, req: ProfileRatifyReq) -> ApiResult<ProfileRatifyOutcome> {
@@ -649,13 +912,21 @@ impl Platform {
     }
 
     pub fn export_bundle(&self, id_prefix: &str, out_dir: &Path) -> ApiResult<BundleManifest> {
-        self.call(
+        self.op(
             "export.bundle",
-            json!({ "id_prefix": id_prefix, "out_dir": out_dir }),
+            &ExportBundleReq {
+                id_prefix: id_prefix.to_string(),
+                out_dir: out_dir.display().to_string(),
+            },
         )
     }
 
     pub fn import_bundle(&self, dir: &Path) -> ApiResult<ImportOutcome> {
-        self.call("import.bundle", json!({ "dir": dir }))
+        self.op(
+            "import.bundle",
+            &ImportBundleReq {
+                dir: dir.display().to_string(),
+            },
+        )
     }
 }

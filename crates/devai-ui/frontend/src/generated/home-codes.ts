@@ -16,7 +16,7 @@ export const HOME_CODES = {
   noServer: "no_server",
   readOnlyServer: "read_only_server",
   unknownOperation: "unknown_operation",
-  notImplemented: "not_implemented",
+  serverRecordInvalid: "server_record_invalid",
 } as const;
 
 /** Every home machine code the platform can emit on the wire. */

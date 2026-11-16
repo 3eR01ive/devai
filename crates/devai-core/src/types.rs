@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -99,7 +100,7 @@ macro_rules! str_enum {
 // Workflow state machine
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskState {
     Draft,
@@ -155,7 +156,7 @@ impl TaskState {
 // Entities
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Project {
     pub id: Id,
     pub name: String,
@@ -237,6 +238,84 @@ impl Serialize for Task {
         st.serialize_field("updated_at", &self.updated_at)?;
         st.serialize_field("display", &self.display_sign())?;
         st.end()
+    }
+}
+
+impl schemars::JsonSchema for Task {
+    /// The schema of the WIRE shape, not of the struct fields: serde emits the
+    /// producer-computed `display` signboard beside the stored columns, so a
+    /// consumer reading the published schema must see it too. Written out by
+    /// hand because the serializer above is hand-written — a derive would
+    /// describe 11 fields while the server sends 12 (REQ-SRV-03 AC2: the
+    /// published form must be the form that answers).
+    fn schema_name() -> String {
+        "Task".to_string()
+    }
+
+    // fn_size: data — the 12 wire fields declared once, in order.
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::schema::Schema {
+        use schemars::schema::{ObjectValidation, Schema, SchemaObject};
+        let mut object = ObjectValidation::default();
+        object
+            .properties
+            .insert("id".into(), Id::json_schema(generator));
+        object
+            .properties
+            .insert("project_id".into(), Option::<Id>::json_schema(generator));
+        object
+            .properties
+            .insert("title".into(), String::json_schema(generator));
+        object.properties.insert(
+            "business_description".into(),
+            String::json_schema(generator),
+        );
+        object.properties.insert(
+            "human_name".into(),
+            Option::<String>::json_schema(generator),
+        );
+        object
+            .properties
+            .insert("state".into(), TaskState::json_schema(generator));
+        object.properties.insert(
+            "return_state".into(),
+            Option::<TaskState>::json_schema(generator),
+        );
+        object
+            .properties
+            .insert("requirements_seq".into(), u32::json_schema(generator));
+        object
+            .properties
+            .insert("lock_version".into(), u64::json_schema(generator));
+        object
+            .properties
+            .insert("created_at".into(), Timestamp::json_schema(generator));
+        object
+            .properties
+            .insert("updated_at".into(), Timestamp::json_schema(generator));
+        object
+            .properties
+            .insert("display".into(), String::json_schema(generator));
+        object.required = [
+            "id",
+            "project_id",
+            "title",
+            "business_description",
+            "human_name",
+            "state",
+            "return_state",
+            "requirements_seq",
+            "lock_version",
+            "created_at",
+            "updated_at",
+            "display",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        Schema::Object(SchemaObject {
+            object: Some(Box::new(object)),
+            ..Default::default()
+        })
     }
 }
 
@@ -357,7 +436,7 @@ pub fn first_sentence(text: &str) -> String {
 /// rejected at link time per kind); a MIXED cycle — child `blocks` its
 /// parent while the parent `parent`-links the child, the standard
 /// backfill/gate case — is legal and must stay expressible.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DependencyKind {
     Parent,
@@ -378,7 +457,7 @@ str_enum!(DependencyKind,
 /// removal marks the row SUPERSEDED and the row then leaves every ACTIVE
 /// read, so instances of this type always carry a still-active relation;
 /// the superseded history stays in the table and in the event log.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct TaskDependency {
     pub id: Id,
     /// The dependent task — the one that "exists because of" / "cannot
@@ -415,7 +494,7 @@ pub struct TaskDependency {
 /// epic is a task VERTEX IN THE SAME GRAPH — no outgoing ACTIVE `parent`
 /// edge and at least one incoming one (a root of a derivation tree) — named
 /// by the dependency store read `Store::epic_heads`, no new table (REQ-06).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct DependencyNode {
     pub task: Task,
     pub dependencies: Vec<TaskDependency>,
@@ -427,7 +506,7 @@ pub struct DependencyNode {
 /// ACTIVE `parent` edge and AT LEAST ONE incoming one; the store derives
 /// this view with one query over `task_dependencies` + `tasks`, the very
 /// same relation any other dependency read uses (REQ-06 AC2).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct EpicVertex {
     pub task: Task,
     /// Direct derived children — tasks carrying an ACTIVE `parent` edge
@@ -439,7 +518,7 @@ pub struct EpicVertex {
 // Artifacts
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ArtifactKind {
     StatementReview,
@@ -503,7 +582,7 @@ impl ArtifactKind {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ArtifactStatus {
     Current,
@@ -518,7 +597,7 @@ str_enum!(ArtifactStatus,
 );
 
 /// Data categories from the ТЗ: formal results vs recoverable vs caches.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DataCategory {
     Artifact,
@@ -532,7 +611,7 @@ str_enum!(DataCategory,
     Cache => "CACHE",
 );
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Artifact {
     pub id: Id,
     pub task_id: Id,
@@ -553,7 +632,7 @@ pub struct Artifact {
     pub created_at: Timestamp,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ContractRef {
     pub name: String,
     pub version: u32,
@@ -584,7 +663,7 @@ impl std::fmt::Display for ContractRef {
 // Roles, agents, executions
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleDefinition {
     pub id: Id,
     pub slug: String,
@@ -615,7 +694,7 @@ impl RoleDefinition {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentInstance {
     pub id: Id,
     pub name: String,
@@ -641,7 +720,7 @@ pub struct AgentInstance {
     pub active: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionStatus {
     Running,
@@ -664,7 +743,7 @@ str_enum!(ExecutionStatus,
 /// are NULL where the workspace cannot answer (no git repo / no commits →
 /// head+digest NULL; no profile loaded → profile NULL) — such a revision is
 /// NOT comparable, and freshness must not be claimed from it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct WorkspaceRevision {
     /// `git rev-parse HEAD` of the probe workspace; NULL outside a git repo
     /// or in a repo without commits.
@@ -696,7 +775,7 @@ impl WorkspaceRevision {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleExecution {
     pub id: Id,
     pub task_id: Id,
@@ -782,7 +861,7 @@ fn default_attempt() -> u32 {
 /// success resets the series (REQ-AF-05 AC2/AC6). `parked_at` records that
 /// the threshold already parked the task, so one series never parks twice in
 /// the same failure.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AgentFailureSeries {
     pub task_id: Id,
     pub agent_name: String,
@@ -799,7 +878,7 @@ pub struct AgentFailureSeries {
 /// threshold. Words and the action come from the ONE class dictionary, never
 /// from a local copy; the tail is the bounded tail, the full text stays in
 /// the execution row and the `agent.failed` event (REQ-AF-09 AC3).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentFailureView {
     pub agent: String,
     pub class: String,
@@ -828,7 +907,7 @@ pub struct AgentFailureView {
 /// One stored `agent.failed` counter window (task 01a1b60c, REQ-AF-01/06):
 /// the full evidence of the failure that OPENED the window, plus the live
 /// counter. Repeats inside the window update this row, never append events.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentFailureRow {
     pub id: Id,
     pub task_id: Id,
@@ -903,7 +982,7 @@ pub struct AgentFailureRecorded {
 /// store column `agent_instances.provider` holds the DRIVER, its `runtime`
 /// column holds the LLM-provider; the config vocabulary is
 /// `driver`/`llm_provider`/`model`/`reasoning`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 pub struct ExecutionBundle {
     pub driver: String,
     #[serde(default)]
@@ -938,7 +1017,7 @@ impl ExecutionBundle {
 /// The closed probe-verdict vocabulary (REQ-MS-03). `timeout` and `unknown`
 /// are «не доказано» — a dead `no_credits` is never invented from them.
 /// `not_probeable` is what `mock` is: no process is started for it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 pub enum ProbeVerdict {
     Ok,
     NoCredits,
@@ -1007,7 +1086,7 @@ impl ProbeVerdict {
 
 /// The closed refusal reasons of a switch (REQ-MS-05): the platform never
 /// derives one — the human picks it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 pub enum SwitchReason {
     Manual,
     Limits,
@@ -1356,7 +1435,7 @@ pub mod stale_cause {
 // Decisions, questions, events
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Verdict {
     Approved,
@@ -1401,7 +1480,7 @@ impl Verdict {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Decision {
     pub id: Id,
     pub task_id: Id,
@@ -1426,7 +1505,7 @@ pub struct Decision {
 /// RV1/RV2/RV6): WHAT was ratified — one project, one file edition
 /// fingerprint, the covered item ids — and, for a revocation row, which
 /// APPROVED ratification it took out of force.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ProfileRatification {
     /// `projects.id` the ratification belongs to (never inferred from the
     /// carrier task — ASM-2).
@@ -1444,7 +1523,7 @@ pub struct ProfileRatification {
     pub revokes: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum QuestionStatus {
     Open,
@@ -1456,7 +1535,7 @@ str_enum!(QuestionStatus,
     Answered => "ANSWERED",
 );
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Question {
     pub id: Id,
     pub task_id: Id,
@@ -1473,7 +1552,7 @@ pub struct Question {
 }
 
 /// An immutable record of a significant task event (append-only history).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkflowEvent {
     pub id: Id,
     pub task_id: Option<Id>,

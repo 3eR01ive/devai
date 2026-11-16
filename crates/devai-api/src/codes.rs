@@ -51,9 +51,10 @@ pub const READ_ONLY_SERVER: &str = "read_only_server";
 /// The named operation is not in the published registry — the call is
 /// rejected instead of being guessed at (REQ-SRV-03 AC2).
 pub const UNKNOWN_OPERATION: &str = "unknown_operation";
-/// The operation is published but this server build has no route for it yet
-/// (an honest gap, never a silent success).
-pub const NOT_IMPLEMENTED: &str = "not_implemented";
+/// A discovery record exists but does not parse: a DIFFERENT fact from «no
+/// server» (rel/error-context). The client says the record is broken and names
+/// the file instead of presenting the home as unserved.
+pub const SERVER_RECORD_INVALID: &str = "server_record_invalid";
 
 /// Classify the machine code of a failed OBSERVATION OPEN into the homes
 /// vocabulary (R2 quality return, rel/error-context: the probe used to

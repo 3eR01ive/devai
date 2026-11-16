@@ -8,14 +8,14 @@ description = "Devai platform server (`devai demon`): the ONE owner of the home,
 [dependencies]
 devai-core.workspace = true
 devai-api.workspace = true
-devai-client.workspace = true
+schemars.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The HTTP boundary. Same feature set the phone surface already compiled in
 # this workspace (axum 0.7: `sse` lives behind `tokio`).
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
-tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "signal", "time"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "signal", "time", "io-util"] }
 # The SSE body needs a Stream; `unfold` is the smallest one that works over a
 # channel-free ticker and needs no runtime of its own.
 futures-util = { version = "0.3", default-features = false }
@@ -24,4 +24,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+devai-store.workspace = true
+chrono.workspace = true
+devai-core.workspace = true
 tower = { version = "0.5", features = ["util"] }

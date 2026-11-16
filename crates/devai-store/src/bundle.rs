@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use rusqlite::OptionalExtension;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -46,14 +47,14 @@ use crate::{SCHEMA_VERSION, Store, hex_encode, rows};
 
 pub const BUNDLE_FORMAT: &str = "devai-bundle";
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct FileEntry {
     pub path: String,
     pub sha256: String,
     pub size: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct BundleManifest {
     pub format: String,
     pub bundle_version: u32,
@@ -65,7 +66,7 @@ pub struct BundleManifest {
     pub files: Vec<FileEntry>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct BundleCounts {
     pub events: usize,
     pub artifacts: usize,
@@ -84,7 +85,7 @@ pub struct BundleCounts {
     pub dependencies: usize,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ImportOutcome {
     pub task_id: Id,
     pub imported_artifacts: usize,
@@ -246,7 +247,7 @@ pub fn export(store: &Store, task: &Task, out_dir: &Path) -> StoreResult<BundleM
     Ok(manifest)
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ContractEntry {
     pub name: String,
     pub version: u32,
@@ -255,7 +256,7 @@ pub struct ContractEntry {
 
 /// One evaluation profile definition, carried so a recorded `name@version`
 /// stays resolvable after import on a machine whose local config advanced.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ProfileEntry {
     pub name: String,
     pub version: u32,

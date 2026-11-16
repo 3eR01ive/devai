@@ -146,3 +146,57 @@ fn the_stream_carries_the_state_the_operation_answers() {
 
     let _ = server.kill();
 }
+
+#[test]
+fn a_graceful_stop_announces_bye_and_leaves_no_server() {
+    // REQ-SRV-02 AC3: a planned stop tells its subscribers, and afterwards
+    // every client behaves exactly as if no server had ever been started.
+    let home = TempDir::new().unwrap();
+    assert!(devai(home.path(), &["init"]).status.success());
+    let sock = 30_000 + (std::process::id() % 10_000) as u16;
+    let mut server = start_server(home.path(), sock);
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.path().join("demon.json")).unwrap()).unwrap();
+    let pid = record["pid"].as_u64().expect("the record names the pid");
+
+    let client = devai_client::Client::connect(home.path()).expect("the server is found");
+    let mut sub = client.subscribe(None).expect("the stream opens");
+    assert_eq!(sub.next_event().unwrap().unwrap().event, "hello");
+    assert_eq!(sub.next_event().unwrap().unwrap().event, "snapshot");
+
+    let signalled = Command::new("kill")
+        .arg("-INT")
+        .arg(pid.to_string())
+        .status()
+        .expect("the signal is delivered");
+    assert!(signalled.success(), "SIGINT reached the server");
+
+    let mut saw_bye = false;
+    for _ in 0..6 {
+        match sub.next_event() {
+            Ok(Some(event)) if event.event == "bye" => {
+                saw_bye = true;
+                break;
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    assert!(saw_bye, "the graceful stop announces `bye` before closing");
+
+    let _ = server.wait();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while home.path().join("demon.json").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !home.path().join("demon.json").exists(),
+        "a stopped server removes its discovery record"
+    );
+    let out = devai(home.path(), &["task", "list"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("сервер платформы не запущен"),
+        "after the stop the client says the server is absent"
+    );
+}

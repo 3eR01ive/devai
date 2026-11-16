@@ -16,6 +16,7 @@
 //! homes registry, the LAN access, the status-bar facts — because those
 //! belong to this process, not to the platform (REQ-SRV-05 AC4).
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use tauri::State;
 
@@ -94,7 +95,7 @@ impl AppState {
 /// text — the UI branches on the code and never parses messages
 /// (e.g. `not_found` on task.report is shown as the platform's own hint,
 /// REQ-UI-07 AC2).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct UiError {
     pub code: String,
     pub message: String,
@@ -112,14 +113,14 @@ impl From<ApiError> for UiError {
 /// Artifact content presentation (REQ-UI-06 AC2): the platform answers
 /// `NotUtf8` for non-text blobs; the UI turns that into an honest "binary"
 /// fact with the stored size — it never renders raw bytes as text.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 #[serde(tag = "shape", rename_all = "lowercase")]
 pub enum ArtifactContent {
     Text { artifact_id: String, text: String },
     Binary { artifact_id: String, size: u64 },
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitSpecPresentation {
     #[serde(flatten)]
     pub presentation: SpecPresentation,
@@ -140,7 +141,7 @@ impl std::ops::Deref for WaitSpecPresentation {
 /// needs the operator. `demand`/`cli_hint` are presentation copy keyed by
 /// the EXACT stored state token (never a guess about waiting); `spec` /
 /// `report` are the click-presentation, computed from published reads only.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitRow {
     pub task: Task,
     /// What the platform requires FROM the operator, in human words
@@ -183,7 +184,7 @@ pub struct WaitRow {
 /// separate reference group below the waiting list, never as a wait row —
 /// but it IS a row of the section, so the badge counts it
 /// (badge == waiting + human_stopped + notes, REQ-GATE-08 AC3).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitNote {
     pub task: Task,
     pub question: Question,
@@ -193,7 +194,7 @@ pub struct WaitNote {
 /// the badge are computed together, so the badge always equals the number
 /// of section rows on the same data (REQ-GATE-08 AC3) and nothing is
 /// cached between loads (REQ-GATE-07).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitSnapshot {
     /// Points where the platform stands on the human: APPROVAL,
     /// WAITING_FOR_INPUT, QA and FAILED (ratified OQ-GATE-2), sorted by
@@ -326,8 +327,9 @@ fn substitute(template: &str, id: &str, parked: Option<&Question>) -> String {
 /// The spec parse lives in `devai_api::signature` (REQ-SIGN-12) — one
 /// module, one rule set, shared by the wait row and the signature card.
 /// Shape-contract ledger of the command plane (ux/contract-stability).
-/// `COMMAND_OPERATIONS` pins WHICH published read backs each command; this
-/// const pins the IPC SHAPE each command publishes, so a breaking revision
+/// There is no command→operation table any more (REQ-SRV-05 AC3: the server
+/// decides, the client names an operation and draws); this const pins the IPC
+/// SHAPE each command publishes, so a breaking revision
 /// is a recorded, versioned fact the frontend and its `types.ts` mirror are
 /// reviewed against — not an unwritten convention. `version` starts at 2
 /// for a recorded breaking revision (1 = the un-versioned first shape);
@@ -651,8 +653,8 @@ fn with_actor_write<T>(
 
 /// `task.approve` — the SAME platform act as `devai task approve`
 /// (REQ-SIGN-05): the API writes the decision row; the window only calls it
-/// and never writes the store itself. Author is the session actor the API
-/// handle was opened with (`session.rs`).
+/// and never writes the store itself. Author is the session actor the client
+/// declared (`session.rs`).
 #[tauri::command(rename_all = "snake_case")]
 pub fn task_approve(
     state: State<AppState>,
@@ -665,8 +667,9 @@ pub fn task_approve(
 /// The SAME signature act, recorded under an explicit actor. The LAN boundary
 /// passes `<operator> · телефон: …` here so history names the device while
 /// the person stays the author (REQ-LAN-06); the window passes `None` and the
-/// session actor is used unchanged. One write path — `Api::open` on the same
-/// home — for both surfaces.
+/// session actor is used unchanged. One write path — the server's operation
+/// `task.approve` through `devai_client` — is shared by both surfaces; the
+/// window opens no store of its own.
 pub fn task_approve_as(
     state: State<AppState>,
     id_prefix: String,
@@ -1168,7 +1171,7 @@ pub fn usage_overview(state: State<AppState>) -> Result<devai_api::UsageOverview
 }
 
 /// Что влито: ветка задачи и коммит слияния — из записи самой платформы.
-#[derive(serde::Serialize, Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug, JsonSchema)]
 pub struct MergeOutcome {
     pub branch: String,
     pub commit: String,
@@ -3287,7 +3290,7 @@ mod tests {
         // Site 3: the published registry rows declare these record types.
         let ops = devai_api::operations();
         let by_name: std::collections::HashMap<&str, &devai_api::OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
+            ops.iter().map(|o| (o.name.as_str(), o)).collect();
         assert_eq!(by_name["home.list"].output, "Vec<HomeRecord>");
         assert_eq!(
             by_name["home.projects_all"].output,

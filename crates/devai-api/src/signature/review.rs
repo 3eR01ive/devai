@@ -5,13 +5,14 @@
 //! labelled. Every branch yields text or an honest note (never an empty
 //! block, never a red error box).
 
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::body::BodyError;
 
 /// Origin of the reviewer paragraph (REQ-SIGN-11 AC3): exactly three values,
 /// `none` only for a missing/unreadable report.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+#[derive(JsonSchema, Serialize, Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewParagraphSource {
     ReviewReport,

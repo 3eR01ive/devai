@@ -758,6 +758,7 @@ dependencies = [
  "devai-store",
  "libc",
  "rusqlite",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -795,6 +796,7 @@ dependencies = [
  "devai-api",
  "devai-core",
  "devai-runtime",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "tempfile",
@@ -805,6 +807,7 @@ name = "devai-core"
 version = "0.2.0"
 dependencies = [
  "chrono",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -821,6 +824,7 @@ dependencies = [
  "devai-core",
  "devai-store",
  "libc",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -837,10 +841,11 @@ dependencies = [
  "axum",
  "chrono",
  "devai-api",
- "devai-client",
  "devai-core",
+ "devai-store",
  "futures-util",
  "libc",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "tempfile",
@@ -855,6 +860,7 @@ dependencies = [
  "chrono",
  "devai-core",
  "rusqlite",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -878,6 +884,7 @@ dependencies = [
  "futures-util",
  "libc",
  "qrcode",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "tauri",
@@ -3040,6 +3047,7 @@ version = "0.8.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3fbf2ae1b8bc8e02df939598064d22402220cd5bbcca1c76f7d6a310974d5615"
 dependencies = [
+ "chrono",
  "dyn-clone",
  "indexmap 1.9.3",
  "schemars_derive",

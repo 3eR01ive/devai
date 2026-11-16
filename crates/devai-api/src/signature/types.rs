@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use devai_core::types::{Artifact, TaskState};
+use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::body::BodyProblem;
@@ -11,7 +12,7 @@ use super::review::ReviewParagraphSource;
 use super::spec::{ParagraphSource, RequirementView};
 
 /// The APPROVAL signature card's spec projection (REQ-SIGN-07).
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct SpecView {
     pub artifact: Artifact,
     pub current: bool,
@@ -26,7 +27,7 @@ pub struct SpecView {
 /// The reviewer block of the signature card (REQ-SIGN-11): the verdict is
 /// the token AS STORED IN THE REPORT (never derived from the task state),
 /// the paragraph is the report's own human paragraph or its stored summary.
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct ReviewView {
     pub artifact: Artifact,
     pub current: bool,
@@ -39,7 +40,7 @@ pub struct ReviewView {
 /// The two signature acts (REQ-SIGN-06). A CLOSED set, typed: a third act
 /// cannot appear as a bare string, and the UI words are pinned against
 /// [`SignatureKind::ALL`] by the section's parity test (rework R3).
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SignatureKind {
     Approval,
@@ -64,7 +65,7 @@ impl std::fmt::Display for SignatureKind {
 
 /// Where the stored act was read from (REQ-SIGN-06 AC4). Closed for the same
 /// reason as [`SignatureKind`].
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SignatureSource {
     Decision,
@@ -89,7 +90,7 @@ impl std::fmt::Display for SignatureSource {
 
 /// The result of a signature act (REQ-SIGN-06): the newest stored fact among
 /// the decision rows and the events of the act.
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct SignatureFact {
     pub kind: SignatureKind,
     pub actor: String,
@@ -102,7 +103,7 @@ pub struct SignatureFact {
 }
 
 /// The human diff of one field line (REQ-SIGN-13).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 pub struct DiffLine {
     /// "+" added, "-" removed, " " unchanged context.
     pub mark: String,
@@ -113,7 +114,7 @@ pub struct DiffLine {
 
 /// Why a field diff could not be computed: which side(s) failed and how.
 /// Typed so a consumer branches instead of parsing the sentence (rework R8).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 pub struct DiffRefusal {
     /// The refusal of the previous version, when it was that side.
     pub previous: Option<BodyProblem>,
@@ -126,7 +127,7 @@ pub struct DiffRefusal {
 /// own stored `human_paragraph`; a version without one is NOT an empty
 /// paragraph — its text is unknown, and the card's business-description
 /// fallback must never be printed as that version's own text.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffParagraphState {
     /// The version's own stored `human_paragraph` — comparable text.
@@ -159,7 +160,7 @@ impl std::fmt::Display for DiffParagraphState {
 
 /// The diff of the spec against its previous version, compared by PARSED
 /// FIELDS (never by raw JSON lines — reformatting is not a spec change).
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct SpecDiff {
     pub paragraph: Vec<DiffLine>,
     pub requirements: Vec<DiffLine>,
@@ -181,7 +182,7 @@ pub struct SpecDiff {
 /// The previous version of the spec plus its field diff. The reason a
 /// comparison could not be made travels inside `diff.note` / `diff.refusal`
 /// (rework R8: the cause reaches the answer, so no invented diff appears).
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct PreviousView {
     pub artifact: Artifact,
     pub diff: SpecDiff,
@@ -189,7 +190,7 @@ pub struct PreviousView {
 
 /// The whole `task.signature` answer (REQ-SIGN-07). One read, no per-item
 /// `artifact_content`, no second selector.
-#[derive(Serialize, Clone, Debug, serde::Deserialize)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct SignatureView {
     pub task_id: String,
     pub state: TaskState,

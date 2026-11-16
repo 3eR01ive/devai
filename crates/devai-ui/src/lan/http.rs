@@ -47,12 +47,27 @@ pub trait Surface: Send + Sync + 'static {
         command: &str,
         params: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError>;
-    /// The address of the SERVER's event stream (REQ-SRV-06), or `None` when
-    /// no server is running. The phone does not poll files and does not keep
-    /// its own idea of progress: it subscribes here and draws what arrives.
-    /// `None` is answered as an honest 503 naming `devai demon` — the phone is
-    /// a client of the server, not a second platform.
-    fn events_url(&self, task: Option<&str>) -> Option<String>;
+    /// The SERVER's own subscription (REQ-SRV-06), or `None` when no server is
+    /// running. The phone does not poll files and does not keep its own idea of
+    /// progress: it subscribes here and draws what arrives. `None` is answered
+    /// as an honest 503 naming `devai demon` — the phone is a client of the
+    /// server, not a second platform. The subscription is the CLIENT's (the
+    /// local IPC door), so the machine forwards the server's own typed events
+    /// instead of speaking to a second protocol.
+    fn subscribe(&self, task: Option<&str>) -> Option<Box<dyn EventSource>>;
+}
+
+/// The events the phone draws. Implemented by the SERVER's own subscription and,
+/// in tests, by a scripted source — which is what lets the positive forwarding
+/// path be tested without a live server.
+pub trait EventSource: Send + 'static {
+    fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>>;
+}
+
+impl EventSource for devai_client::Subscription {
+    fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>> {
+        devai_client::Subscription::next_event(self)
+    }
 }
 
 pub struct AppSurface {
@@ -83,16 +98,16 @@ impl Surface for AppSurface {
         dispatch_rpc(&self.app, device, command, params)
     }
 
-    fn events_url(&self, task: Option<&str>) -> Option<String> {
+    fn subscribe(&self, task: Option<&str>) -> Option<Box<dyn EventSource>> {
         use tauri::Manager;
         let state = self.app.state::<crate::commands::AppState>();
         let info = state.session();
-        let server = devai_client::discovery(std::path::Path::new(&info.home))?;
-        let base = format!("http://{}/v1/events", server.addr);
-        Some(match task {
-            Some(id) => format!("{base}?task={id}"),
-            None => base,
-        })
+        let client =
+            devai_client::Platform::new(std::path::PathBuf::from(&info.home), info.actor.clone());
+        client
+            .subscribe(task)
+            .ok()
+            .map(|sub| Box::new(sub) as Box<dyn EventSource>)
     }
 }
 
@@ -266,17 +281,21 @@ async fn events(
             "нужен код приглашения",
         );
     }
-    let Some(url) = ctx
-        .surface
-        .events_url(query.get("task").map(String::as_str))
-    else {
+    let Some(subscription) = ctx.surface.subscribe(query.get("task").map(String::as_str)) else {
         return plain(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "сервер платформы не запущен — поднимите его командой `devai demon`",
         );
     };
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(64);
-    std::thread::spawn(move || pipe_stream(&url, tx));
+    sse_from(subscription)
+}
+
+/// The browser-facing SSE response over an already-opened subscription: one
+/// thread reads the server's events, the stream hands them to the connection.
+fn sse_from(subscription: Box<dyn EventSource>) -> axum::response::Response {
+    let (tx, rx) =
+        tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(STREAM_QUEUE);
+    std::thread::spawn(move || pipe_stream(subscription, tx));
     let body =
         axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
@@ -294,65 +313,33 @@ async fn events(
         })
 }
 
-/// Blocking byte pipe from the server's SSE to the phone's connection. The
-/// response header block belongs to THIS hop and is dropped once; everything
-/// after it is forwarded verbatim, so the phone parses the server's own event
-/// format rather than a machine-shaped copy of it.
+/// How many frames may queue between the reader thread and the connection
+/// before the reader waits (a slow phone must not grow memory without bound).
+const STREAM_QUEUE: usize = 64;
+
+/// Forward the SERVER's events to the phone as Server-Sent Events. The events
+/// are the server's own (same names, same payloads the window receives); this
+/// hop only re-frames them for a browser, it never invents one and keeps no
+/// second picture — that is what makes window and phone show the same run.
 fn pipe_stream(
-    url: &str,
+    mut subscription: Box<dyn EventSource>,
     tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
 ) {
-    use std::io::{Read, Write};
-    let Some(rest) = url.strip_prefix("http://") else {
-        return;
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/v1/events"),
-    };
-    let Ok(mut socket) = std::net::TcpStream::connect(authority) else {
-        return;
-    };
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
-    );
-    if socket.write_all(request.as_bytes()).is_err() {
-        return;
-    }
-    let mut buffer = [0u8; 8192];
-    let mut pending: Vec<u8> = Vec::new();
-    let mut headers_done = false;
     loop {
-        match socket.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                if !headers_done {
-                    pending.extend_from_slice(&buffer[..read]);
-                    let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") else {
-                        continue;
-                    };
-                    let body = pending.split_off(end + 4);
-                    pending.clear();
-                    headers_done = true;
-                    if body.is_empty() {
-                        continue;
-                    }
-                    if tx
-                        .blocking_send(Ok(axum::body::Bytes::copy_from_slice(&body)))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    continue;
-                }
-                if tx
-                    .blocking_send(Ok(axum::body::Bytes::copy_from_slice(&buffer[..read])))
-                    .is_err()
-                {
-                    break;
-                }
-            }
+        let event = match subscription.next_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
             Err(_) => break,
+        };
+        let frame = format!("event: {}\ndata: {}\n\n", event.event, event.data);
+        if tx
+            .blocking_send(Ok(axum::body::Bytes::from(frame)))
+            .is_err()
+        {
+            break;
+        }
+        if event.event == "bye" {
+            break;
         }
     }
 }
@@ -546,6 +533,23 @@ mod tests {
         has_server: bool,
     }
 
+    /// A scripted source: the phone's forwarding path, without a live server.
+    struct ScriptedSource {
+        events: std::vec::IntoIter<(&'static str, &'static str)>,
+    }
+
+    impl EventSource for ScriptedSource {
+        fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>> {
+            Ok(self
+                .events
+                .next()
+                .map(|(event, data)| devai_client::ServerEvent {
+                    event: event.to_string(),
+                    data: data.to_string(),
+                }))
+        }
+    }
+
     impl Surface for FakeSurface {
         fn asset(&self, path: &str) -> Option<Asset> {
             match path {
@@ -574,14 +578,18 @@ mod tests {
             }))
         }
 
-        fn events_url(&self, task: Option<&str>) -> Option<String> {
+        fn subscribe(&self, _task: Option<&str>) -> Option<Box<dyn EventSource>> {
             if !self.has_server {
                 return None;
             }
-            Some(match task {
-                Some(id) => format!("http://127.0.0.1:1/v1/events?task={id}"),
-                None => "http://127.0.0.1:1/v1/events".to_string(),
-            })
+            Some(Box::new(ScriptedSource {
+                events: vec![
+                    ("hello", r#"{"home":"/tmp/home"}"#),
+                    ("snapshot", r#"{"at":1,"task":null,"active":null}"#),
+                    ("bye", r#"{"code":"no_server","reason":"stop"}"#),
+                ]
+                .into_iter(),
+            }))
         }
     }
 
@@ -624,6 +632,31 @@ mod tests {
             body.contains("devai demon"),
             "the refusal names the command that starts the server: {body}"
         );
+    }
+
+    /// The POSITIVE path: a paired phone with a live source receives the
+    /// SERVER's own events, re-framed as SSE — same names, same payloads, so
+    /// the phone and the window cannot show different runs (REQ-SRV-06 AC2).
+    #[test]
+    fn the_phone_stream_forwards_the_servers_events() {
+        let (lan, _dir) = context();
+        let router = routes(lan.clone(), Arc::new(FakeSurface { has_server: true }));
+        let invite = lan.new_invite().expect("access is on");
+        let (_, cookie) = pair(&router, &invite);
+        let (status, headers, body) = call(&router, "GET", "/events?task=01a1", Some(&cookie), "");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        assert!(body.contains("event: hello"), "the opening event: {body}");
+        assert!(
+            body.contains("event: snapshot") && body.contains(r#""at":1"#),
+            "the snapshot is the server's own payload: {body}"
+        );
+        assert!(body.contains("event: bye"), "the stop is announced: {body}");
     }
 
     fn call(

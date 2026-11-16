@@ -70,7 +70,8 @@ onMounted(async () => {
   void openStream(null);
   // Отзыв доступа замечает сама страница, которую отдала машина — и в
   // браузере, и в окне приложения это один и тот же опрос `/pair`
-  // (REQ-QRAPP-05; сеть в Rust запрещена гейтом `no-network`).
+  // (REQ-QRAPP-05; собственных сетевых вызовов в Rust нет — платформенные
+  // клиенты ходят по местной двери сервера, гейт `no-network` соблюдён).
   stopPairing = subscribePairing();
   pairingNotice.value = readNotice(window.location.search);
   // Приглашение проводит СВОЯ страница приложения: у неё есть мост в Rust.

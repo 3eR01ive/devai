@@ -305,7 +305,7 @@ fn api_registry(ctx: &Ctx, cmd: ApiCmd, json: bool) -> Result<()> {
                 for o in &ops {
                     // The class token comes from the server, verbatim: the
                     // console does not map classes of its own.
-                    let class = o.class.as_str();
+                    let class = o.class.token();
                     outln!("{}  [{class}]  in={}  out={}", o.name, o.input, o.output);
                     outln!("    {}", o.description);
                 }

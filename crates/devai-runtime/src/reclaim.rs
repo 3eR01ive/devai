@@ -26,11 +26,12 @@
 use chrono::Utc;
 use devai_core::types::{ExecutionStatus, RoleExecution, event_kind, failure_class};
 use devai_store::{Store, StoreResult};
+use schemars::JsonSchema;
 
 use crate::liveness::{Liveness, boot_time_epoch, check_owner};
 
 /// One execution the platform closed, with the class it recorded.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct Reclaimed {
     pub execution: RoleExecution,
     pub class: String,

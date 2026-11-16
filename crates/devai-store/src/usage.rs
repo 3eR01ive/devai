@@ -22,13 +22,14 @@
 use chrono::{DateTime, Utc};
 use devai_core::types::{Decision, Id, Timestamp, decision_kind};
 use rusqlite::{OptionalExtension, params};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::rows;
 use crate::{Store, StoreResult};
 
 /// One stored spend row of one execution.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct ExecutionUsage {
     pub execution_id: Id,
     pub task_id: Id,
@@ -108,7 +109,7 @@ pub enum UsageGroup {
 }
 
 /// One aggregation bucket: the sums and the run counts of one key.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default, JsonSchema)]
 pub struct UsageBucket {
     /// The group's key (task id, role slug, model name); `None` for totals.
     pub key: Option<String>,
@@ -148,7 +149,7 @@ impl UsageQuery {
 
 /// One execution as the card's run table shows it: the run identity, its
 /// status and — honestly — whether a spend number exists for it at all.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 pub struct RunUsage {
     pub execution_id: Id,
     pub role_slug: String,
