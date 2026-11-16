@@ -149,6 +149,21 @@ impl Wake {
     }
 }
 
+/// How many bytes of queued inotify events one `read(2)` drains at a time.
+/// One page is enough for a store burst (a transaction touches the database and
+/// its WAL), and a larger batch is read by the next turn of the loop.
+const EVENT_BUFFER: usize = 4096;
+
+/// What one wait in the kernel produced.
+enum Polled {
+    /// A store file changed: the revision moves.
+    StoreChanged,
+    /// Something happened in the home that the stream does not show.
+    Other,
+    /// The guard fired (or the descriptor failed): the thread ends.
+    Stop,
+}
+
 /// The watching thread: wait in the kernel for either a store write or the
 /// guard's stop signal, and never spin between them.
 fn watch_loop(
@@ -169,30 +184,43 @@ fn watch_loop(
             revents: 0,
         },
     ];
-    let mut buffer = [0u8; 4096];
+    let mut buffer = [0u8; EVENT_BUFFER];
     while !stopped.load(Ordering::SeqCst) {
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
-        if ready < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return;
+        match wait_once(&mut fds, notify.fd, &mut buffer) {
+            Polled::StoreChanged => bump(revision),
+            Polled::Other => {}
+            Polled::Stop => return,
         }
-        if fds[1].revents != 0 {
-            return;
+    }
+}
+
+/// One blocking wait plus one drain. Reports `Stop` for the guard's signal and
+/// for a descriptor that cannot be read any more (a watcher that cannot hear
+/// the store must not pretend to).
+fn wait_once(fds: &mut [libc::pollfd; 2], notify: RawFd, buffer: &mut [u8]) -> Polled {
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+    if ready < 0 {
+        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            return Polled::Other;
         }
-        if fds[0].revents & libc::POLLIN == 0 {
-            continue;
-        }
-        // One read drains the events the kernel queued so far: a transaction
-        // that touched the database and its WAL is ONE change, not several.
-        let read = unsafe { libc::read(notify.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
-        if read <= 0 {
-            return;
-        }
-        if store_changed(&buffer[..read as usize]) {
-            bump(revision);
-        }
+        return Polled::Stop;
+    }
+    if fds[1].revents != 0 {
+        return Polled::Stop;
+    }
+    if fds[0].revents & libc::POLLIN == 0 {
+        return Polled::Other;
+    }
+    // One read drains the events the kernel queued so far: a transaction
+    // that touched the database and its WAL is ONE change, not several.
+    let read = unsafe { libc::read(notify, buffer.as_mut_ptr().cast(), buffer.len()) };
+    if read <= 0 {
+        return Polled::Stop;
+    }
+    if store_changed(&buffer[..read as usize]) {
+        Polled::StoreChanged
+    } else {
+        Polled::Other
     }
 }
 

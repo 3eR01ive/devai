@@ -33,6 +33,7 @@ pub mod ipc;
 pub mod openapi;
 pub mod stream;
 pub mod watch;
+pub mod wire;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -150,7 +151,15 @@ async fn run(
 /// sleep. The wait is bounded so a client that stopped reading cannot hold the
 /// stop open forever; after it the sockets close.
 async fn announce_stop(demon: Arc<Demon>) {
-    let _ = tokio::signal::ctrl_c().await;
+    // A planned stop is the operator's Ctrl-C OR a SIGTERM from the shell (kill,
+    // a session manager): both must leave no server behind, or the next client
+    // reads a stale record and has to guess.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("invariant: SIGTERM is a signal this process can observe");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
     demon.begin_stop();
     println!("devai demon: останавливаюсь — подписчики получают `bye`");
     demon.stream().wait_until_idle(STOP_GRACE).await;
@@ -175,5 +184,5 @@ fn print_readiness(demon: &Demon, addr: std::net::SocketAddr) {
             demon.orphans_closed()
         );
     }
-    println!("devai demon: остановка — Ctrl-C");
+    println!("devai demon: остановка — Ctrl-C (или SIGTERM)");
 }

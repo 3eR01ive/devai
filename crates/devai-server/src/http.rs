@@ -17,14 +17,15 @@ use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use devai_api::{ApiError, SessionKind, codes, publication};
+use devai_api::publication;
 use futures_util::stream::{self, Stream};
 use serde_json::{Value, json};
 
 use crate::demon::{Caller, Demon};
 use crate::dispatch::Failure;
-use crate::events::{KEEP_ALIVE_MS, StreamEvent};
+use crate::events::KEEP_ALIVE_MS;
 use crate::stream::Subscription;
+use crate::wire::{self, ErrorBody};
 
 /// How long the SSE transport may go without a comment line. A stream with no
 /// change to report is silent by design; the comment keeps a proxy from
@@ -48,62 +49,28 @@ pub fn router(demon: Arc<Demon>) -> axum::Router {
 // envelopes
 // ---------------------------------------------------------------------------
 
-/// A refused or failed call, as the ONE envelope shape every client parses.
-pub fn envelope_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    let body = json!({ "ok": false, "error": { "code": code, "message": message.into() } });
-    (status, axum::Json(body)).into_response()
+/// A refusal on the wire: the status says HOW the call failed, the body says
+/// WHY in the platform's own vocabulary (the body itself lives in [`wire`], so
+/// the IPC door writes the same one).
+fn refusal(status: StatusCode, body: ErrorBody) -> Response {
+    (status, axum::Json(body.envelope())).into_response()
 }
 
 /// The envelope of a successful call.
 fn envelope_ok(value: Value) -> Response {
-    (
-        StatusCode::OK,
-        axum::Json(json!({ "ok": true, "data": value })),
-    )
-        .into_response()
+    (StatusCode::OK, axum::Json(wire::ok(value))).into_response()
 }
 
-/// Turn a refusal into the wire: the status says how the call failed, the body
-/// says WHY in the platform's own vocabulary.
+/// Turn a refusal into the wire: transport status plus the shared body.
 fn failure_response(failure: Failure) -> Response {
-    match failure {
-        Failure::Unknown { name } => envelope_error(
-            StatusCode::NOT_FOUND,
-            codes::UNKNOWN_OPERATION,
-            format!(
-                "операции `{name}` нет в опубликованном реестре — сервер не догадывается, что имелось в виду"
-            ),
-        ),
-        Failure::ReadOnly { class } => envelope_error(
-            StatusCode::FORBIDDEN,
-            codes::READ_ONLY_SERVER,
-            format!(
-                "сервер запущен в области `read`: операция класса `{class}` здесь не выполняется — \
-                 перезапустите сервер с `--scope write`, если запись действительно нужна"
-            ),
-        ),
-        Failure::Api(e) => envelope_api_error(e),
-    }
-}
-
-/// A domain refusal keeps its STRUCTURED facts on the wire (the contract
-/// gate's violation list is data a client renders, not prose it re-parses);
-/// the text alone would make a second consumer parse sentences.
-fn envelope_api_error(e: ApiError) -> Response {
-    let mut error = json!({ "code": e.code().0, "message": e.to_string() });
-    if let ApiError::ContractRejected {
-        contract,
-        violations,
-    } = &e
-    {
-        error["contract"] = json!(contract);
-        error["violations"] = json!(violations);
-    }
-    (
-        StatusCode::OK,
-        axum::Json(json!({ "ok": false, "error": error })),
-    )
-        .into_response()
+    let status = match &failure {
+        Failure::Unknown { .. } => StatusCode::NOT_FOUND,
+        Failure::ReadOnly { .. } => StatusCode::FORBIDDEN,
+        // A domain refusal is a successful round trip: the CLIENT asked a valid
+        // question and the platform answered "no" with its own code.
+        Failure::Api(_) => StatusCode::OK,
+    };
+    refusal(status, wire::refusal(failure))
 }
 
 // ---------------------------------------------------------------------------
@@ -121,19 +88,23 @@ async fn op_call(
     // machine code, not as a transport-level text/plain 400 (rl/edge-cases).
     let args = match read_args(body).await {
         Ok(args) => args,
-        Err(message) => return envelope_error(StatusCode::BAD_REQUEST, "invalid_input", message),
+        Err(message) => {
+            return refusal(
+                StatusCode::BAD_REQUEST,
+                ErrorBody::new("invalid_input", message),
+            );
+        }
     };
     let caller = match caller_from_headers(&headers) {
         Ok(caller) => caller,
-        Err(message) => return envelope_error(StatusCode::BAD_REQUEST, "invalid_session", message),
+        Err(body) => return refusal(StatusCode::BAD_REQUEST, body),
     };
     match tokio::task::spawn_blocking(move || demon.call(&name, &args, caller)).await {
         Ok(Ok(value)) => envelope_ok(value),
         Ok(Err(failure)) => failure_response(failure),
-        Err(e) => envelope_error(
+        Err(e) => refusal(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "server_panic",
-            format!("операция упала в сервере: {e}"),
+            ErrorBody::new("server_panic", format!("операция упала в сервере: {e}")),
         ),
     }
 }
@@ -155,22 +126,21 @@ async fn read_args(body: Body) -> Result<Value, String> {
     })
 }
 
-/// WHO the caller declares itself to be. The vocabulary is CLOSED (REQ-SRV-04
-/// AC1): `human` and `role` are the two provenances the platform knows, and an
-/// unrecognised value is refused instead of being read as the most privileged
-/// one. An absent header is the local shell's own call — the same rule the
-/// console applies to its own process — and never widens what the server runs:
-/// the class decision is the row's either way.
-fn caller_from_headers(headers: &HeaderMap) -> Result<Caller<'static>, String> {
-    let session = match headers.get("x-devai-session").and_then(|v| v.to_str().ok()) {
-        None => SessionKind::Human,
-        Some(text) => SessionKind::parse(text)
-            .ok_or_else(|| format!("неизвестная сессия `{text}`: сервер знает `human` и `role`"))?,
-    };
+/// WHO the caller declares itself to be — the shared closed vocabulary, plus
+/// the attribution this transport never carries. An absent header is the local
+/// shell's own call, and never widens what the server runs: the class decision
+/// is the row's either way.
+fn caller_from_headers(headers: &HeaderMap) -> Result<Caller<'static>, ErrorBody> {
+    let declared = headers.get("x-devai-session").and_then(|v| v.to_str().ok());
     Ok(Caller {
-        session,
+        session: wire::session_of(declared)?,
         actor: None,
     })
+}
+
+/// The session facts this server publishes, as the type the contract names.
+async fn session_info(State(demon): State<Arc<Demon>>) -> Response {
+    axum::Json(demon.info()).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -187,10 +157,6 @@ async fn health(State(demon): State<Arc<Demon>>) -> Response {
     .into_response()
 }
 
-async fn session_info(State(demon): State<Arc<Demon>>) -> Response {
-    axum::Json(demon.info()).into_response()
-}
-
 async fn registry_publication() -> Response {
     axum::Json(publication()).into_response()
 }
@@ -199,7 +165,7 @@ async fn registry_publication() -> Response {
 /// address in `servers[]` (a caller's ephemeral port must never be published as
 /// the address of the server).
 async fn openapi_doc(State(demon): State<Arc<Demon>>) -> Response {
-    axum::Json(crate::openapi::document(demon.info().addr.as_str())).into_response()
+    axum::Json(crate::openapi::document(Some(demon.info().addr.as_str()))).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -216,17 +182,11 @@ async fn events(
     // changed, `bye` on the graceful stop. The stream ends when the
     // subscription does — there is no ticker to keep it going.
     let events = stream::unfold(subscription, |mut subscription| async move {
-        let event = subscription.next().await?;
-        Some((Ok(sse_event(&event)), subscription))
+        let wire = subscription.next().await?.to_wire();
+        let event = Event::default().event(wire.event).data(wire.data);
+        Some((Ok(event), subscription))
     });
     Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE))
-}
-
-fn sse_event(event: &StreamEvent) -> Event {
-    Event::default()
-        .event(event.name())
-        .json_data(event.data())
-        .unwrap_or_else(|_| Event::default().event(event.name()).data("{}"))
 }
 
 // ---------------------------------------------------------------------------

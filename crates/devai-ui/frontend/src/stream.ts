@@ -12,7 +12,7 @@
 // экраны честно показывают, что поток стоит.
 import { ref } from "vue";
 import { invoke, isRpcTransport, toUiError } from "./api";
-import type { ActiveSnapshot, ProgressView, UiError } from "./types";
+import type { ActiveSnapshot, LiveWorktreeView, ProgressView, UiError } from "./types";
 
 export type StreamState = "off" | "live" | "broken";
 
@@ -23,6 +23,9 @@ export const streamActive = ref<ActiveSnapshot | null>(null);
 /// Прогресс задачи, на которую открыта подписка (карточка рисует его без
 /// перечитывания).
 export const streamProgress = ref<ProgressView | null>(null);
+/// Рабочее дерево той же задачи — из ТОГО ЖЕ снимка (REQ-SRV-06 AC5): карточка
+/// не спрашивает git по таймеру, она рисует то, что сервер уже прочитал.
+export const streamWorkspace = ref<LiveWorktreeView | null>(null);
 /// Задача, о которой сейчас идёт поток (null — снимок без задачи).
 export const streamTask = ref<string | null>(null);
 /// Почему поток стоит — для честной пометки на экране.
@@ -93,12 +96,22 @@ async function connect(): Promise<void> {
     let payload: {
       task?: string | null;
       progress?: ProgressView | null;
+      workspace?: LiveWorktreeView | null;
       active?: ActiveSnapshot | null;
       error?: { code?: string; message?: string } | null;
     };
     try {
       payload = JSON.parse(message.data) as typeof payload;
     } catch {
+      // Повреждённый снимок — это РАЗРЫВ, а не «нет нового»: прошлое
+      // состояние нельзя оставлять помеченным live (rl/error-handling).
+      streamState.value = "broken";
+      streamBreak.value = {
+        code: "stream_payload",
+        message: "снимок сервера не разобрался — показываю разрыв, а не устаревшее",
+      };
+      closeSource();
+      scheduleReconnect();
       return;
     }
     streamState.value = "live";
@@ -106,6 +119,9 @@ async function connect(): Promise<void> {
     if (payload.active) streamActive.value = payload.active;
     if (payload.progress && payload.task === streamTask.value) {
       streamProgress.value = payload.progress;
+    }
+    if (payload.workspace && payload.task === streamTask.value) {
+      streamWorkspace.value = payload.workspace;
     }
     if (payload.error) {
       streamBreak.value = {
@@ -148,7 +164,10 @@ async function connect(): Promise<void> {
 /// прогресс; `null` — только активные работы.
 export async function openStream(task: string | null): Promise<void> {
   wanted = task;
-  if (task !== streamTask.value) streamProgress.value = null;
+  if (task !== streamTask.value) {
+    streamProgress.value = null;
+    streamWorkspace.value = null;
+  }
   streamTask.value = task;
   opened = true;
   await connect();
@@ -176,5 +195,6 @@ export function resetStreamForTests(): void {
   closeStream();
   streamActive.value = null;
   streamProgress.value = null;
+  streamWorkspace.value = null;
   streamBreak.value = null;
 }

@@ -131,10 +131,18 @@ enum Cmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Import a task bundle produced by export
+    /// Импорт пакета задачи, созданного `export`
     Import {
         #[arg(long)]
         dir: std::path::PathBuf,
+    },
+    /// Напечатать OpenAPI-спецификацию платформы (артефакт контракта) или
+    /// записать её в дерево: документ собирается из того же реестра операций,
+    /// что и живой `/v1/openapi.json`, без запуска сервера.
+    Openapi {
+        /// Записать артефакт в `docs/openapi.json` вместо печати
+        #[arg(long)]
+        write: bool,
     },
 }
 

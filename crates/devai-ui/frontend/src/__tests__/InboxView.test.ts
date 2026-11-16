@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: {
     inboxView: mocks.inboxView,
     sessionInfo: mocks.sessionInfo,

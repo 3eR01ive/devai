@@ -15,7 +15,7 @@
 //! * a failed read is a snapshot with `error`, never a silent "nothing".
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,17 +24,19 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use crate::demon::Demon;
 use crate::events::{Bye, StreamEvent, StreamSnapshot};
 
-/// How many subscribers are connected — a graceful stop waits for them to
-/// receive their `bye` instead of sleeping a fixed time and hoping.
-type LiveCount = watch::Sender<usize>;
-
 /// The stream's own state: what changed, what a revision looked like, and who
 /// is listening.
 pub struct Stream {
     /// Bumped by whoever changed what the stream shows. Arc because the home
     /// watcher thread owns the sender it must fire from.
     revision: Arc<watch::Sender<u64>>,
-    live: LiveCount,
+    /// Subscribers alive RIGHT NOW. The count is atomic because two clients
+    /// (the window and the phone) join and leave from different tasks: a
+    /// read-modify-write pair on a `watch` value let both read `0` and publish
+    /// `1`, and the graceful stop then thought one subscriber was the whole
+    /// audience. The channel beside it carries the same number to the waiter.
+    live: AtomicUsize,
+    live_changed: watch::Sender<usize>,
     /// The snapshot of the current revision, per task; cleared when the
     /// revision moves on.
     shared: Mutex<Shared>,
@@ -53,10 +55,11 @@ struct Shared {
 
 impl Stream {
     pub fn new() -> Stream {
-        let (live, _) = watch::channel(0usize);
+        let (live_changed, _) = watch::channel(0usize);
         Stream {
             revision: Arc::new(watch::channel(0u64).0),
-            live,
+            live: AtomicUsize::new(0),
+            live_changed,
             shared: Mutex::new(Shared {
                 revision: 0,
                 by_task: HashMap::new(),
@@ -130,13 +133,19 @@ impl Stream {
     }
 
     fn join(&self) {
-        let count = *self.live.borrow();
-        self.live.send_replace(count + 1);
+        let count = self.live.fetch_add(1, Ordering::SeqCst) + 1;
+        self.live_changed.send_replace(count);
     }
 
     fn leave(&self) {
-        let count = *self.live.borrow();
-        self.live.send_replace(count.saturating_sub(1));
+        let count = self.live.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+        self.live_changed.send_replace(count);
+    }
+
+    /// How many subscriptions are open right now (tests: the counter is the
+    /// fact the graceful stop trusts).
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
     /// Wait (up to `grace`) for every subscriber to release its stream. Used
@@ -144,8 +153,8 @@ impl Stream {
     /// closes, and the wait ends when the last one has — an event, not a
     /// guessed sleep.
     pub async fn wait_until_idle(&self, grace: Duration) {
-        let mut live = self.live.subscribe();
-        if *live.borrow_and_update() == 0 {
+        let mut live = self.live_changed.subscribe();
+        if self.live.load(Ordering::SeqCst) == 0 {
             return;
         }
         let idle = live.wait_for(|count| *count == 0);
@@ -193,18 +202,17 @@ impl Subscription {
     pub async fn next(&mut self) -> Option<StreamEvent> {
         if !self.greeted {
             self.greeted = true;
-            return Some(StreamEvent::Hello(self.demon.info()));
+            return Some(self.emit(StreamEvent::Hello(self.demon.info())));
         }
         loop {
             if self.demon.is_stopping() {
                 if self.said_bye {
                     return None;
                 }
-                self.said_bye = true;
-                return Some(StreamEvent::Bye(Bye {
+                return Some(self.emit(StreamEvent::Bye(Bye {
                     code: devai_api::codes::NO_SERVER.to_string(),
                     reason: "сервер штатно остановлен".to_string(),
-                }));
+                })));
             }
             let revision = *self.revision.borrow_and_update();
             if self.delivered != Some(revision) {
@@ -213,13 +221,23 @@ impl Subscription {
                     .shared_snapshot(revision, self.task.clone())
                     .await;
                 self.delivered = Some(revision);
-                return Some(StreamEvent::Snapshot((*snapshot).clone()));
+                return Some(self.emit(StreamEvent::Snapshot((*snapshot).clone())));
             }
             // Nothing new: hang on the revision until the server fires it.
             if self.revision.changed().await.is_err() {
                 return None;
             }
         }
+    }
+
+    /// Hand the event out, ending the stream after a `bye` — including the
+    /// `bye` the encoder substitutes when a payload cannot be serialized, so a
+    /// client never keeps reading after the break it was told about.
+    fn emit(&mut self, event: StreamEvent) -> StreamEvent {
+        if event.to_wire().event == crate::events::BYE {
+            self.said_bye = true;
+        }
+        event
     }
 }
 

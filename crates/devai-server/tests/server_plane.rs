@@ -51,7 +51,7 @@ fn the_specification_describes_every_published_operation() {
     // REQ-SRV-03 AC1/AC3: the document is generated from the registry, so the
     // two lists cannot drift — every published operation has a path, and the
     // version is the registry's single stamp.
-    let doc = devai_server::openapi::document("127.0.0.1:9");
+    let doc = devai_server::openapi::document(Some("127.0.0.1:9"));
     let paths = doc["paths"].as_object().expect("paths");
     for op in devai_api::operations() {
         let path = format!("/v1/ops/{}", op.name);
@@ -292,7 +292,7 @@ fn the_document_publishes_the_servers_own_address_not_a_callers() {
     // corr/spec-fidelity: `servers[]` names the address the SERVER bound. A
     // generated client that took the caller's ephemeral port would dial a dead
     // port.
-    let doc = devai_server::openapi::document("127.0.0.1:4242");
+    let doc = devai_server::openapi::document(Some("127.0.0.1:4242"));
     assert_eq!(
         doc["servers"][0]["url"].as_str().unwrap(),
         "http://127.0.0.1:4242"
@@ -572,10 +572,97 @@ fn a_stopped_server_waits_for_its_subscribers_instead_of_sleeping() {
 }
 
 #[test]
+fn a_stop_waits_for_every_subscriber_not_only_the_first() {
+    // rl/idempotency: the live count is atomic, so two clients (the window and
+    // the phone) that join at the same instant are TWO subscribers. The stop
+    // must not end while the second one still draws the picture.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    let rt = runtime();
+
+    let first = Subscription::open(Arc::clone(&demon), None);
+    let second = Subscription::open(Arc::clone(&demon), None);
+    assert_eq!(demon.stream().live(), 2, "both subscribers are counted");
+
+    drop(first);
+    assert_eq!(demon.stream().live(), 1);
+    let still_busy = rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(150),
+            demon.stream().wait_until_idle(Duration::from_secs(30)),
+        )
+        .await
+    });
+    assert!(
+        still_busy.is_err(),
+        "one subscriber is still live: the stop must wait for it"
+    );
+
+    drop(second);
+    assert_eq!(demon.stream().live(), 0);
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            demon.stream().wait_until_idle(Duration::from_secs(30)),
+        )
+        .await
+        .expect("the last release ends the wait")
+    });
+}
+
+#[test]
+fn a_write_from_another_process_wakes_the_subscription() {
+    // REQ-SRV-06 AC1/AC4: a detached runner owns its run and writes the store
+    // from ANOTHER process; the subscriber must hear that write too. The probe
+    // is a real committed write by a separate `sqlite3` process — not the
+    // server's own dispatch door, which the test above already covers.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    if std::process::Command::new("sqlite3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("sqlite3 отсутствует: пробу записи другим процессом снять нельзя");
+        return;
+    }
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    demon.watch_home().expect("the home watcher starts");
+    let rt = runtime();
+
+    let mut subscription = Subscription::open(Arc::clone(&demon), None);
+    rt.block_on(async {
+        assert!(subscription.next().await.is_some(), "hello");
+        assert!(subscription.next().await.is_some(), "the opening snapshot");
+    });
+
+    let db = dir.path().join(devai_api::DB_FILE_NAME);
+    let write = std::process::Command::new("sqlite3")
+        .arg(&db)
+        .arg("CREATE TABLE IF NOT EXISTS watch_probe(x); INSERT INTO watch_probe VALUES(1);")
+        .output()
+        .expect("the probe process runs");
+    assert!(
+        write.status.success(),
+        "probe write failed: {}",
+        String::from_utf8_lossy(&write.stderr)
+    );
+
+    let woken = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), subscription.next()).await
+    });
+    assert!(
+        matches!(woken, Ok(Some(StreamEvent::Snapshot(_)))),
+        "a store write by another process must wake the subscriber"
+    );
+}
+
+#[test]
 fn the_event_contract_declares_change_driven_delivery() {
     // corr/spec-fidelity: the document says WHEN an event leaves the server.
     // A timer in the contract is a promise of polling; there is none.
-    let doc = devai_server::openapi::document("127.0.0.1:1");
+    let doc = devai_server::openapi::document(Some("127.0.0.1:1"));
     let events = &doc["x-devai-events"];
     assert!(
         events["tick_ms"].is_null(),

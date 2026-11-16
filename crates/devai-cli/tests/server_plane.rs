@@ -25,13 +25,16 @@ fn devai(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// The test IS the human: it asks for the server explicitly (`devai demon`),
 /// as the milestone requires — the platform never starts one by itself.
-fn start_server(home: &Path, sock: u16) -> std::process::Child {
+fn start_server(home: &Path) -> std::process::Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
         .arg("--actor")
         .arg("plane-human")
-        .args(["demon", "--addr", &format!("127.0.0.1:{sock}")])
+        // Port 0: the kernel picks a free one and the server publishes it in
+        // `demon.json`. A pid-derived port made two parallel test runs collide
+        // on the same number (ts/test-independence) — a free port cannot.
+        .args(["demon", "--addr", "127.0.0.1:0"])
         .env_remove("DEVAI_HOME")
         .env_remove("DEVAI_CONFIG")
         .env_remove("DEVAI_EVIDENCE_DIR")
@@ -83,8 +86,7 @@ fn a_client_without_a_server_says_so_and_names_the_command() {
 fn the_stream_carries_the_state_the_operation_answers() {
     let home = TempDir::new().unwrap();
     assert!(devai(home.path(), &["init"]).status.success());
-    let sock = 20_000 + (std::process::id() % 10_000) as u16;
-    let mut server = start_server(home.path(), sock);
+    let mut server = start_server(home.path());
     let created = devai(
         home.path(),
         &[
@@ -153,8 +155,7 @@ fn a_graceful_stop_announces_bye_and_leaves_no_server() {
     // every client behaves exactly as if no server had ever been started.
     let home = TempDir::new().unwrap();
     assert!(devai(home.path(), &["init"]).status.success());
-    let sock = 30_000 + (std::process::id() % 10_000) as u16;
-    let mut server = start_server(home.path(), sock);
+    let mut server = start_server(home.path());
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(home.path().join("demon.json")).unwrap()).unwrap();
     let pid = record["pid"].as_u64().expect("the record names the pid");

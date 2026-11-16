@@ -279,6 +279,7 @@ impl Demon {
             at: chrono::Utc::now().timestamp_millis(),
             task: task.map(str::to_string),
             progress: None,
+            workspace: None,
             active: None,
             error: None,
         };
@@ -292,6 +293,17 @@ impl Demon {
                 Err(e) => {
                     if snapshot.error.is_none() {
                         snapshot.error = Some(e.into_stream_error("progress"));
+                    }
+                }
+            }
+            // The working tree is part of the live picture (REQ-SRV-06 AC5):
+            // the card draws it from the SAME snapshot as the progress, so a
+            // client never asks git on a timer of its own.
+            match api.workspace_live(t) {
+                Ok(workspace) => snapshot.workspace = Some(workspace),
+                Err(e) => {
+                    if snapshot.error.is_none() {
+                        snapshot.error = Some(e.into_stream_error("workspace"));
                     }
                 }
             }

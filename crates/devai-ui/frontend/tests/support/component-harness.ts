@@ -287,7 +287,19 @@ function absolute(file: string): string {
 export function installInvoke(
   handler: (cmd: string, args: unknown) => unknown,
 ) {
-  (globalThis as Record<string, unknown>).__DEVAI_TEST_INVOKE__ = handler;
+  // The window has ONE platform door (`platform_call`): the harness unwraps it
+  // so a test still names the OPERATION it expects, never a per-command wrapper
+  // that no longer exists (REQ-SRV-05 AC3).
+  (globalThis as Record<string, unknown>).__DEVAI_TEST_INVOKE__ = (
+    cmd: string,
+    args: unknown,
+  ) => {
+    if (cmd === "platform_call") {
+      const envelope = (args ?? {}) as { operation?: string; args?: Record<string, unknown> };
+      return handler(envelope.operation ?? "", envelope.args ?? {});
+    }
+    return handler(cmd, args);
+  };
 }
 
 /** Mount a component with the shared session store and router. */

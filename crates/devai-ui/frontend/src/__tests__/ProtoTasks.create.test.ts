@@ -18,6 +18,7 @@ vi.mock("vue-router", () => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: {
     tasksList: mocks.tasksList,
     taskProgress: mocks.taskProgress,

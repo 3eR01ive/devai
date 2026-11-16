@@ -19,48 +19,51 @@
 //! ```
 //!
 //! Both doors call the SAME [`Demon::call`], so a client cannot get a different
-//! answer — or a different permission — by choosing one.
+//! answer — or a different permission — by choosing one. The request line is
+//! ALSO the published schema (`IpcRequest` in the OpenAPI document), so the
+//! wire the clients write and the contract they read cannot drift.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use devai_api::{SessionKind, codes, publication};
-use serde::Deserialize;
+use devai_api::{SessionKind, publication};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::demon::{Caller, Demon};
-use crate::dispatch::Failure;
-use crate::events::StreamEvent;
 use crate::stream::Subscription;
+use crate::wire::{self, ErrorBody};
 
 /// How long a connection may stay silent before the server closes it: a client
 /// that connected and asked nothing must not hold a task forever.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One request line.
-#[derive(Debug, Deserialize)]
-struct Request {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Request {
     /// The published operation to run.
-    op: Option<String>,
+    pub op: Option<String>,
+    /// The operation's declared request model.
     #[serde(default)]
-    args: Value,
+    pub args: Value,
     /// Declared provenance: `human` | `role`. Absent means the operator's own
     /// shell; an unknown value is refused (closed vocabulary).
-    session: Option<String>,
+    pub session: Option<String>,
     /// Declared attribution (`--actor`, `<operator> · телефон`).
-    actor: Option<String>,
+    pub actor: Option<String>,
     /// Open a state subscription instead of a call.
-    subscribe: Option<Subscribe>,
+    pub subscribe: Option<Subscribe>,
     /// Ask for one of the server's own documents.
-    document: Option<String>,
+    pub document: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct Subscribe {
-    task: Option<String>,
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Subscribe {
+    pub task: Option<String>,
 }
 
 /// Bind the IPC socket of the home. A stale socket file from a crashed server
@@ -117,25 +120,33 @@ async fn handle(demon: Arc<Demon>, stream: UnixStream) -> std::io::Result<()> {
     let request: Request = match serde_json::from_str(&line) {
         Ok(request) => request,
         Err(e) => {
-            write_line(&mut write_half, refusal("invalid_request", &e.to_string())).await?;
+            write_line(
+                &mut write_half,
+                ErrorBody::new("invalid_request", e.to_string()).envelope(),
+            )
+            .await?;
             return Ok(());
         }
     };
-    let caller = match caller_of(&request) {
-        Ok(caller) => caller,
-        Err(message) => {
-            write_line(&mut write_half, refusal("invalid_session", &message)).await?;
+    let caller = match wire::session_of(request.session.as_deref()) {
+        Ok(session) => OwnedCaller {
+            session,
+            actor: request.actor.clone(),
+        },
+        Err(body) => {
+            write_line(&mut write_half, body.envelope()).await?;
             return Ok(());
         }
     };
     if let Some(subscription) = request.subscribe {
         return stream_events(demon, subscription, write_half).await;
     }
-    let answer = answer(&demon, &request, caller).await;
+    let answer = answer(&demon, &request, &caller).await;
     write_line(&mut write_half, answer).await
 }
 
-/// A caller owned by the task that runs the call.
+/// A caller owned by the task that runs the call: attribution is two values,
+/// not a borrow of the request line.
 struct OwnedCaller {
     session: SessionKind,
     actor: Option<String>,
@@ -150,90 +161,51 @@ impl OwnedCaller {
     }
 }
 
-/// The caller a request declares. Same closed vocabulary as the HTTP door.
-fn caller_of(request: &Request) -> Result<Caller<'_>, String> {
-    let session = match request.session.as_deref() {
-        None => SessionKind::Human,
-        Some(text) => SessionKind::parse(text)
-            .ok_or_else(|| format!("неизвестная сессия `{text}`: сервер знает `human` и `role`"))?,
-    };
-    Ok(Caller {
-        session,
-        actor: request.actor.as_deref(),
-    })
-}
-
 /// One request → one envelope. A call, or one of the server's own documents.
-async fn answer(demon: &Arc<Demon>, request: &Request, caller: Caller<'_>) -> Value {
+///
+/// The answer is a [`Value`] built from the SAME envelope types HTTP writes
+/// (`wire`), so a client parses one shape whichever door it used.
+async fn answer(demon: &Arc<Demon>, request: &Request, caller: &OwnedCaller) -> Value {
     if let Some(document) = request.document.as_deref() {
         return document_envelope(demon, document);
     }
     let Some(op) = request.op.as_deref() else {
-        return refusal(
+        return ErrorBody::new(
             "invalid_request",
             "запрос не назвал ни операцию (`op`), ни `subscribe`, ни `document`",
-        );
+        )
+        .envelope()
+        .as_value();
     };
     let op = op.to_string();
     let args = request.args.clone();
-    // The blocking task owns its caller: attribution is two values, not a
-    // borrow of the request line.
     let caller = OwnedCaller {
         session: caller.session,
-        actor: caller.actor.map(str::to_string),
+        actor: caller.actor.clone(),
     };
     let demon = demon.clone();
     match tokio::task::spawn_blocking(move || demon.call(&op, &args, caller.as_caller())).await {
-        Ok(Ok(value)) => json!({ "ok": true, "data": value }),
-        Ok(Err(failure)) => failure_envelope(failure),
-        Err(e) => refusal("server_panic", &format!("операция упала в сервере: {e}")),
+        Ok(Ok(value)) => wire::ok(value),
+        Ok(Err(failure)) => wire::refusal(failure).envelope().as_value(),
+        Err(e) => ErrorBody::new("server_panic", format!("операция упала в сервере: {e}"))
+            .envelope()
+            .as_value(),
     }
 }
 
 /// The server's own documents over IPC — the same documents HTTP serves.
 fn document_envelope(demon: &Arc<Demon>, document: &str) -> Value {
     match document {
-        "session" => json!({ "ok": true, "data": demon.info() }),
-        "registry" => json!({ "ok": true, "data": publication() }),
-        "openapi" => json!({
-            "ok": true,
-            "data": crate::openapi::document(demon.info().addr.as_str()),
-        }),
-        other => refusal(
+        "session" => wire::ok(json!(demon.info())),
+        "registry" => wire::ok(json!(publication())),
+        "openapi" => wire::ok(crate::openapi::document(Some(demon.info().addr.as_str()))),
+        other => ErrorBody::new(
             "unknown_document",
-            &format!("документа `{other}` сервер не публикует"),
-        ),
+            format!("документа `{other}` сервер не публикует"),
+        )
+        .envelope()
+        .as_value(),
     }
-}
-
-/// A refusal as the SAME envelope shape HTTP answers with.
-fn failure_envelope(failure: Failure) -> Value {
-    match failure {
-        Failure::Unknown { name } => refusal(
-            codes::UNKNOWN_OPERATION,
-            &format!("операции `{name}` нет в опубликованном реестре"),
-        ),
-        Failure::ReadOnly { class } => refusal(
-            codes::READ_ONLY_SERVER,
-            &format!("сервер запущен в области `read`: класс `{class}` здесь не выполняется"),
-        ),
-        Failure::Api(e) => {
-            let mut error = json!({ "code": e.code().0, "message": e.to_string() });
-            if let devai_api::ApiError::ContractRejected {
-                contract,
-                violations,
-            } = &e
-            {
-                error["contract"] = json!(contract);
-                error["violations"] = json!(violations);
-            }
-            json!({ "ok": false, "error": error })
-        }
-    }
-}
-
-fn refusal(code: &str, message: &str) -> Value {
-    json!({ "ok": false, "error": { "code": code, "message": message } })
 }
 
 /// The state subscription: the same typed events the HTTP stream carries, and
@@ -246,25 +218,38 @@ async fn stream_events(
 ) -> std::io::Result<()> {
     let mut events = Subscription::open(demon, subscription.task);
     while let Some(event) = events.next().await {
-        write_event(&mut write_half, &event).await?;
+        let wire = event.to_wire();
+        // The line carries the payload as the JSON VALUE the client parses
+        // (the encoder already substituted a `bye` for anything it could not
+        // encode, so a parse failure here is the same class of break).
+        let Ok(data) = serde_json::from_str::<Value>(&wire.data) else {
+            let bye = json!({
+                "event": crate::events::BYE,
+                "data": { "code": crate::events::SERIALIZE_FAILED,
+                          "reason": "событие сервера не разобралось на двери" }
+            });
+            write_line(&mut write_half, bye).await?;
+            return Ok(());
+        };
+        write_line(
+            &mut write_half,
+            json!({ "event": wire.event, "data": data }),
+        )
+        .await?;
     }
     Ok(())
 }
 
-async fn write_event(
-    write_half: &mut tokio::net::unix::OwnedWriteHalf,
-    event: &StreamEvent,
-) -> std::io::Result<()> {
-    let line = json!({ "event": event.name(), "data": event.data() });
-    write_line(write_half, line).await
-}
-
 async fn write_line(
     write_half: &mut tokio::net::unix::OwnedWriteHalf,
-    value: Value,
+    value: impl Serialize,
 ) -> std::io::Result<()> {
-    let mut text = value.to_string();
-    text.push('\n');
-    write_half.write_all(text.as_bytes()).await?;
+    // An envelope that cannot be serialized would leave the client waiting for
+    // an answer that never comes; it becomes the honest internal refusal.
+    let line = serde_json::to_string(&value).unwrap_or_else(|e| {
+        format!(r#"{{"ok":false,"error":{{"code":"bad_response","message":"{e}"}}}}"#)
+    });
+    write_half.write_all(line.as_bytes()).await?;
+    write_half.write_all(b"\n").await?;
     write_half.flush().await
 }

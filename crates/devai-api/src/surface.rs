@@ -110,10 +110,20 @@ fn model_name(raw: String) -> String {
     }
 }
 
-/// The JSON Schema of a published model, `$defs` included: the one rendering
-/// both the OpenAPI document and any generated binding consume.
-fn schema_of<T: JsonSchema>() -> Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
+/// The JSON Schema of a published model, `$defs` included: the ONE rendering
+/// both the OpenAPI document and any generated binding consume (the server
+/// crate reads this function instead of keeping a second copy that could drift
+/// on `$defs` handling).
+///
+/// Infallible by construction: `schemars` builds the schema OUT of serde_json
+/// values, so there is no shape it could fail to serialize. The invariant is
+/// stated rather than flattened into `Value::Null`, which would turn "the
+/// contract could not be rendered" into "the operation has no input".
+pub fn schema_of<T: JsonSchema>() -> Value {
+    // invariant: a schemars schema is built from serde_json values (maps keyed
+    // by strings), so serializing it back cannot fail.
+    serde_json::to_value(schemars::schema_for!(T))
+        .expect("invariant: a JSON Schema serializes to JSON")
 }
 
 /// Declare one published operation. `Req` and `Res` are inferred from the

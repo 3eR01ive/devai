@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: mocks,
   toUiError: (e: unknown) => e,
 }));

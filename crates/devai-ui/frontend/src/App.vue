@@ -11,7 +11,7 @@
 // приложение: шапка читает общий стор секции (inbox.ts),
 // собственного таймера и второго вызова `inbox_view` здесь нет.
 import { computed, onErrorCaptured, onMounted, onUnmounted, ref } from "vue";
-import { pairingShell, toUiError } from "./api";
+import { isRpcTransport, pairingShell, toUiError } from "./api";
 import { degradedBanner } from "./homes-view";
 import { subscribeWait, waitError, waitSnapshot } from "./inbox";
 import { activeSnapshot, subscribeActive } from "./active";
@@ -35,6 +35,9 @@ const shownError = computed(() => error.value ?? waitError.value);
 const runningCount = computed(() => activeSnapshot.value?.rows?.length ?? 0);
 const waitingCount = computed(() => waitSnapshot.value?.waiting?.length ?? 0);
 const degraded = computed(() => degradedBanner(session.value));
+// Экран «Телефон» управляет ДОСТУПОМ этой машины: на самом телефоне его нет —
+// там нечего включать, и машинная команда честно не зовётся (REQ-SRV-05 AC4).
+const machineSurface = !isRpcTransport();
 // Ошибка отрисовки экрана не должна оставлять пустое окно: белый (тёмный) экран
 // без единого слова — худший вид поломки, человек не знает даже, что случилось.
 const renderError = ref<string | null>(null);
@@ -126,7 +129,7 @@ onUnmounted(() => {
         </RouterLink>
         <RouterLink to="/homes">Дома</RouterLink>
         <RouterLink to="/models">Связка модели</RouterLink>
-        <RouterLink to="/lan">Телефон</RouterLink>
+        <RouterLink v-if="machineSurface" to="/lan">Телефон</RouterLink>
         <RouterLink to="/usage">Расход</RouterLink>
         <RouterLink to="/ops">Операции API</RouterLink>
       </nav>

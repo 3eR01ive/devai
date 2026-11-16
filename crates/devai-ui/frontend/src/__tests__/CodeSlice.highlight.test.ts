@@ -6,7 +6,8 @@ import { flushPromises } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const sourceSlice = vi.fn();
-vi.mock("../api", () => ({ api: { sourceSlice: (...a: any[]) => sourceSlice(...a) } }));
+vi.mock("../api", () => ({
+  isRpcTransport: () => false, api: { sourceSlice: (...a: any[]) => sourceSlice(...a) } }));
 
 import CodeSlice from "../proto/CodeSlice.vue";
 

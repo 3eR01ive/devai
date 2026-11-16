@@ -131,6 +131,7 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
         // THE SERVER (REQ-SRV-02): the one command that brings the platform
         // up. Everything else in this binary is a client of it.
         Cmd::Demon { addr, scope } => demon(ctx, addr.as_deref(), scope.as_deref()),
+        Cmd::Openapi { write } => openapi(write),
         Cmd::Usage {
             task,
             day,
@@ -341,6 +342,23 @@ fn demon(ctx: &Ctx, addr: Option<&str>, scope: Option<&str>) -> Result<()> {
         scope,
     })
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// `devai openapi [--write]` — the contract artifact (REQ-SRV-03 AC2). The
+/// document is the server's own generator, so there is no second hand-written
+/// spec to drift: `--write` refreshes `docs/openapi.json`, and the server's
+/// test fails when the tree is stale.
+fn openapi(write: bool) -> Result<()> {
+    if write {
+        let root = std::env::current_dir()?;
+        devai_server::openapi::write_artifact(&root)
+            .with_context(|| format!("запись {}", devai_server::openapi::ARTIFACT_PATH))?;
+        outln!("{} обновлён", devai_server::openapi::ARTIFACT_PATH);
+        return Ok(());
+    }
+    let document = devai_server::openapi::artifact();
+    outln!("{}", serde_json::to_string_pretty(&document)?);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

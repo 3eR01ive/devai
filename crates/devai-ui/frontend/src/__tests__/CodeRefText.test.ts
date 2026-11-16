@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const sourceSlice = vi.fn();
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: {
     sourceSlice: (...a: any[]) => sourceSlice(...a),
   },

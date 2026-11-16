@@ -7,65 +7,54 @@
 //! a field the document shows is a field the server reads, and a field the
 //! server sends is a field the document shows.
 //!
-//! The local IPC door (`x-devai-ipc`) and the event subscription
-//! (`x-devai-events`) are declared in the SAME document with the SAME models,
-//! because they are part of one contract; the subscription's payloads are typed
-//! structs, so its declaration carries real schemas too.
+//! The local IPC door and the event subscription are declared in the SAME
+//! document with the SAME models (`ipc::Request`, `wire::ErrorEnvelope`,
+//! `events::StreamEvent`), because they are part of one contract. The artifact
+//! checked into `docs/openapi.json` is byte-for-byte this document with the
+//! placeholder address; a test regenerates it and fails on any drift.
+
+use std::path::Path;
 
 use devai_api::SURFACE_VERSION;
-use devai_api::surface::Row;
-use schemars::{JsonSchema, schema_for};
-use serde::Serialize;
+use devai_api::surface::{Row, schema_of};
 use serde_json::{Map, Value, json};
+
+use crate::events::{BYE, HELLO, KEEP_ALIVE_MS, SNAPSHOT};
+use crate::ipc::{Request as IpcRequest, Subscribe as IpcSubscribe};
+use crate::wire::ErrorEnvelope;
 
 /// The one sentence a client reads when it finds no server (kept beside the
 /// document so the spec and the refusal cannot disagree).
 pub const NO_SERVER_HINT: &str = "поднимите сервер командой `devai demon`";
 
-/// What a client's own request line carries on the IPC door.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct IpcRequest {
-    /// The published operation to run.
-    pub op: Option<String>,
-    /// The operation's declared request model.
-    pub args: Option<Value>,
-    /// `human` | `role` — the closed provenance vocabulary.
-    pub session: Option<String>,
-    /// Attribution the write is recorded under.
-    pub actor: Option<String>,
-    /// Open the state subscription instead of a call.
-    pub subscribe: Option<IpcSubscribe>,
-    /// Ask for one of the server's own documents: `session`, `registry`,
-    /// `openapi`.
-    pub document: Option<String>,
+/// The address the checked-in artifact names: a server publishes its own
+/// ephemeral address at `/v1/openapi.json`, and the artifact documents the
+/// shape without claiming a port.
+pub const PLACEHOLDER_ADDR: &str = "127.0.0.1:0";
+
+/// Where the artifact lives inside the repository.
+pub const ARTIFACT_PATH: &str = "docs/openapi.json";
+
+/// The artifact form: the document with the placeholder address.
+pub fn artifact() -> Value {
+    document(None)
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct IpcSubscribe {
-    pub task: Option<String>,
+/// Write the artifact to `docs/openapi.json` under `root`, pretty-printed and
+/// newline-terminated (the form the test compares).
+pub fn write_artifact(root: &Path) -> std::io::Result<()> {
+    let path = root.join(ARTIFACT_PATH);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = serde_json::to_string_pretty(&artifact()).map_err(std::io::Error::other)?;
+    text.push('\n');
+    std::fs::write(path, text)
 }
 
-/// The envelope of a refusal, on both doors.
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ErrorEnvelope {
-    pub ok: bool,
-    pub error: ErrorBody,
-}
-
-#[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct ErrorBody {
-    /// Machine token of the refusal.
-    pub code: String,
-    /// The platform's sentence for a human.
-    pub message: String,
-    /// Present on `contract_violation`: which contract refused.
-    pub contract: Option<String>,
-    /// Present on `contract_violation`: the full violation list, as data.
-    pub violations: Option<Vec<String>>,
-}
-
-/// Build the document for the HTTP address the server answers on.
-pub fn document(addr: &str) -> Value {
+/// Build the document. `addr` is the address THIS server bound; `None` renders
+/// the artifact form with [`PLACEHOLDER_ADDR`].
+pub fn document(addr: Option<&str>) -> Value {
     let rows = devai_api::surface::rows();
     let mut paths = Map::new();
     let mut components = Map::new();
@@ -76,6 +65,7 @@ pub fn document(addr: &str) -> Value {
     add_server_paths(&mut paths);
     components.insert("Error".into(), schema_of::<ErrorEnvelope>());
     components.insert("IpcRequest".into(), schema_of::<IpcRequest>());
+    components.insert("IpcSubscribe".into(), schema_of::<IpcSubscribe>());
     components.insert(
         "StreamSnapshot".into(),
         schema_of::<crate::events::StreamSnapshot>(),
@@ -85,6 +75,7 @@ pub fn document(addr: &str) -> Value {
         schema_of::<devai_api::discovery::ServerInfo>(),
     );
 
+    let addr = addr.unwrap_or(PLACEHOLDER_ADDR);
     json!({
         "openapi": "3.1.0",
         "info": {
@@ -158,7 +149,7 @@ fn add_server_paths(paths: &mut Map<String, Value>) {
         "/v1/events".into(),
         json!({ "get": {
             "operationId": "events.subscribe",
-            "summary": "Подписка на живое состояние (SSE): ход прогона и активные исполнения.",
+            "summary": "Подписка на живое состояние (SSE): ход прогона, прогресс задачи и рабочее дерево.",
             "description": "Поток событий сервера: клиент не опрашивает файлы и ничего не перечитывает \
                             по таймеру — сервер сам присылает снимок на каждое изменение, окно и \
                             телефон видят один и тот же прогон. Формат объявлен в `x-devai-events`.",
@@ -216,21 +207,22 @@ fn events_contract() -> Value {
         "address": "/v1/events",
         "query": { "task": "id или уникальный префикс задачи (необязателен)" },
         "events": [
-            { "name": "hello", "description": "Открытие подписки: факты сессии сервера.",
+            { "name": HELLO, "description": "Открытие подписки: факты сессии сервера.",
               "data": { "$ref": "#/components/schemas/ServerInfo" } },
-            { "name": "snapshot", "description": "Текущее состояние: прогресс задачи (когда названа) \
-              и активные исполнения. Приходит сразу при открытии подписки и далее НА КАЖДОЕ \
-              изменение состояния дома; повторных снимков по таймеру нет. Поле `error` означает, \
-              что картинка неполная — клиент помечает разрыв, а не выдаёт её за текущую.",
+            { "name": SNAPSHOT, "description": "Текущее состояние: прогресс задачи (когда названа), \
+              её рабочее дерево и активные исполнения. Приходит сразу при открытии подписки и далее \
+              НА КАЖДОЕ изменение состояния дома; повторных снимков по таймеру нет. Поле `error` \
+              означает, что картинка неполная — клиент помечает разрыв, а не выдаёт её за текущую.",
               "data": { "$ref": "#/components/schemas/StreamSnapshot" } },
-            { "name": "bye", "description": "Сервер штатно останавливается: клиент помечает разрыв \
-              и переходит в состояние «сервера нет».", "data": { "type": "object",
+            { "name": BYE, "description": "Сервер штатно останавливается (или не смог закодировать \
+              событие): клиент помечает разрыв и переходит в состояние «сервера нет».",
+              "data": { "type": "object",
                 "properties": { "code": { "type": "string" }, "reason": { "type": "string" } },
                 "required": ["code", "reason"] } }
         ],
         "delivery": "события приходят по факту изменения состояния; опроса «есть ли новое» и \
                      таймера-тика нет",
-        "keep_alive_ms": crate::events::KEEP_ALIVE_MS,
+        "keep_alive_ms": KEEP_ALIVE_MS,
         "keep_alive": "служебный SSE-комментарий транспорта, чтобы прокси не закрыл молчащее \
                        соединение; событием не является и клиентом не разбирается",
         "no_server": { "code": "no_server", "message": NO_SERVER_HINT }
@@ -240,10 +232,6 @@ fn events_contract() -> Value {
 // ---------------------------------------------------------------------------
 // schema plumbing
 // ---------------------------------------------------------------------------
-
-fn schema_of<T: JsonSchema>() -> Value {
-    inlined(&serde_json::to_value(schema_for!(T)).unwrap_or(Value::Null))
-}
 
 /// A schema as OpenAPI 3.1 wants it: the draft-07 `definitions` bag becomes
 /// `$defs`, and the document-level `$schema` (which 3.1 fixes itself) is gone.
@@ -285,10 +273,10 @@ fn with_defs(schema: &Value) -> Value {
 fn rewrite_refs(value: &mut Value) {
     match value {
         Value::Object(object) => {
-            if let Some(Value::String(target)) = object.get_mut("$ref") {
-                if let Some(name) = target.strip_prefix("#/definitions/") {
-                    *target = format!("#/components/schemas/{name}");
-                }
+            if let Some(Value::String(target)) = object.get_mut("$ref")
+                && let Some(name) = target.strip_prefix("#/definitions/")
+            {
+                *target = format!("#/components/schemas/{name}");
             }
             for child in object.values_mut() {
                 rewrite_refs(child);
@@ -300,5 +288,56 @@ fn rewrite_refs(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The artifact is the contract, not a snapshot of one run: it must equal
+    /// the document this build generates. A new operation, model field or
+    /// event that lands without regenerating the artifact fails HERE — the
+    /// price of a stale artifact is a client generated against the wrong API.
+    #[test]
+    fn the_checked_in_artifact_is_the_document_this_build_generates() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(ARTIFACT_PATH);
+        let stored = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+            panic!(
+                "{} не читается ({e}) — сгенерируйте его: `devai openapi --write`",
+                path.display()
+            )
+        });
+        let generated =
+            serde_json::to_string_pretty(&artifact()).expect("invariant: document is JSON");
+        assert_eq!(
+            stored.trim_end(),
+            generated.trim_end(),
+            "artefakt спецификации разошёлся с кодом: перегенерируйте `{}`",
+            ARTIFACT_PATH
+        );
+    }
+
+    /// REQ-SRV-03 AC1: every published operation is listed with its class and
+    /// both models, so a reader counts the operations without opening code.
+    #[test]
+    fn every_published_operation_is_in_the_document_with_its_class() {
+        let document = artifact();
+        let paths = document["paths"].as_object().expect("paths");
+        for row in devai_api::surface::rows() {
+            let item = paths
+                .get(&format!("/v1/ops/{}", row.name))
+                .unwrap_or_else(|| panic!("`{}` отсутствует в документе", row.name));
+            assert_eq!(item["post"]["x-op-class"], row.class.token());
+            assert_eq!(item["post"]["x-input-model"], row.input);
+            assert_eq!(item["post"]["x-output-model"], row.output);
+        }
+        assert_eq!(
+            paths.len(),
+            devai_api::surface::rows().len() + 4,
+            "документ содержит ровно операции плюс четыре серверных пути"
+        );
     }
 }

@@ -12,7 +12,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::commands::UiError;
-use crate::lan::commands::dispatch_rpc;
 use crate::lan::pair::{PairRefusal, STATE_CLOSED, STATE_INVALID, STATE_INVITE, STATE_PAIRED};
 use crate::lan::state::{
     CODE_LAN_OFF, CODE_TOKEN_INVALID, CODE_TOKEN_REQUIRED, DeviceClaim, LanAccess, PageAuth,
@@ -41,12 +40,19 @@ pub struct Asset {
 /// runs without a display or a real socket.
 pub trait Surface: Send + Sync + 'static {
     fn asset(&self, path: &str) -> Option<Asset>;
-    fn dispatch(
+    /// One published operation, by NAME, forwarded to the server. The phone
+    /// has no command table of its own (REQ-SRV-05 AC3): the name goes to
+    /// `devai demon`, which answers or refuses exactly as it would for the
+    /// window.
+    fn call(
         &self,
         device: &DeviceClaim,
-        command: &str,
-        params: &serde_json::Value,
+        operation: &str,
+        args: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError>;
+    /// The machine's own session facts (home, actor, registry) for the page's
+    /// status bar. Not a domain read and not an operation of the platform.
+    fn session(&self) -> crate::session::SessionInfo;
     /// The SERVER's own subscription (REQ-SRV-06), or `None` when no server is
     /// running. The phone does not poll files and does not keep its own idea of
     /// progress: it subscribes here and draws what arrives. `None` is answered
@@ -89,13 +95,17 @@ impl Surface for AppSurface {
         })
     }
 
-    fn dispatch(
+    fn call(
         &self,
         device: &DeviceClaim,
-        command: &str,
-        params: &serde_json::Value,
+        operation: &str,
+        args: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError> {
-        dispatch_rpc(&self.app, device, command, params)
+        crate::lan::commands::call_as_phone(&self.app, device, operation, args)
+    }
+
+    fn session(&self) -> crate::session::SessionInfo {
+        crate::lan::commands::session_facts(&self.app)
     }
 
     fn subscribe(&self, task: Option<&str>) -> Option<Box<dyn EventSource>> {
@@ -117,11 +127,14 @@ struct ServerCtx {
     surface: Arc<dyn Surface>,
 }
 
+/// The one request shape of the phones's data door: the OPERATION name and
+/// its declared args. There is no `command` field, because there is no command
+/// table: the phone names what the registry publishes (REQ-SRV-05 AC3).
 #[derive(serde::Deserialize)]
 struct RpcRequest {
-    command: String,
+    op: String,
     #[serde(default)]
-    params: serde_json::Value,
+    args: serde_json::Value,
 }
 
 /// The routes the phone may reach. Kept beside the handlers so a route
@@ -132,6 +145,7 @@ pub fn routes(lan: Arc<LanAccess>, surface: Arc<dyn Surface>) -> axum::Router {
     axum::Router::new()
         .route("/", axum::routing::get(page))
         .route("/pair", axum::routing::get(pair_probe))
+        .route("/session", axum::routing::get(session))
         .route("/rpc", axum::routing::post(rpc))
         .route("/events", axum::routing::get(events))
         .route("/*path", axum::routing::get(asset))
@@ -234,8 +248,31 @@ async fn page(
     }
 }
 
-/// `POST /rpc` — the phone's door to the SAME command plane. The session
-/// cookie is the only key; without it nothing is answered (REQ-LAN-04).
+/// `GET /session` — the machine's own status facts for the page it serves.
+/// Behind the same session cookie: a paired phone learns which home this
+/// machine watches; an unpaired one learns nothing.
+async fn session(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let claim = DeviceClaim::new(header_str(&headers, "user-agent").unwrap_or(""), peer);
+    let cookie = cookie_value(&headers, SESSION_COOKIE);
+    if ctx.lan.touch_session(cookie.as_deref(), &claim).is_none() {
+        return plain(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "нужен код приглашения",
+        );
+    }
+    json(
+        axum::http::StatusCode::OK,
+        serde_json::json!(ctx.surface.session()),
+    )
+}
+
+/// `POST /rpc` — the phone's door to the SERVER: `{op, args}` is forwarded to
+/// `devai demon` by name. The session cookie is the only key; without it
+/// nothing is answered (REQ-LAN-04).
 async fn rpc(
     axum::extract::State(ctx): axum::extract::State<ServerCtx>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
@@ -247,10 +284,7 @@ async fn rpc(
     let Some(device) = ctx.lan.touch_session(cookie.as_deref(), &claim) else {
         return unauthorized_rpc();
     };
-    match ctx
-        .surface
-        .dispatch(&device, &request.command, &request.params)
-    {
+    match ctx.surface.call(&device, &request.op, &request.args) {
         Ok(data) => json(
             axum::http::StatusCode::OK,
             serde_json::json!({ "ok": true, "data": data }),
@@ -565,17 +599,27 @@ mod tests {
             }
         }
 
-        fn dispatch(
+        fn call(
             &self,
             device: &DeviceClaim,
-            command: &str,
-            params: &serde_json::Value,
+            operation: &str,
+            args: &serde_json::Value,
         ) -> Result<serde_json::Value, UiError> {
             Ok(serde_json::json!({
-                "command": command,
+                "operation": operation,
                 "device": device.name,
-                "params": params,
+                "args": args,
             }))
+        }
+
+        fn session(&self) -> crate::session::SessionInfo {
+            crate::session::SessionInfo {
+                home: "/tmp/home".into(),
+                actor: "tester".into(),
+                opened_at: chrono::Utc::now(),
+                control_home: "/tmp/control".into(),
+                degraded_from: None,
+            }
         }
 
         fn subscribe(&self, _task: Option<&str>) -> Option<Box<dyn EventSource>> {
@@ -717,13 +761,7 @@ mod tests {
         let router = router(lan);
         let (status, _, _) = call(&router, "GET", "/", None, "");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _, _) = call(
-            &router,
-            "POST",
-            "/rpc",
-            None,
-            "{\"command\":\"tasks_list\"}",
-        );
+        let (status, _, _) = call(&router, "POST", "/rpc", None, "{\"op\":\"task.list\"}");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -757,11 +795,11 @@ mod tests {
             "POST",
             "/rpc",
             Some(&cookie),
-            "{\"command\":\"tasks_list\",\"params\":{}}",
+            "{\"op\":\"task.list\",\"args\":{}}",
         );
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"ok\":true"));
-        assert!(body.contains("tasks_list"));
+        assert!(body.contains("task.list"));
         assert!(
             body.contains("Pixel 7"),
             "the RPC door sees the claimed device name: {body}"
@@ -782,7 +820,7 @@ mod tests {
             "POST",
             "/rpc",
             Some(&cookie),
-            "{\"command\":\"tasks_list\"}",
+            "{\"op\":\"task.list\"}",
         );
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _, _) = call(&router, "GET", "/", Some(&cookie), "");

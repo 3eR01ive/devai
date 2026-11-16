@@ -6,6 +6,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } f
 import { useRoute, useRouter } from "vue-router";
 import { useHoldToConfirm } from "../components/signature/useHoldToConfirm";
 import { api, toUiError } from "../api";
+import { openStream, streamProgress, streamWorkspace } from "../stream";
 import { limitText, spentText, tok } from "../usage-format";
 import type {
   ArtifactView, ProgressView, QualityReportView, Question, RulebookView,
@@ -903,19 +904,20 @@ const heldWord = computed(() => {
 // ── живое рабочее дерево: что роль правит прямо сейчас ────────────────────
 // Отчёты и диффы показывают ЗАКОММИЧЕННОЕ (baseline..tip). Пока роль работает,
 // её правки ещё не в коммите — и окно показывало пустой worktree у идущего
-// прогона. Здесь фактическое состояние каталога задачи: файлы, строки, ветка.
+// прогона. Дерево приходит В СНИМКЕ ПОТОКА (REQ-SRV-06 AC5): окно его не
+// опрашивает, оно рисует то, что сервер прочитал на изменение дома.
 const live = ref<LiveWorktreeView | null>(null);
 const liveErr = ref<string | null>(null);
-let liveTimer: number | null = null;
 
-async function liveOnce() {
-  try {
-    live.value = await api.workspaceLive(id.value);
+watch(
+  streamWorkspace,
+  (view) => {
+    if (!view || view.task !== id.value) return;
+    live.value = view;
     liveErr.value = null;
-  } catch (e) {
-    liveErr.value = toUiError(e).message;
-  }
-}
+  },
+  { immediate: true },
+);
 
 /** Открыть файл живого дерева: незакоммиченный дифф как он есть. */
 const liveOpen = ref<string | null>(null);
@@ -932,14 +934,20 @@ async function openLiveFile(path: string) {
   }
 }
 
-function startLive() {
-  if (liveTimer !== null) return;
-  void liveOnce();
-  liveTimer = window.setInterval(() => void liveOnce(), 2000);
+/// Дерево уже в потоке; вызов остаётся на случай, когда поток ещё не открыт
+/// (среда без EventSource) — это ОДНО чтение операции, не таймер.
+async function startLive() {
+  if (live.value) return;
+  try {
+    live.value = await api.workspaceLive(id.value);
+    liveErr.value = null;
+  } catch (e) {
+    liveErr.value = toUiError(e).message;
+  }
 }
 
 function stopLive() {
-  if (liveTimer !== null) { window.clearInterval(liveTimer); liveTimer = null; }
+  // Таймера больше нет: поток закрывается вместе с карточкой (onUnmounted).
 }
 
 // ── консоль прогона: тот же поток, что пишет роль ─────────────────────────
@@ -1354,34 +1362,39 @@ async function doStop(execId: string) {
 
 // ── живое обновление карточки ────────────────────────────────────────────
 // Карточка не должна требовать «выйти в список и вернуться»: пока она открыта,
-// один дешёвый опрос спрашивает ход задачи, и ТОЛЬКО при изменении (стадия,
-// время изменения, число живых прогонов) перечитывает всё остальное. Так
-// завершившийся прогон видно сам, а IPC не молотит полный набор чтений вхолостую.
-let pollTimer: number | undefined;
-let pollBusy = false;
-
+// сервер сам присылает снимок хода задачи (REQ-SRV-06 AC2). При изменении
+// (стадия, время изменения, число живых прогонов) карточка перечитывает
+// остальные панели; одинаковый снимок ничего не стоит. Опроса по таймеру нет.
 async function pollOnce() {
-  if (pollBusy || document.hidden) return;
-  pollBusy = true;
+  if (document.hidden) return;
   try {
-    const p = await api.taskProgress(id.value);
-    const changed =
-      !prog.value ||
-      p.task.updated_at !== prog.value.task.updated_at ||
-      p.task.state !== prog.value.task.state ||
-      (p.running_executions?.length ?? 0) !== (prog.value.running_executions?.length ?? 0);
-    if (changed) {
-      prog.value = p;
-      await load();
-    }
-  } catch {
-    /* следующий тик попробует снова: карточка не должна падать из-за опроса */
-  } finally {
-    pollBusy = false;
+    reconcile(await api.taskProgress(id.value));
+  } catch (e) {
+    // Чтение не удалось — карточка честно помечает, а не рисует прошлое.
+    error.value = toUiError(e);
   }
 }
 
-// Для тестов: сам опрос без ожидания интервала.
+function reconcile(p: ProgressView) {
+  const changed =
+    !prog.value ||
+    p.task.updated_at !== prog.value.task.updated_at ||
+    p.task.state !== prog.value.task.state ||
+    (p.running_executions?.length ?? 0) !== (prog.value.running_executions?.length ?? 0);
+  if (!changed) return;
+  prog.value = p;
+  void load();
+}
+
+watch(
+  streamProgress,
+  (p) => {
+    if (p && p.task.id === id.value) reconcile(p);
+  },
+  { immediate: true },
+);
+
+// Для тестов: одно чтение операции без потока.
 defineExpose({ pollOnce });
 
 function onFocus() {
@@ -1389,13 +1402,15 @@ function onFocus() {
 }
 
 onMounted(() => {
-  pollTimer = window.setInterval(() => void pollOnce(), 4000);
+  void openStream(id.value);
   window.addEventListener("focus", onFocus);
 });
 onUnmounted(() => {
   stopTerm();
   stopLive();
-  if (pollTimer) window.clearInterval(pollTimer);
+  // Возврат в список: подписка остаётся ОДНА на приложение и снова без
+  // задачи — список продолжает видеть идущие работы, а не замирает.
+  void openStream(null);
   window.removeEventListener("focus", onFocus);
 });
 
