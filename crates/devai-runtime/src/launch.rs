@@ -1,7 +1,7 @@
 //! Asynchronous role launch: the PLATFORM owns the process (REQ-AR-01/04/08).
 //!
 //! `devai task run` no longer executes the role inside the caller. It starts a
-//! platform runner — the same binary in the hidden `__supervise` mode — in its
+//! platform runner — the same binary in the hidden `supervise` mode — in its
 //! OWN session (`setsid`), with stdin closed and output redirected to the
 //! home's evidence tree, then hands the caller a handle after the runner has
 //! opened the execution row. Three facts follow from that arrangement:
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 /// The hidden subcommand the platform runner is executed as. Not a user
 /// surface: it re-opens the home and drives ONE run.
-pub const RUNNER_SUBCOMMAND: &str = "__supervise";
+pub const RUNNER_SUBCOMMAND: &str = "supervise";
 
 /// How long the caller waits for the runner to report the opened execution
 /// row. The row is opened before any role work starts, so this is a handshake
@@ -46,7 +46,7 @@ pub const SUPERVISOR_LOG: &str = "supervisor.log";
 pub const OUTCOME_FILE: &str = "outcome.json";
 
 /// The runner's OWN record of its exit: the exit code plus the bounded tail of
-/// its transcript (REQ-AR-03). Written by `__supervise`, read by `exec get` —
+/// its transcript (REQ-AR-03). Written by `supervise`, read by `exec get` —
 /// the platform's outcome survives the caller and is visible without it.
 pub const RUNNER_TAIL_FILE: &str = "role_output_tail.txt";
 
@@ -68,6 +68,10 @@ pub struct LaunchRequest {
     /// state is mutated to point a launch at a binary); `None` falls back to
     /// the documented resolution order in [`runner_exe`].
     pub runner: Option<PathBuf>,
+    /// The driver session this run CONTINUES («продолжить» door). `None` — a
+    /// fresh run; `Some` rides the runner's `--resume` and reaches the driver
+    /// as `--resume <session>`.
+    pub resume: Option<String>,
 }
 
 /// What the caller learns. `Started` carries the id of the FIRST execution —
@@ -184,7 +188,7 @@ pub fn run_evidence_dir(home: &Path, task_id: &str, run_id: &str) -> PathBuf {
 }
 
 /// The ONE address of the runner's exit record (exit code + transcript tail):
-/// `__supervise` writes it here and every reader (`exec get`, diagnostics)
+/// `supervise` writes it here and every reader (`exec get`, diagnostics)
 /// reads it here. Derived from [`run_evidence_dir`], never spelled twice —
 /// the writer and the reader must not be able to disagree about the dir.
 pub fn runner_tail_path(home: &Path, task_id: &str, run_id: &str) -> PathBuf {
@@ -356,6 +360,9 @@ fn runner_command(
     }
     if req.force_reaudit {
         cmd.arg("--force-reaudit");
+    }
+    if let Some(session) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+        cmd.arg("--resume").arg(session);
     }
     cmd.env_remove("DEVAI_EVIDENCE_DIR")
         .stdin(Stdio::null())

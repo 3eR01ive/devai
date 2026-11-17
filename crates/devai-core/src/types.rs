@@ -34,7 +34,9 @@ pub const QUALITY_REPORT_CONTRACT: (&str, u32) = ("quality-report", 5);
 
 /// The shape the QA agent actually answers in; the platform assembles the
 /// quality report from it afterwards.
-pub const ASSESSMENT_CONTRACT: (&str, u32) = ("evaluation-assessment", 1);
+/// v2 (16.11): `scores` is a declared map — v1 left it an anonymous object and
+/// the auditor's reply had no declared shape to fill.
+pub const ASSESSMENT_CONTRACT: (&str, u32) = ("evaluation-assessment", 2);
 
 /// Typed accessor for the canonical short display of an id. Taking `&Uuid`
 /// (not a `&str`) guarantees the canonical 36-char `to_string` form, so the
@@ -1242,6 +1244,11 @@ pub mod failure_class {
     /// Never replayed to the role (REQ-FG-03 AC2) — the role is not guilty
     /// of a shape the platform assembled.
     pub const PLATFORM: &str = "platform";
+    /// The role's process was KILLED by a signal (exit without a code): an
+    /// external stop — a cancellation, a supervisor restart, the system. Not a
+    /// provider refusal and not the role's answer: naming it `provider` made the
+    /// card claim «провайдер» while the console showed the role mid-work (16.11).
+    pub const KILLED: &str = "killed";
     /// The role's owner PROCESS vanished on this host (REQ-AR-05 AC1): OOM,
     /// `kill -9`, a crashed supervisor. The platform recorded the absence
     /// itself — no human had to guess from `pgrep`.
@@ -1696,6 +1703,9 @@ pub mod event_kind {
     pub const REQUIREMENTS_REJECTED: &str = "requirements.rejected";
     pub const IMPLEMENTATION_REPORTED: &str = "implementation.reported";
     pub const QUALITY_RETURNED: &str = "quality.returned";
+    /// Человек взял назад свой возврат: потушенный им отчёт приёмки снова
+    /// CURRENT, дело вернулось на приёмку (акт человека, а не роли).
+    pub const TASK_UNRETURNED: &str = "quality.unreturned";
     pub const TASK_ACCEPTED: &str = "task.accepted";
     pub const ARTIFACTS_STALED: &str = "artifacts.staled";
     pub const QUESTION_RAISED: &str = "question.raised";
@@ -1803,6 +1813,11 @@ pub mod event_kind {
     /// said, and a run with no report stays UNKNOWN. Payload: execution id,
     /// role, provider, model and the matched evidence text.
     pub const USAGE_QUOTA_EXHAUSTED: &str = "usage.quota_exhausted";
+    /// Человек объявил бюджеты дома (дверь `usage.budget_set`): прошлые и
+    /// новые значения, причина и автор — append-only факт, чтобы «кто поднял
+    /// лимит и почему» читался из истории, а не из памяти. Payload: previous,
+    /// next, reason, path of the declaration file.
+    pub const USAGE_BUDGETS_SET: &str = "usage.budgets_set";
     pub const ARTIFACT_PUBLISHED: &str = "artifact.published";
     /// Publishing a new artifact version supersedes the previous CURRENT
     /// row(s) of the same (task_id, kind) group: the status column flips,
@@ -1908,6 +1923,7 @@ pub mod event_kind {
         IMPLEMENTATION_REPORTED,
         QUALITY_RETURNED,
         TASK_ACCEPTED,
+        TASK_UNRETURNED,
         ARTIFACTS_STALED,
         QUESTION_RAISED,
         QUESTION_ANSWERED,
@@ -1936,6 +1952,7 @@ pub mod event_kind {
         USAGE_BUDGET_REFUSED,
         USAGE_BUDGET_STOPPED,
         USAGE_QUOTA_EXHAUSTED,
+        USAGE_BUDGETS_SET,
         AGENT_FAILED,
         ARTIFACT_PUBLISHED,
         ARTIFACT_SUPERSEDED,

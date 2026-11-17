@@ -379,6 +379,11 @@ pub const COMMAND_CONTRACTS: &[CommandContract] = &[
         version: 1,
         breaking: "",
     },
+    CommandContract {
+        command: "task_unreturn",
+        version: 1,
+        breaking: "",
+    },
     // The phone-access controls (task 01a1be98): a new PUBLIC surface — the
     // rows below are its IPC commands and the HTTP/JSON envelope is described
     // beside them — so it is recorded here at its first shape like every
@@ -448,6 +453,9 @@ pub const COMMAND_OPERATIONS: &[(&str, &str)] = &[
     // them through the same catalogue.
     ("task_accept", "task.accept"),
     ("task_return", "task.return"),
+    // Возврат — не билет в один конец: человек берёт его назад, пока ничего
+    // нового не сделано. Тот же акт `devai task unreturn`.
+    ("task_unreturn", "task.unreturn"),
     // The card's restart act (REQ-LV-05 AC3): ONE platform mutation, the same
     // one `devai task run` calls — the person decides to restart a proven-dead
     // execution, the platform reaps it and launches by the ordinary rules.
@@ -463,6 +471,9 @@ pub const COMMAND_OPERATIONS: &[(&str, &str)] = &[
     ("usage_summary", "usage.summary"),
     ("usage_overview", "usage.overview"),
     ("exec_transcript", "exec.transcript"),
+    ("exec_continue", "exec.continue"),
+    ("usage_limits", "usage.budget"),
+    ("usage_budget_set", "usage.budget_set"),
     ("execution_get", "exec.get"),
     ("workspace_live", "task.workspace_live"),
     ("workspace_live_diff", "task.workspace_live_diff"),
@@ -564,10 +575,18 @@ pub const WINDOW_MUTATION_COMMANDS: &[(&str, &str)] = &[
     ("task_reject", "task.reject"),
     ("task_accept", "task.accept"),
     ("task_return", "task.return"),
+    ("task_unreturn", "task.unreturn"),
     ("task_run", "task.run"),
     // Влитие ветки задачи: слияние с репозиторием — человеческое решение;
     // окно исполняет его ПЛАТФОРМЕННОЙ командой, а не своей реализацией git.
     ("task_merge", "task.merge"),
+    // «Продолжить»: тот же запуск стадии, что `task.run`, но роль открывает
+    // сессию прошлого прогона. Человек решает не начинать заново — окно
+    // исполняет это платформенной операцией, своей логики запуска не имеет.
+    ("exec_continue", "exec.continue"),
+    // Бюджеты токенов дома: человек объявляет лимиты, платформа их исполняет.
+    // Акт обязан иметь причину и уходит в историю с автором (usage.budget_set).
+    ("usage_budget_set", "usage.budget_set"),
     // Ответ человека на вопрос платформы: вопрос поднят ЗА ЧЕЛОВЕКОМ и без его
     // слова работа стоит. Это тот же человеческий акт, что подпись и приёмка,
     // и он открыт окну именно поэтому — `question.answer` снимает удержание.
@@ -1190,6 +1209,28 @@ pub fn task_return(
     task_return_as(state, id_prefix, rationale, None)
 }
 
+/// `task.unreturn` — человек берёт назад свой возврат: отчёт приёмки снова
+/// CURRENT. Та же операция, что `devai task unreturn`, без второго акта.
+#[tauri::command(rename_all = "snake_case")]
+pub fn task_unreturn(
+    state: State<AppState>,
+    id_prefix: String,
+    rationale: Option<String>,
+) -> Result<StatusView, UiError> {
+    task_unreturn_as(state, id_prefix, rationale, None)
+}
+
+/// The actor-carrying twin (the phone names its own device as the actor).
+pub fn task_unreturn_as(
+    state: State<AppState>,
+    id_prefix: String,
+    rationale: Option<String>,
+    actor: Option<String>,
+) -> Result<StatusView, UiError> {
+    with_actor_write(&state, actor, |api| api.task_unreturn(&id_prefix, rationale))?;
+    Ok(state.api().task_status(&id_prefix)?)
+}
+
 /// The return twin of `task_accept_as`.
 pub fn task_return_as(
     state: State<AppState>,
@@ -1296,8 +1337,11 @@ pub fn task_active(state: State<AppState>) -> Result<ActiveSnapshot, UiError> {
 pub fn task_workspace_changes(
     state: State<AppState>,
     id_prefix: String,
+    execution: Option<String>,
 ) -> Result<WorkspaceChangesView, UiError> {
-    Ok(state.api().task_workspace_changes(&id_prefix)?)
+    Ok(state
+        .api()
+        .task_workspace_changes_of(&id_prefix, execution.as_deref())?)
 }
 
 /// The readable unified diff of ONE changeset-listed file (REQ-WV-02):
@@ -1309,8 +1353,11 @@ pub fn task_workspace_diff(
     state: State<AppState>,
     id_prefix: String,
     path: String,
+    execution: Option<String>,
 ) -> Result<WorkspaceDiffView, UiError> {
-    Ok(state.api().task_workspace_diff(&id_prefix, &path)?)
+    Ok(state
+        .api()
+        .task_workspace_diff_of(&id_prefix, &path, execution.as_deref())?)
 }
 
 /// Тот же diff с ПОЛНЫМ контекстом файла: по нему окно разворачивает
@@ -1321,8 +1368,11 @@ pub fn task_workspace_diff_full(
     state: State<AppState>,
     id_prefix: String,
     path: String,
+    execution: Option<String>,
 ) -> Result<WorkspaceDiffView, UiError> {
-    Ok(state.api().task_workspace_diff_full(&id_prefix, &path)?)
+    Ok(state
+        .api()
+        .task_workspace_diff_full_of(&id_prefix, &path, execution.as_deref())?)
 }
 
 // ---------------------------------------------------------------------
@@ -1535,6 +1585,65 @@ pub fn exec_transcript(
     execution: String,
 ) -> Result<devai_api::ExecTranscriptView, UiError> {
     Ok(state.api().exec_transcript(&id_prefix, &execution)?)
+}
+
+/// Бюджеты дома: чтение (то же, что печатает `devai budget`).
+#[tauri::command(rename_all = "snake_case")]
+pub fn usage_limits(state: State<AppState>) -> Result<devai_api::BudgetLimits, UiError> {
+    Ok(state.api().usage_limits()?)
+}
+
+/// Объявить бюджеты дома — АКТ ЧЕЛОВЕКА: причина обязательна, числа пишутся в
+/// декларацию дома, в историю уходит событие с прошлыми и новыми числами.
+/// Мутация, поэтому хендлом записи (окно наблюдает read-only).
+#[tauri::command(rename_all = "snake_case")]
+pub fn usage_budget_set(
+    state: State<AppState>,
+    run: Option<u64>,
+    task: Option<u64>,
+    day: Option<u64>,
+    reason: String,
+) -> Result<devai_api::BudgetLimits, UiError> {
+    usage_budget_set_as(state, run, task, day, reason, None)
+}
+
+pub fn usage_budget_set_as(
+    state: State<AppState>,
+    run: Option<u64>,
+    task: Option<u64>,
+    day: Option<u64>,
+    reason: String,
+    actor: Option<String>,
+) -> Result<devai_api::BudgetLimits, UiError> {
+    let req = devai_api::BudgetSetReq {
+        run,
+        task,
+        day,
+        reason,
+    };
+    with_actor_write(&state, actor, |api| api.usage_budget_set(&req))
+}
+
+/// Дверь «продолжить»: тот же шаг, но роль открывает сессию прошлого прогона.
+///
+/// Мутация, поэтому идёт ХЕНДЛОМ ЗАПИСИ, а не наблюдающим: окно держит дом
+/// read-only, и запись через него падает «attempt to write a readonly database»
+/// (прецедент `task_approve`, 08.11).
+#[tauri::command(rename_all = "snake_case")]
+pub fn exec_continue(
+    state: State<AppState>,
+    exec_id: String,
+) -> Result<devai_api::RunStartOutcome, UiError> {
+    exec_continue_as(state, exec_id, None)
+}
+
+/// То же действие под явным автором (метка устройства из LAN, REQ-LAN-06).
+pub fn exec_continue_as(
+    state: State<AppState>,
+    exec_id: String,
+    actor: Option<String>,
+) -> Result<devai_api::RunStartOutcome, UiError> {
+    with_actor_write(&state, actor, |api| api.exec_continue(&exec_id))
 }
 
 /// Кусок исходника на коммите по ссылке «путь:строки» из отчёта.
@@ -2477,6 +2586,7 @@ mod tests {
         // writable surface means editing the allowlist and this literal —
         // a row landing on one side only fails here.
         let mut expected = vec![
+            "exec_continue",
             "execution_cancel",
             "model_bundle_check",
             "model_bundle_create",
@@ -2488,6 +2598,7 @@ mod tests {
             "task_approve",
             "task_reject",
             "task_return",
+            "task_unreturn",
             "task_run",
             "question_answer",
             "task_cancel",
@@ -2497,6 +2608,7 @@ mod tests {
             "task_restate",
             "task_new",
             "task_start",
+            "usage_budget_set",
         ];
         expected.sort_unstable();
         assert_eq!(

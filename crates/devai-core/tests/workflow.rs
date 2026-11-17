@@ -230,6 +230,37 @@ fn qa_can_return_to_rework_and_back() {
     assert_eq!(t.state, TaskState::Qa);
 }
 
+#[test]
+fn unreturn_revives_only_the_newest_report() {
+    // Прецедент 16.11: у дела шесть потушенных отчётов приёмки, а хранилище
+    // держит единственный CURRENT на (задача, вид). Оживлять «все потушенные»
+    // — UNIQUE constraint failed; оживлять не тот — переписать историю.
+    let mut artifacts = vec![];
+    let t = in_state(&draft_task(), TaskState::Qa, &mut artifacts);
+    let old = artifact(&t, ArtifactKind::QualityReport, 1, ArtifactStatus::Stale, vec![]);
+    let newest = artifact(&t, ArtifactKind::QualityReport, 2, ArtifactStatus::Stale, vec![]);
+    artifacts.push(old.clone());
+    artifacts.push(newest.clone());
+    let t = {
+        // стадия REWORK — та, в которой человек и оказался после возврата
+        let mut t = t.clone();
+        t.state = TaskState::Rework;
+        t
+    };
+    let m = workflow::undo_return(&proc(), &t, &artifacts, Some("передумал"), "human", now())
+        .unwrap();
+    assert_eq!(m.task.state, TaskState::Qa, "дело снова на приёмке");
+    assert_eq!(
+        m.artifact_status,
+        vec![(newest.id, ArtifactStatus::Current)],
+        "в CURRENT возвращается РОВНО последний отчёт"
+    );
+    assert!(
+        !m.artifact_status.iter().any(|(id, _)| *id == old.id),
+        "старый отчёт остаётся потушенным"
+    );
+}
+
 // --- empty-rework gate (REQ-RG-01..05) --------------------------------------
 
 /// Facts for a REWORK publication: one prior report (id `prev`, optional

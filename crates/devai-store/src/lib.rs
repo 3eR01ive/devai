@@ -1938,6 +1938,18 @@ impl Store {
     /// Failed row failed — `response_form` / `provider` / `platform` (the
     /// `failure_class` vocabulary in core) — so form-vs-content stays
     /// answerable as data, never by parsing the error text.
+    /// Record that `id` CONTINUES an earlier run (the «продолжить» door): the
+    /// row already exists and is owned by the runner, so the link is written
+    /// right after the launch handshake. Metadata only — the row's state,
+    /// owner and outcome are never touched here.
+    pub fn set_parent_execution(&self, id: Id, parent: Id) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE role_executions SET parent_execution=?2 WHERE id=?1",
+            params![id.to_string(), parent.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_execution_classified(
         &self,
         e: &RoleExecution,

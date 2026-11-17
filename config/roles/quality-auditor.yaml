@@ -30,5 +30,5 @@ instructions: >-
   встраивает ПЛАТФОРМА в собранный отчёт — модель его не заполняет.
 done_criteria: "evaluation-assessment опубликован: баллы по rubric/hybrid-проверкам профиля, findings с непустым evidence, честные gaps — каждый вывод критерия подкреплён конкретным доказательством (машинный гейт контракта платформы)"
 tools: ["git", "shell:test", "shell:lint", "filesystem:read"]
-input_contract: requirements-specification@1
-output_contract: evaluation-assessment@1
+input_contract: requirements-specification@5
+output_contract: evaluation-assessment@2

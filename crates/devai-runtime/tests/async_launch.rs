@@ -37,6 +37,7 @@ fn the_runner_gets_its_own_session_and_hands_back_a_handle() {
     let home = tempfile::TempDir::new().unwrap();
     let script = home.path().join("fake-runner.sh");
     let sid_file = home.path().join("sid");
+    let args_file = home.path().join("args");
     std::fs::write(
         &script,
         format!(
@@ -49,8 +50,10 @@ fn the_runner_gets_its_own_session_and_hands_back_a_handle() {
                [ \"$prev\" = \"--run\" ] && run=\"$a\"\n\
                prev=\"$a\"\n\
              done\n\
+             echo \"$@\" > {args}\n\
              printf 'started %s 01890000-0000-7000-8000-000000000001\\n' \"$run\" > \"$ack\"\n",
-            sid = sid_file.display()
+            sid = sid_file.display(),
+            args = args_file.display()
         ),
     )
     .unwrap();
@@ -71,6 +74,7 @@ fn the_runner_gets_its_own_session_and_hands_back_a_handle() {
         actor: "tester".into(),
         run_id: run_id.clone(),
         runner: Some(script.clone()),
+        resume: None,
     };
     let out = launch(&req).expect("handshake");
 
@@ -84,6 +88,13 @@ fn the_runner_gets_its_own_session_and_hands_back_a_handle() {
         }
         other => panic!("expected a started handle, got {other:?}"),
     }
+    // A fresh run carries no `--resume`: the «продолжить» fact is added only
+    // when the caller names a session (the door must not leak into every run).
+    let args = std::fs::read_to_string(&args_file).unwrap_or_default();
+    assert!(
+        !args.contains("--resume"),
+        "a fresh launch must not resume anything: {args}"
+    );
     // The ack is consumed by the caller: a stale one must never answer a
     // later launch (REQ-AR-08).
     assert!(!ack_path(home.path(), &run_id).exists());
@@ -252,4 +263,55 @@ fn the_tail_helper_keeps_the_last_lines() {
         devai_runtime::tail::read_tail(&d.path().join("absent"), 2),
         Err(devai_runtime::tail::TailError::NotFound(_))
     ));
+}
+
+/// Дверь «продолжить»: названная сессия доезжает до раннера флагом `--resume`,
+/// и это единственное, что отличает запуск от обычного (REQ-AR-04 форма та же).
+#[test]
+fn a_continued_launch_hands_the_session_to_the_runner() {
+    let home = tempfile::TempDir::new().unwrap();
+    let script = home.path().join("fake-runner.sh");
+    let args_file = home.path().join("args");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             echo \"$@\" > {args}\n\
+             ack=\"\"; run=\"\"; prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               [ \"$prev\" = \"--ack\" ] && ack=\"$a\"\n\
+               [ \"$prev\" = \"--run\" ] && run=\"$a\"\n\
+               prev=\"$a\"\n\
+             done\n\
+             printf 'started %s 01890000-0000-7000-8000-000000000002\\n' \"$run\" > \"$ack\"\n",
+            args = args_file.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let run_id = new_id().to_string();
+    let req = LaunchRequest {
+        home: home.path().to_path_buf(),
+        task_id: "task".into(),
+        agent: String::new(),
+        workspace: None,
+        force_reaudit: false,
+        actor: "tester".into(),
+        run_id: run_id.clone(),
+        runner: Some(script.clone()),
+        resume: Some("local-session-42".into()),
+    };
+    let out = launch(&req).expect("handshake");
+    assert!(matches!(out, LaunchOutcome::Started { .. }), "{out:?}");
+    let args = std::fs::read_to_string(&args_file).unwrap_or_default();
+    let pos = args
+        .split_whitespace()
+        .position(|a| a == "--resume")
+        .unwrap_or_else(|| panic!("the runner is told which session to continue: {args}"));
+    let value = args.split_whitespace().nth(pos + 1).unwrap();
+    assert_eq!(value, "local-session-42");
 }

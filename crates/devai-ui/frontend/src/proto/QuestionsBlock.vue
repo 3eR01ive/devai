@@ -17,6 +17,19 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: "answer", q: Question, text: string): void }>();
 
 const open = computed(() => props.questions.filter((q) => q.status === "OPEN"));
+
+/** Вопрос ГЕЙТА платформы (`gate=…` в контексте), а не вопрос постановщика:
+ *  такой вопрос всегда говорит своим текстом. Протокол проверки постановки к
+ *  нему отношения не имеет — раньше он подменял его вопросы своими, и человек
+ *  видел «вопрос не о том». */
+const isGateQuestion = (q: Question) => (q.context ?? "").trimStart().startsWith("gate=");
+
+/** Протокол постановки показываем, только когда он и есть предмет вопроса:
+ *  если открыт вопрос гейта, вердикт и чек-лист постановки — шум над ним
+ *  (постановка уже подписана, спрашивают не о ней). */
+const showProtocol = computed(
+  () => !!props.protocol && !open.value.some(isGateQuestion),
+);
 const freeText = ref<Record<string, string>>({});
 // Ответы по КАЖДОМУ вопросу протокола: платформа получает один текст, но
 // человек отвечает по пунктам — «одно поле на всё» заставляло его самого
@@ -59,7 +72,7 @@ function send(q: Question, text: string) {
     <div class="ahead">платформа спрашивает · {{ open.length }}</div>
 
     <!-- протокол проверки: вердикт, чек-лист по пунктам, вопросы отдельно -->
-    <div v-if="protocol" class="proto">
+    <div v-if="showProtocol && protocol" class="proto">
       <div class="pverdict" :class="protocol.verdict === 'APPROVED' ? 'ok' : 'no'">
         проверка постановки · {{ protocol.verdict === "APPROVED" ? "принята" : "есть вопросы" }}
       </div>
@@ -78,8 +91,8 @@ function send(q: Question, text: string) {
     <div v-for="q in open" :key="q.id" class="acard">
       <!-- если протокол разложен — сырой склеенный текст не дублируем:
            вердикт, чек-лист и вопросы уже выше -->
-      <div v-if="!protocol" class="atext">{{ q.text }}</div>
-      <div v-if="q.context && !protocol" class="actx">{{ q.context }}</div>
+      <div v-if="!showProtocol" class="atext">{{ q.text }}</div>
+      <div v-if="q.context && !showProtocol" class="actx">{{ q.context }}</div>
 
       <!-- предел попыток: платформа принимает ровно два слова из своего
            словаря — свободный текст тут гарантированный отказ -->
@@ -103,7 +116,7 @@ function send(q: Question, text: string) {
       </div>
 
       <!-- протокол: свой ответ на КАЖДЫЙ вопрос, отправка одним актом -->
-      <template v-else-if="protocol && protocol.questions.length">
+      <template v-else-if="showProtocol && protocol && protocol.questions.length">
         <div v-for="(pq, i) in protocol.questions" :key="i" class="pq">
           <div class="pq-t"><span class="pq-n">{{ i + 1 }}</span>{{ pq }}</div>
           <textarea v-model="answers[i]" rows="2" spellcheck="false"
@@ -116,6 +129,21 @@ function send(q: Question, text: string) {
           <span class="ahint">{{ answeredCount }} из {{ protocol.questions.length }} с ответом</span>
         </div>
       </template>
+
+      <!-- вопрос с ОБЪЯВЛЕННЫМИ вариантами: отвечают выбором, а не текстом.
+           Раньше карточка давала свободное поле, платформа отказывала «выбери
+           из сохранённых вариантов», а сами варианты были видны только в тексте
+           ошибки (16.11, бюджет). -->
+      <div v-else-if="(q.options ?? []).length" class="abtns">
+        <button
+          v-for="opt in q.options"
+          :key="opt"
+          class="a go"
+          :disabled="busy === q.id"
+          @click="send(q, opt)"
+        >{{ opt }}</button>
+        <span class="ahint">отвечать можно только этими словами — так платформа поймёт ответ</span>
+      </div>
 
       <!-- прочие вопросы: свободный ответ -->
       <div v-else class="afree">

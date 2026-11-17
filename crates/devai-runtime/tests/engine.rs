@@ -657,6 +657,27 @@ fn form_loop_self_repairs_without_the_operator() {
     );
     assert_eq!(rows[1].status, ExecutionStatus::Completed);
 
+    // Каждая попытка — СВОЙ каталог улик: иначе переспрос делит `usage.json` с
+    // первой попыткой, расход попытки невидим построчно, а его сессия не
+    // находится для «продолжить» (16.11).
+    for row in &rows {
+        let dir = store
+            .root()
+            .join("evidence")
+            .join(t.id.to_string())
+            .join(row.id.to_string());
+        assert!(
+            dir.is_dir(),
+            "attempt {} must own its evidence directory: {}",
+            row.attempt,
+            dir.display()
+        );
+    }
+    assert_ne!(
+        rows[0].id, rows[1].id,
+        "each attempt is its own row, so its own directory too"
+    );
+
     // Loud, never silent (REQ-FG-07): the rejection is an EVENT with the
     // full violation list as data.
     let evs = store.events(t.id, None).unwrap();
@@ -1635,8 +1656,8 @@ fn writing_stage_is_isolated_in_platform_worktree() {
             .contract
             .as_ref()
             .map(|c| (c.name.as_str(), c.version)),
-        Some(("implementation-report", 3)),
-        "the role's declared @3 contract is what got published"
+        Some(("implementation-report", 4)),
+        "the role's declared @4 contract is what got published"
     );
     let body: serde_json::Value =
         serde_json::from_slice(&store.read_artifact_body(&impl_a).unwrap()).unwrap();

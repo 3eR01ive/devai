@@ -34,7 +34,7 @@ use crate::types::TaskState;
 /// туда — отменённое дело можно продолжить, а не только начать заново.
 /// 7: человек может пройти путь заново с названной стадии (`rewind`); правка
 /// постановки — частный случай (rewind в STATEMENT).
-pub const SUPPORTED_PROCESS_VERSION: u32 = 7;
+pub const SUPPORTED_PROCESS_VERSION: u32 = 8;
 
 /// The special transition address: «the remembered working stage» of a hold
 /// (`return_state`), not a fixed state name. Spelled once.
@@ -84,6 +84,11 @@ pub mod process_condition {
     pub const HUMAN_RETURNED: &str = "human_returned";
     /// The operator released a hold.
     pub const HUMAN_RESUMED: &str = "human_resumed";
+    /// Человек взял назад СВОЙ возврат на доработку: отчёт, потушенный этим
+    /// возвратом, снова в силе, дело возвращается на приёмку. Без этой двери
+    /// возврат был билетом в один конец: принять можно только в QA, а отчёт
+    /// уже STALE — оставалось лишь сжечь ещё один прогон (16.11).
+    pub const HUMAN_UNRETURNED: &str = "human_unreturned";
     /// The role's launch failed (spawn/platform failure — never «the role
     /// worked», REQ-AR-13).
     pub const LAUNCH_FAILED: &str = "launch_failed";
@@ -123,6 +128,7 @@ pub mod process_condition {
         HUMAN_ACCEPTED,
         HUMAN_RETURNED,
         HUMAN_RESUMED,
+        HUMAN_UNRETURNED,
         LAUNCH_FAILED,
         OUTCOME_MISSING,
         REWIND_TO_STATEMENT,

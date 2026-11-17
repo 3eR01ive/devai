@@ -971,6 +971,63 @@ fn require_current_quality_report(artifacts: &[Artifact]) -> CoreResult<()> {
     ))
 }
 
+/// Взять назад СВОЙ возврат на доработку (человек). Возврат вернул дело в
+/// REWORK и потушил отчёт приёмки — вернуть его было нечем: принять можно
+/// только в QA, а QA без нового прогона недостижимо. Здесь отчёт, потушенный
+/// ИМЕННО возвратом, снова становится CURRENT: он не был отменён по существу,
+/// человек передумал. Новый отчёт, опубликованный после возврата, двери не
+/// даёт — тогда возврат уже не последнее слово.
+pub fn undo_return(
+    process: &Process,
+    task: &Task,
+    artifacts: &[Artifact],
+    rationale: Option<&str>,
+    actor: &str,
+    now: Timestamp,
+) -> CoreResult<Mutation> {
+    require_state(
+        task,
+        &[TaskState::Rework],
+        "unreturn",
+        CoreError::hint("вернуть возврат можно только пока дело в REWORK"),
+    )?;
+    // Воскрешаем РОВНО ОДИН отчёт — ПОСЛЕДНИЙ опубликованный. Множество
+    // потушенных отчётов у дела обычно не одно, а хранилище держит единственный
+    // CURRENT на (задача, вид): оживить все разом — UNIQUE constraint failed
+    // (живой прецедент 16.11), оживить не тот — переписать историю.
+    let staled_one: Option<Id> = artifacts
+        .iter()
+        .filter(|a| a.kind == ArtifactKind::QualityReport && a.status == ArtifactStatus::Stale)
+        .max_by_key(|a| a.seq)
+        .map(|a| a.id);
+    let Some(newest) = staled_one else {
+        return Err(CoreError::guard(
+            "нет потушенного отчёта приёмки: возвращать нечего — дело уже ушло дальше",
+        ));
+    };
+    // Отчёт, опубликованный ПОСЛЕ возврата, значит, что работа всё же шла:
+    // воскрешать старый отчёт поверх нового — переписывать историю.
+    if artifacts
+        .iter()
+        .any(|a| a.kind == ArtifactKind::QualityReport && a.status == ArtifactStatus::Current)
+    {
+        return Err(CoreError::guard(
+            "у дела есть CURRENT-отчёт приёмки: старый возврат уже не последнее слово",
+        ));
+    }
+    let mut m = transition(
+        process,
+        task,
+        process_condition::HUMAN_UNRETURNED,
+        event_kind::TASK_UNRETURNED,
+        actor,
+        now,
+        json!({ (json_field::RATIONALE): rationale }),
+    )?;
+    m.artifact_status.push((newest, ArtifactStatus::Current));
+    Ok(m)
+}
+
 pub fn return_to_rework(
     process: &Process,
     task: &Task,
@@ -2481,6 +2538,9 @@ pub fn allowed_ops(process: &Process, task: &Task) -> Vec<String> {
             v.extend(run(TaskState::Rework));
             v.push("revise".into());
             v.push("raise-question".into());
+            // Возврат — не билет в один конец: человек может взять его назад,
+            // пока ничего нового не сделано (см. workflow::undo_return).
+            v.push("unreturn".into());
             v
         }
         TaskState::WaitingForInput => vec!["answer".into()],

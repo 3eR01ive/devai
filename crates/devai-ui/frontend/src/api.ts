@@ -23,6 +23,7 @@ import type {
   Artifact,
   ArtifactContent,
   ArtifactView,
+  BudgetLimits,
   BundleFormInput,
   BundleHandleView,
   BundleMutationView,
@@ -162,6 +163,8 @@ export const api = {
     invoke<MergeOutcome>("task_merge", { id_prefix, rationale }),
   taskReturn: (id_prefix: string, rationale: string | null) =>
     invoke<StatusView>("task_return", { id_prefix, rationale }),
+  taskUnreturn: (id_prefix: string, rationale: string | null) =>
+    invoke<StatusView>("task_unreturn", { id_prefix, rationale }),
   taskProgress: (id_prefix: string) =>
     invoke<ProgressView>("task_progress", { id_prefix }),
   taskDependencies: (id_prefix: string) =>
@@ -173,14 +176,16 @@ export const api = {
   taskDecisions: (id_prefix: string) =>
     invoke<Decision[]>("task_decisions", { id_prefix }),
   taskActive: () => invoke<ActiveSnapshot>("task_active"),
-  taskWorkspaceChanges: (id_prefix: string) =>
-    invoke<WorkspaceChangesView>("task_workspace_changes", { id_prefix }),
-  taskWorkspaceDiff: (id_prefix: string, path: string) =>
-    invoke<WorkspaceDiffView>("task_workspace_diff", { id_prefix, path }),
+  // `execution` сужает диапазон до коммита ВЫБРАННОГО прогона — иначе все
+  // прогоны показывают работу последнего.
+  taskWorkspaceChanges: (id_prefix: string, execution: string | null = null) =>
+    invoke<WorkspaceChangesView>("task_workspace_changes", { id_prefix, execution }),
+  taskWorkspaceDiff: (id_prefix: string, path: string, execution: string | null = null) =>
+    invoke<WorkspaceDiffView>("task_workspace_diff", { id_prefix, path, execution }),
   // тот же diff с полным контекстом файла: по нему окно разворачивает
   // скрытые строки, не пересчитывая git
-  taskWorkspaceDiffFull: (id_prefix: string, path: string) =>
-    invoke<WorkspaceDiffView>("task_workspace_diff_full", { id_prefix, path }),
+  taskWorkspaceDiffFull: (id_prefix: string, path: string, execution: string | null = null) =>
+    invoke<WorkspaceDiffView>("task_workspace_diff_full", { id_prefix, path, execution }),
 
   artifactsList: (id_prefix: string) =>
     invoke<ArtifactView[]>("artifacts_list", { id_prefix }),
@@ -233,9 +238,19 @@ export const api = {
   /** Консоль прогона: то, что роль пишет в свои потоки. */
   execTranscript: (id_prefix: string, execution: string) =>
     invoke<ExecTranscriptView>("exec_transcript", { id_prefix, execution }),
+  /** «Продолжить»: тот же шаг, но роль открывает сессию прошлого прогона —
+   *  контекст остаётся, токены не тратятся на повторное выяснение. */
+  execContinue: (exec_id: string) =>
+    invoke<RunStartOutcome>("exec_continue", { exec_id }),
   taskUsage: (id_prefix: string) => invoke<TaskUsageView>("task_usage", { id_prefix }),
   // Экран расхода (REQ-USG-08): один снимок — сутки, месяц, топ-задачи, прогноз.
   usageOverview: () => invoke<UsageOverviewView>("usage_overview"),
+  /** Бюджеты дома как они объявлены (то же, что печатает `devai budget`). */
+  usageLimits: () => invoke<BudgetLimits>("usage_limits"),
+  /** Объявить бюджеты — акт человека: причина обязательна, числа уходят в
+   *  декларацию дома и в историю. `null` = не менять уровень, `0` = без лимита. */
+  usageBudgetSet: (run: number | null, task: number | null, day: number | null, reason: string) =>
+    invoke<BudgetLimits>("usage_budget_set", { run, task, day, reason }),
   // Расход по разрезу за период (REQ-USG-03): те же цифры, что у CLI.
   usageSummary: (period: string, group_by: string, task: string | null) =>
     invoke<UsageSummaryView>("usage_summary", { period, group_by, task }),

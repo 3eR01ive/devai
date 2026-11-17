@@ -32,7 +32,7 @@ fn seeded_contracts_carry_the_required_paragraph() {
     let cases = [
         ("requirements-specification", 3),
         ("review-report", 2),
-        ("implementation-report", 3),
+        ("implementation-report", 4),
     ];
     for (name, version) in cases {
         let schema: Value = serde_json::from_str(&contract(&store, name, version)).unwrap();
@@ -117,18 +117,18 @@ fn role_contracts_point_at_the_paragraph_versions() {
     // paragraph obligation is INHERITED by @4 (it still requires
     // human_paragraph), so "points at the paragraph version" holds at the
     // current version; the name bump must not silently unpin this check.
-    assert_eq!(out("requirements-analyst"), "requirements-specification@4");
+    assert_eq!(out("requirements-analyst"), "requirements-specification@5");
     // @4 добавляет платформенную ссылку на проверенную спеку (spec_seq /
     // spec_artifact) поверх обязательств @2 — параграф по-прежнему обязателен.
     assert_eq!(out("requirements-reviewer"), "review-report@4");
-    assert_eq!(out("implementation-agent"), "implementation-report@3");
+    assert_eq!(out("implementation-agent"), "implementation-report@4");
     assert_eq!(
         inp("requirements-reviewer").as_deref(),
-        Some("requirements-specification@4")
+        Some("requirements-specification@5")
     );
     assert_eq!(
         inp("implementation-agent").as_deref(),
-        Some("requirements-specification@4")
+        Some("requirements-specification@5")
     );
     // @3 stays seeded as history with the paragraph required (insert-only).
     let s3: Value =
@@ -143,7 +143,7 @@ fn role_contracts_point_at_the_paragraph_versions() {
     );
     // …and @4 adds the name on top of it (REQ-TN-01/02: one field, required).
     let s4: Value =
-        serde_json::from_str(&contract(&store, "requirements-specification", 4)).unwrap();
+        serde_json::from_str(&contract(&store, "requirements-specification", 5)).unwrap();
     let r4: Vec<&str> = s4["required"]
         .as_array()
         .unwrap()

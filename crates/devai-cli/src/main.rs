@@ -71,6 +71,19 @@ enum Cmd {
     /// (CLI first) is built on. Read-only, machine-complete.
     #[command(subcommand)]
     Api(ApiCmd),
+    /// Бюджеты токенов дома: без флагов — что объявлено, с флагами — объявить
+    /// (акт человека: нужна причина, она остаётся в истории). Уровни: прогон,
+    /// задача, сутки; `0` снимает лимит.
+    Budget {
+        #[arg(long)]
+        run: Option<u64>,
+        #[arg(long)]
+        task: Option<u64>,
+        #[arg(long)]
+        day: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Токены: сколько израсходовано и сколько осталось (task 01a1b851).
     /// Читает СТОР (`usage.summary` / `task.usage`) — те же цифры, что окно.
     Usage {
@@ -93,8 +106,11 @@ enum Cmd {
     /// PLATFORM INTERNAL: one detached role runner (REQ-AR-01/03). Started by
     /// `task run` in its own session; it opens the execution row, writes the
     /// handshake the caller waits for, drives the chain and records the exit
-    /// code and output tail. Not an operator command.
-    #[command(hide = true, name = "__supervise")]
+    /// code and output tail. Not an operator command — that is why it is HIDDEN
+    /// from `--help`, and that is the ONLY thing marking it as internal: the
+    /// name itself is plain, because it shows up in `ps` and in the run's own
+    /// `supervisor.log`, and a reader there deserves a word, not `__`.
+    #[command(hide = true, name = "supervise")]
     Supervise {
         #[arg(long)]
         task: String,
@@ -108,6 +124,10 @@ enum Cmd {
         workspace: Option<std::path::PathBuf>,
         #[arg(long)]
         force_reaudit: bool,
+        /// Продолжить названную сессию драйвера вместо новой: то же исполнение
+        /// стадии, но роль открывает прошлый разговор (дверь «продолжить»).
+        #[arg(long)]
+        resume: Option<String>,
     },
     /// Export a task bundle for portability (domain data + artifacts, no caches)
     Export {
@@ -325,6 +345,13 @@ enum TaskCmd {
     },
     /// QA → REWORK (return for fixes)
     Return {
+        id: String,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+    /// REWORK → QA: взять назад СВОЙ возврат на доработку (отчёт приёмки,
+    /// потушенный возвратом, снова в силе). Только человек.
+    Unreturn {
         id: String,
         #[arg(long)]
         rationale: Option<String>,
@@ -682,6 +709,10 @@ enum ExecCmd {
         #[arg(long)]
         execution: String,
     },
+    /// Продолжить прогон: текущая стадия идёт заново, но роль открывает
+    /// сессию прошлого прогона — контекст остаётся, токены не тратятся на
+    /// повторное выяснение уже выясненного.
+    Continue { exec_id: String },
     Fail {
         exec_id: String,
         #[arg(long)]

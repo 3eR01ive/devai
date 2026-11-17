@@ -4,6 +4,7 @@ Commands:
   start       Start a role execution. The platform validates the role/stage matrix before anything runs
   finish      
   transcript  Консоль прогона: что роль пишет в свои потоки (хвост с потолком). Тот же поток, что показывает окно: улики прогона, без пересказа
+  continue    Продолжить прогон: текущая стадия идёт заново, но роль открывает сессию прошлого прогона — контекст остаётся, токены не тратятся на повторное выяснение уже выясненного
   fail        
   cancel      
   list        

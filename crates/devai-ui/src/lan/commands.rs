@@ -225,6 +225,10 @@ pub const RPC_COMMANDS: &[RpcCommand] = &[
         handler: task_return_rpc,
     },
     RpcCommand {
+        name: "task_unreturn",
+        handler: task_unreturn_rpc,
+    },
+    RpcCommand {
         name: "question_answer",
         handler: question_answer_rpc,
     },
@@ -283,6 +287,18 @@ pub const RPC_COMMANDS: &[RpcCommand] = &[
     RpcCommand {
         name: "execution_get",
         handler: execution_get_rpc,
+    },
+    RpcCommand {
+        name: "exec_continue",
+        handler: exec_continue_rpc,
+    },
+    RpcCommand {
+        name: "usage_limits",
+        handler: usage_limits_rpc,
+    },
+    RpcCommand {
+        name: "usage_budget_set",
+        handler: usage_budget_set_rpc,
     },
     RpcCommand {
         name: "workspace_live",
@@ -443,6 +459,11 @@ fn to_json<T: Serialize>(value: T) -> Result<serde_json::Value, UiError> {
 fn state(app: &tauri::AppHandle) -> State<'_, AppState> {
     use tauri::Manager;
     app.state::<AppState>()
+}
+
+/// Необязательное строковое поле: отсутствие — это `None`, а не отказ.
+fn opt_param_str(params: &serde_json::Value, key: &str) -> Option<String> {
+    params.get(key).and_then(|v| v.as_str()).map(str::to_string)
 }
 
 fn param_str(params: &serde_json::Value, key: &str) -> Result<String, UiError> {
@@ -809,6 +830,21 @@ fn task_return_rpc(
     )?)
 }
 
+/// Взять назад свой возврат с телефона: та же операция `task.unreturn`.
+fn task_unreturn_rpc(
+    app: &tauri::AppHandle,
+    device: &DeviceClaim,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    let req = QaActRequest::of(params)?;
+    to_json(crate::commands::task_unreturn_as(
+        state(app),
+        req.id_prefix,
+        req.rationale,
+        Some(actor_for(app, device)),
+    )?)
+}
+
 /// The card's restart from the phone (REQ-LV-05 AC3): the SAME platform
 /// operation as `devai task run` — the platform reaps a proven-dead owner and
 /// launches by the ordinary rules. The request is decoded once, by the shared
@@ -938,6 +974,7 @@ fn task_workspace_changes_rpc(
     to_json(crate::commands::task_workspace_changes(
         state(app),
         param_str(params, "id_prefix")?,
+        opt_param_str(params, "execution"),
     )?)
 }
 
@@ -952,6 +989,7 @@ fn task_workspace_diff_full_rpc(
         state(app),
         id_prefix,
         path,
+        opt_param_str(params, "execution"),
     )?)
 }
 
@@ -964,6 +1002,7 @@ fn task_workspace_diff_rpc(
         state(app),
         param_str(params, "id_prefix")?,
         param_str(params, "path")?,
+        opt_param_str(params, "execution"),
     )?)
 }
 
@@ -1104,6 +1143,44 @@ fn exec_transcript_rpc(
         state(app),
         id_prefix,
         execution,
+    )?)
+}
+
+fn usage_limits_rpc(
+    app: &tauri::AppHandle,
+    _device: &DeviceClaim,
+    _params: &serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    to_json(crate::commands::usage_limits(state(app))?)
+}
+
+fn usage_budget_set_rpc(
+    app: &tauri::AppHandle,
+    device: &DeviceClaim,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    let reason = param_str(params, "reason")?;
+    let num = |k: &str| params.get(k).and_then(|v| v.as_u64());
+    to_json(crate::commands::usage_budget_set_as(
+        state(app),
+        num("run"),
+        num("task"),
+        num("day"),
+        reason,
+        Some(actor_for(app, device)),
+    )?)
+}
+
+fn exec_continue_rpc(
+    app: &tauri::AppHandle,
+    device: &DeviceClaim,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    let exec_id = param_str(params, "exec_id")?;
+    to_json(crate::commands::exec_continue_as(
+        state(app),
+        exec_id,
+        Some(actor_for(app, device)),
     )?)
 }
 

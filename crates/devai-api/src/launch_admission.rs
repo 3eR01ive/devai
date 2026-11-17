@@ -99,12 +99,24 @@ impl Api {
             let _ = launch::write_ack(&req.ack, &format!("busy {} {owner}", req.run_id));
             return Ok(None);
         }
+        // Свежий отчёт приёмки ждёт РЕШЕНИЯ человека, а не нового прогона:
+        // предел попыток роли здесь не при чём и не должен запирать приёмку
+        // вопросом «продолжить/остановить». Живой прецедент 16.11: человек
+        // взял назад свой возврат, отчёт снова стал CURRENT — и вместо
+        // «принять» получил вопрос о пределе, ответ на который запустил
+        // нового аудитора вместо принятия того, что уже есть.
+        let awaiting_human_decision = crate::attempt_limit::waits_for_human_decision(
+            task.state,
+            &self.store.artifacts(task.id)?,
+        );
         // REQ-AL-05/08: the attempt limit is checked BEFORE a new run starts
         // and never reaches into a live chain (the owner check above already
         // refused a busy task). At the limit the task is stopped with ONE
         // human question, and the refusal says the same numbers.
         if let Some(view) = self.attempt_limit_view(&task, policy)? {
-            if crate::attempt_limit::limit_reached(view.attempts, view.limit) {
+            if !awaiting_human_decision
+                && crate::attempt_limit::limit_reached(view.attempts, view.limit)
+            {
                 let reason = self.stop_on_attempt_limit(&task, &view)?;
                 self.refuse_launch(req, &reason);
                 return Ok(None);

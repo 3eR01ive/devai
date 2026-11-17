@@ -191,6 +191,7 @@ fn supervised(api: &Api, home: &Path, task_id: &str) -> Option<String> {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: ack.clone(),
+            resume: None,
         })
         .unwrap();
     if out.is_some() {
@@ -407,6 +408,7 @@ fn four_attempts_are_admitted_and_a_human_gate_carries_no_counter() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: dir.path().join("ack-fourth"),
+            resume: None,
         })
         .unwrap();
     let report = out.expect("the fifth launch is admitted");
@@ -565,6 +567,7 @@ fn failed_launches_spend_no_attempt() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: dir.path().join("ack-after-failures"),
+            resume: None,
         })
         .unwrap();
     assert!(
@@ -730,6 +733,7 @@ fn a_real_shift_of_the_role_resets_its_series() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: dir.path().join("ack-after-shift"),
+            resume: None,
         })
         .unwrap();
     assert!(
@@ -985,6 +989,7 @@ fn a_damaged_transition_row_refuses_the_read_instead_of_printing_a_number() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: dir.path().join("ack-corrupt-transition"),
+            resume: None,
         })
         .unwrap_err();
     assert_eq!(err.code().0, "corrupt_transition", "{err}");

@@ -66,6 +66,7 @@ fn the_supervisor_opens_the_row_hands_a_handle_and_drives_the_chain() {
             force_reaudit: false,
             run_id: run.clone(),
             ack: ack.clone(),
+            resume: None,
         })
         .unwrap()
         .expect("the supervisor drives the chain");
@@ -127,6 +128,7 @@ fn a_second_launch_is_a_typed_refusal_naming_the_owner_and_touches_nothing() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: ack.clone(),
+            resume: None,
         })
         .unwrap();
     assert!(out.is_none(), "nothing is driven over a live owner");
@@ -167,6 +169,7 @@ fn a_human_executed_state_is_refused_with_its_reason() {
             force_reaudit: false,
             run_id: new_id().to_string(),
             ack: ack.clone(),
+            resume: None,
         })
         .unwrap();
     assert!(out.is_none());
@@ -311,7 +314,7 @@ fn entering_a_role_state_after_a_human_act_starts_the_run_itself() {
 
     let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap_or_default();
     assert!(
-        argv.contains("__supervise") && argv.contains(&id),
+        argv.contains("supervise") && argv.contains(&id),
         "the platform started the runner for the task itself: {argv:?}"
     );
 }
@@ -350,7 +353,7 @@ fn answering_a_blocking_question_starts_the_resumed_stage_itself() {
     assert_eq!(api.task_get(&id).unwrap().state, TaskState::Analysis);
     let argv = std::fs::read_to_string(&marker).unwrap_or_default();
     assert!(
-        argv.contains("__supervise") && argv.contains(&id),
+        argv.contains("supervise") && argv.contains(&id),
         "the answer resumed the stage through a platform runner: {argv:?}"
     );
 }
@@ -378,7 +381,7 @@ fn revising_the_spec_starts_the_reviewer_itself() {
     assert_eq!(api.task_get(&id).unwrap().state, TaskState::Review);
     let argv = std::fs::read_to_string(&marker).unwrap_or_default();
     assert!(
-        argv.contains("__supervise") && argv.contains(&id),
+        argv.contains("supervise") && argv.contains(&id),
         "the revision started the reviewer through a platform runner: {argv:?}"
     );
 }
@@ -421,7 +424,7 @@ fn signing_the_gate_from_the_window_starts_the_implementation_itself() {
     );
     let argv = std::fs::read_to_string(&marker).unwrap_or_default();
     assert!(
-        argv.contains("__supervise") && argv.contains(&id),
+        argv.contains("supervise") && argv.contains(&id),
         "the window's signature started the implementation through a platform runner: {argv:?}"
     );
 }
@@ -448,6 +451,7 @@ fn an_outcome_that_cannot_be_written_leaves_a_trace_in_the_store() {
             force_reaudit: false,
             run_id: run.clone(),
             ack: dir.path().join("ack"),
+            resume: None,
         })
         .unwrap();
     assert!(report.is_some(), "the chain itself still ran");
@@ -467,5 +471,58 @@ fn an_outcome_that_cannot_be_written_leaves_a_trace_in_the_store() {
     assert!(
         !trace.payload["reason"].as_str().unwrap().is_empty(),
         "the reason is recorded: {trace:?}"
+    );
+}
+
+/// Дверь «продолжить» (ревью 16.11): прогон, который НЕ оставил сессии,
+/// продолжать нечем — и это отказ с причиной, а не тихий новый старт под
+/// именем продолжения.
+#[test]
+fn continue_refuses_a_run_that_left_no_session() {
+    let (dir, api) = home();
+    let id = task(&api, "continue-without-session");
+    api.task_start(&id).unwrap();
+    api.statement_approve_for_tests(&id).unwrap(); // DRAFT -> ANALYSIS
+    let ack = dir.path().join("ack");
+    let run = new_id().to_string();
+    api.task_run_supervised(&SupervisedRunReq {
+        task_id: id.clone(),
+        agent: "mock".into(),
+        workspace: None,
+        force_reaudit: false,
+        run_id: run.clone(),
+        ack: ack.clone(),
+        resume: None,
+    })
+    .unwrap()
+    .expect("the supervisor drives the chain");
+
+    // Handshake: "started <run> <execution>".
+    let text = ack_text(&ack);
+    let execution = text
+        .split_whitespace()
+        .nth(2)
+        .expect("the ack names the opened execution")
+        .to_string();
+
+    // The mock driver writes no usage report, so no session exists to resume.
+    let err = api
+        .exec_continue(&execution)
+        .expect_err("a sessionless run cannot be continued");
+    assert_eq!(err.code(), devai_api::ErrorCode("no_session"), "{err}");
+    let message = err.to_string();
+    // Отказ называет, ЧТО проверено: не только выбранный прогон, но и остальные
+    // прогоны той же роли — иначе человек пойдёт искать сессию у соседа вручную.
+    assert!(
+        message.contains("нет записанной сессии") && message.contains("нужен новый запуск"),
+        "the refusal says what is missing and what follows: {message}"
+    );
+
+    // Nothing was launched by a refused continue: the task still holds exactly
+    // its own rows and no second one was opened.
+    let running = api.task_progress(&id).unwrap().running_executions;
+    assert!(
+        running.is_empty(),
+        "a refused continue leaves no run behind: {running:?}"
     );
 }

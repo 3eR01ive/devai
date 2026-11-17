@@ -123,7 +123,7 @@ pub struct OpDescriptor {
 /// stamp says so.
 /// @17: `source.slice` отдаёт `candidates`, когда сокращённый путь совпал с
 /// несколькими файлами — выбор вместо догадки. Только чтение.
-pub const SURFACE_VERSION: &str = "api-surface@19";
+pub const SURFACE_VERSION: &str = "api-surface@22";
 
 /// The published registry as ONE machine-readable artifact: the surface
 /// version beside the full operation table. `devai api registry --json`
@@ -296,6 +296,27 @@ pub fn operations() -> Vec<OpDescriptor> {
             description: "Консоль прогона: что роль пишет в свои потоки прямо сейчас. Читаются те же улики, что пишет исполнение (`role_stdout.txt`/`role_stderr.txt` в каталоге прогона), поэтому живой прогон виден по мере записи. Хвост с потолком 128 КиБ на поток; обрезка и отсутствие потока названы (truncated/note), а не выданы за пустоту.",
         },
         OpDescriptor {
+            name: "usage.budget",
+            class: OpClass::Read,
+            input: "—",
+            output: "BudgetLimits{run,task,day,raised_to}",
+            description: "Объявленные бюджеты токенов дома — те же числа, что экран «Расход» печатает строкой лимитов, прочитанные тем же загрузчиком, которым пользуется движок перед стадией. Только чтение: ни прогонов, ни записи.",
+        },
+        OpDescriptor {
+            name: "usage.budget_set",
+            class: OpClass::Mutation,
+            input: "BudgetSetReq{run,task,day,reason} (None = не менять, 0 = без лимита)",
+            output: "BudgetLimits{run,task,day,raised_to}",
+            description: "Человек объявляет бюджеты токенов дома: прогон / задача / сутки. Числа пишутся в ДЕКЛАРИРОВАННЫЕ данные дома (`config/workflow/usage.yaml`) — тот самый файл, который движок читает перед каждой стадией, поэтому следующий прогон их уже соблюдает, без перезапуска и без второй копии. Акт обязан иметь причину и оставляет append-only событие с прошлыми и новыми числами: «кто поднял лимит и почему» читается из истории. Ответ — политика, ПЕРЕЧИТАННАЯ тем же загрузчиком, а не числа, которые мы надеялись записать.",
+        },
+        OpDescriptor {
+            name: "exec.continue",
+            class: OpClass::Mutation,
+            input: "execution_id_prefix",
+            output: "RunStartOutcome{run_id,execution_id,outcome,reason,state,line}",
+            description: "Дверь «продолжить»: текущая стадия задачи идёт заново, но роль открывает СЕССИЮ драйвера прошлого прогона, а не начинает с пустого контекста. Сценарий, роль, рабочее дерево и правило одного писателя — те же, что у обычного прогона; добавлен ровно один факт — номер сессии, прочитанный из улик прогона (usage.json). Прогон без записанной сессии отказывает с причиной: «продолжить» по неизвестному разговору было бы новым стартом под чужим именем. Одноразовая проверка состояния (не «идёт ли уже») остаётся за single-writer.",
+        },
+        OpDescriptor {
             name: "eval.rules",
             class: OpClass::Read,
             input: "—",
@@ -416,6 +437,13 @@ pub fn operations() -> Vec<OpDescriptor> {
             input: "id_prefix, rationale",
             output: "MutationResult{task, previous_state, event_kinds, staled, superseded, allowed_operations}",
             description: "QA → REWORK. Mirrors `task return`.",
+        },
+        OpDescriptor {
+            name: "task.unreturn",
+            class: OpClass::Mutation,
+            input: "id_prefix, rationale",
+            output: "MutationResult{task, previous_state, event_kinds, staled, superseded, allowed_operations}",
+            description: "REWORK → QA: человек взял назад СВОЙ возврат. Отчёт приёмки, потушенный этим возвратом, снова CURRENT; отказ, если после возврата уже опубликован новый отчёт. Mirrors `task unreturn`.",
         },
         OpDescriptor {
             name: "task.pause",
@@ -960,7 +988,15 @@ mod tests {
         // @16: ещё одно ЧТЕНИЕ — diff того же диапазона с полным контекстом
         // файла, чтобы окно разворачивало скрытые строки без второго чтения.
         // Ни одна версия не пишет: мутации @14 остаются как были.
-        assert_eq!(SURFACE_VERSION, "api-surface@19");
+        // @22: новая МУТАЦИЯ — `task.unreturn` (человек берёт назад свой
+        // возврат: потушенный отчёт приёмки снова CURRENT). Дверь появилась
+        // из живого тупика: принять можно только в QA, а возврат оставлял
+        // дело в REWORK без отчёта (16.11).
+        assert_eq!(SURFACE_VERSION, "api-surface@22");
+        assert!(
+            operations().iter().any(|o| o.name == "task.unreturn"),
+            "@22 must publish task.unreturn: без него возврат — билет в один конец"
+        );
         let rename = operations()
             .into_iter()
             .find(|o| o.name == "task.rename")
@@ -1143,6 +1179,7 @@ mod tests {
             "task.reject",
             "task.accept",
             "task.return",
+            "task.unreturn",
             "task.pause",
             "task.resume",
             "task.block",

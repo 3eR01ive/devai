@@ -258,7 +258,14 @@ fn contract_gate_presentation_parity() {
     let schema_path = home.join("contract.json");
     std::fs::write(
         &schema_path,
-        serde_json::json!({"type": "object", "required": ["must_exist"]}).to_string(),
+        // Форма объявлена: объект без свойств платформа теперь отвергает при
+        // регистрации (проверка «до запуска», 16.11).
+        serde_json::json!({
+            "type": "object",
+            "required": ["must_exist"],
+            "properties": { "must_exist": { "type": "string" } }
+        })
+        .to_string(),
     )
     .unwrap();
     let out = ok(

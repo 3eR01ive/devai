@@ -311,6 +311,23 @@ impl FormLoopHost for StageAttempts<'_> {
         }
     }
 
+    fn attempt_evidence(&mut self, attempt: u32) -> Option<std::path::PathBuf> {
+        // Попытка 1 уже получила каталог от `run_stage`: он открыт до цикла.
+        if attempt == 1 {
+            return None;
+        }
+        let dir = self
+            .store
+            .root()
+            .join("evidence")
+            .join(self.template.task_id.to_string())
+            .join(self.open.id.to_string());
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => Some(dir),
+            Err(_) => None,
+        }
+    }
+
     fn attempt_rejected(&mut self, attempt: u32, violations: &[String]) {
         // Loud, not silent (REQ-FG-07): the attempt row is closed as a FORM
         // failure with the class written as DATA, and the FULL list goes into
@@ -577,6 +594,10 @@ pub struct Engine<'a> {
     adopted: std::cell::RefCell<Option<RoleExecution>>,
     /// The run number every row of this chain carries (REQ-AR-04/07).
     run_id: Option<Id>,
+    /// Session of the task's PREVIOUS run this chain CONTINUES (the
+    /// «продолжить» door). Consumed by the FIRST stage, like `adopted`: the
+    /// role opens that conversation instead of starting a new one.
+    resume_session: Option<String>,
 }
 
 impl<'a> Engine<'a> {
@@ -699,6 +720,7 @@ impl<'a> Engine<'a> {
             usage_config_error,
             adopted: std::cell::RefCell::new(None),
             run_id: None,
+            resume_session: None,
         }
     }
 
@@ -740,6 +762,14 @@ impl<'a> Engine<'a> {
 
     /// Override the declarative form-repair budget (tests; the production
     /// value comes from `config/workflow/response-form-loop.yaml`).
+    /// The session of the task's PREVIOUS run that this run CONTINUES (the
+    /// «продолжить» door): the stage is driven as usual, but the role process
+    /// opens that conversation instead of a new one.
+    pub fn with_resume_session(mut self, session: impl Into<String>) -> Self {
+        self.resume_session = Some(session.into());
+        self
+    }
+
     pub fn with_max_repair_attempts(mut self, max_repair_attempts: u32) -> Self {
         self.response_form.max_repair_attempts = max_repair_attempts;
         self
@@ -1451,6 +1481,24 @@ impl<'a> Engine<'a> {
             }
         };
 
+        // ФОРМА ДО ЗАПУСКА (16.11): контракт, в котором объект объявлен без
+        // свойств, — сломанный источник формы, а не строгость. Такой контракт
+        // отвергает ответы роли за то, чего ей не объявили, и цикл переспроса
+        // жжёт запуски впустую. Поэтому он останавливает стадию ДО модели.
+        if let Some(schema) = contract_schema.as_deref() {
+            let parsed: serde_json::Value = serde_json::from_str(schema)
+                .map_err(|e| RuntimeError::ReportShape(format!("контракт не JSON: {e}")))?;
+            let ugly = devai_core::contract_shape::under_specified_paths(&parsed);
+            if !ugly.is_empty() {
+                return Err(RuntimeError::ReportShape(format!(
+                    "контракт роли `{}` объявляет объекты без свойств: {} — роль не знает, что \
+                     заполнять; объявите поля (или additionalProperties) и повторите запуск",
+                    role.slug,
+                    ugly.join(", ")
+                )));
+            }
+        }
+
         // REQ-USG-05 — THE STOP BEFORE THE SPEND: the declared budgets are
         // compared with the expected cost of THIS run before anything is
         // created or called. A refusal leaves no execution row (no RUNNING
@@ -1758,6 +1806,9 @@ impl<'a> Engine<'a> {
             // REQ-TN-05: the name template rides the same way (gate half
             // and prompt half read one loaded policy).
             task_name: self.task_name.clone(),
+            // The «продолжить» door: a resumed chain hands the previous run's
+            // session to the driver, so the stage runs ON that context.
+            resume: self.resume_session.clone(),
         };
 
         // THE response-form correction loop (REQ-FG-02..04, OQ-FG-06/08/09):

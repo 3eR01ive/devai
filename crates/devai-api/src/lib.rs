@@ -26,7 +26,10 @@ mod launch_admission;
 mod launch_brakes;
 mod launch_observe;
 mod models;
-mod mutations;
+pub mod mutations;
+
+/// Форма контракта — правило домена (`devai_core`), одно на платформу.
+pub use devai_core::contract_shape;
 mod quality_gate;
 mod registry;
 mod signature;
@@ -67,7 +70,7 @@ pub use models::{
     RunningBundleRow, SwitchResultView, bundle_identity_text, stamp_text,
 };
 pub use mutations::{
-    AdvanceOutcome, AdvanceReq, AgentAddReq, AnsweredOutcome, ApproveOutcome, AskReq,
+    AdvanceOutcome, AdvanceReq, AgentAddReq, AnsweredOutcome, ApproveOutcome, AskReq, BudgetSetReq,
     ContractAddReq, ContractRegistration, DependReq, ExecStartReq, ExecStarted, MergeRecordReq,
     MergeResult, MutationResult, OverrideResult, ProfileRatifyOutcome, ProfileRatifyReq,
     ProfileRevokeOutcome, ProfileRevokeReq, ProfileState, ProfileStateItem, ProjectAddReq,
@@ -1192,7 +1195,19 @@ impl Api {
     /// `zero_changes` / `partial` markers); "no isolation" and "zero
     /// changes" are successful verdicts, not errors.
     pub fn task_workspace_changes(&self, id_prefix: &str) -> ApiResult<WorkspaceChangesView> {
-        let f = self.workspace_facts(id_prefix)?;
+        self.task_workspace_changes_of(id_prefix, None)
+    }
+
+    /// The same changeset, scoped to ONE run when `execution` names it: the
+    /// range becomes `bound_head..<that run's commit stamp>`. Switching runs in
+    /// the window must switch the worktree it shows — otherwise every run reads
+    /// as the latest one and the «worktree» panel stops meaning anything.
+    pub fn task_workspace_changes_of(
+        &self,
+        id_prefix: &str,
+        execution: Option<&str>,
+    ) -> ApiResult<WorkspaceChangesView> {
+        let f = self.workspace_facts_scoped(id_prefix, execution)?;
         let mut view = WorkspaceChangesView {
             task: f.task.clone(),
             state: f.state.to_string(),
@@ -1230,7 +1245,17 @@ impl Api {
     /// branches on by code; binary content answers as a binary fact with
     /// the stored size, raw bytes are never rendered (AC3).
     pub fn task_workspace_diff(&self, id_prefix: &str, path: &str) -> ApiResult<WorkspaceDiffView> {
-        let f = self.workspace_facts(id_prefix)?;
+        self.task_workspace_diff_of(id_prefix, path, None)
+    }
+
+    /// The same diff, over the range of ONE run when `execution` names it.
+    pub fn task_workspace_diff_of(
+        &self,
+        id_prefix: &str,
+        path: &str,
+        execution: Option<&str>,
+    ) -> ApiResult<WorkspaceDiffView> {
+        let f = self.workspace_facts_scoped(id_prefix, execution)?;
         let mut view = workspace_diff_view(&f, path);
         let (Some(repo), Some(baseline), Some(tip)) = (&f.repo, &f.bound_head, &f.tip) else {
             // No_isolation / unavailable: the typed verdict (state + stored
@@ -1256,7 +1281,17 @@ impl Api {
         id_prefix: &str,
         path: &str,
     ) -> ApiResult<WorkspaceDiffView> {
-        let f = self.workspace_facts(id_prefix)?;
+        self.task_workspace_diff_full_of(id_prefix, path, None)
+    }
+
+    /// The whole-file diff over the range of ONE run when `execution` names it.
+    pub fn task_workspace_diff_full_of(
+        &self,
+        id_prefix: &str,
+        path: &str,
+        execution: Option<&str>,
+    ) -> ApiResult<WorkspaceDiffView> {
+        let f = self.workspace_facts_scoped(id_prefix, execution)?;
         let mut view = workspace_diff_view(&f, path);
         let (Some(repo), Some(baseline), Some(tip)) = (&f.repo, &f.bound_head, &f.tip) else {
             return Ok(view);
@@ -1343,6 +1378,46 @@ impl Api {
     /// cannot disagree; the split changes the shape, not the resolution.
     /// No re-derivation: baseline = stored `bound_head`, tip = live branch
     /// or the last stored `worktree.committed` stamp.
+    /// The facts, narrowed to ONE run's range when named: `tip` becomes that
+    /// run's commit stamp, so the file list and every diff below it describe the
+    /// SAME run the window is showing. A run that committed nothing has an empty
+    /// range and says so in the note — it is not silently shown as the latest tip.
+    fn workspace_facts_scoped(
+        &self,
+        id_prefix: &str,
+        execution: Option<&str>,
+    ) -> ApiResult<WorkspaceFacts> {
+        let mut f = self.workspace_facts(id_prefix)?;
+        let Some(prefix) = execution.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(f);
+        };
+        let stamp = f
+            .commits
+            .iter()
+            .find(|c| c.execution.starts_with(prefix))
+            .cloned();
+        match stamp {
+            Some(c) => {
+                let short_exec = c.execution.chars().take(8).collect::<String>();
+                let short_commit = c.commit.chars().take(8).collect::<String>();
+                f.tip = Some(c.commit);
+                f.partial = true;
+                f.note = Some(format!(
+                    "диапазон выбранного прогона: {short_exec} (коммит {short_commit})"
+                ));
+            }
+            None => {
+                f.tip = f.bound_head.clone();
+                f.partial = true;
+                f.note = Some(
+                    "выбранный прогон ничего не закоммитил — в этом прогоне изменений в коммите нет"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(f)
+    }
+
     fn workspace_facts(&self, id_prefix: &str) -> ApiResult<WorkspaceFacts> {
         let t = self.store.resolve_task(id_prefix)?;
         let events = self.store.all_events_for_task(t.id)?;

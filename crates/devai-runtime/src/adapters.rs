@@ -73,10 +73,16 @@ pub struct ExecRequest {
     /// without the file behaves like the factory defaults (`Default`).
     pub humanize: HumanizePolicy,
     /// Human task name template (task 01a1ad1d, REQ-TN-05): the same idiom
-    /// for the spec's `task_name` field — the mechanical name detector and
-    /// the analyst prompt section read THIS, a home without the file
+    /// for the spec's `task_name` field — the mechanical name detector and the
+    /// analyst prompt section read THIS, a home without the file
     /// behaves like the factory defaults (`TaskNamePolicy::default()`).
     pub task_name: devai_store::config::TaskNamePolicy,
+    /// The PREVIOUS run's driver session this execution CONTINUES instead of
+    /// starting over (the «продолжить» door). `None` — a fresh run. A set
+    /// value is passed to the driver verbatim (`--resume <session>` for
+    /// hermes): the context the earlier attempt built is the whole point, so
+    /// the driver must open THAT conversation, not a new one.
+    pub resume: Option<String>,
 }
 
 /// Keep the TAIL of the role's own output in the run's evidence directory
@@ -329,18 +335,55 @@ impl DriverJournal {
                 )),
             );
         }
-        let bounded = tail_chars(&text, max_chars);
-        (
-            Some(format!(
-                "журнал {} за прогон с {}:\n{}",
+        // Журнал hermes — ОБЩИЙ для всех сессий: в него попадают строки чужих
+        // подсистем (телеграм-адаптер и т.п.). Они не объясняют этот прогон и
+        // читались как «причина падения» — поэтому отбрасываем их, называя
+        // число отброшенных строк, а не выдаём шум за улику (16.11).
+        let (relevant, dropped) = relevant_journal_lines(&text);
+        let source = if dropped > 0 {
+            format!(
+                "журнал {} за прогон с {} (строк чужих подсистем отброшено: {dropped}):",
                 path.display(),
                 self.started_at
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                bounded
-            )),
-            None,
-        )
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            )
+        } else {
+            format!(
+                "журнал {} за прогон с {}:",
+                path.display(),
+                self.started_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            )
+        };
+        let bounded = tail_chars(&relevant, max_chars);
+        (Some(format!("{source}\n{bounded}")), None)
     }
+}
+
+/// Строки журнала, которые МОГУТ объяснить прогон роли: всё, что висит на
+/// посторонних подсистемах (телеграм/ватсап/слак-адаптеры, health-пинги), к
+/// ответу модели отношения не имеет. Возвращает (текст, сколько строк отброшено).
+fn relevant_journal_lines(text: &str) -> (String, usize) {
+    const FOREIGN: &[&str] = &[
+        "hermes_plugins.platforms",
+        "Telegram",
+        "WhatsApp",
+        "Slack",
+        "gateway_heartbeat",
+    ];
+    let mut kept: Vec<&str> = Vec::new();
+    let mut dropped = 0usize;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if FOREIGN.iter().any(|m| line.contains(m)) {
+            dropped += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    (kept.join("\n"), dropped)
 }
 
 /// How many trailing characters of the driver journal the adapter keeps
@@ -409,6 +452,11 @@ impl AdapterError {
     pub fn failure_class(&self) -> &'static str {
         match self {
             AdapterError::BadOutput { .. } => devai_core::types::failure_class::RESPONSE_FORM,
+            // Процесс убит сигналом — это остановка извне, а не отказ провайдера:
+            // иначе карточка говорит «провайдер», а консоль показывает работу.
+            AdapterError::AgentFailure(r) if r.hint == Some("killed_by_signal") => {
+                devai_core::types::failure_class::KILLED
+            }
             AdapterError::Agent(_)
             | AdapterError::AgentFailure(_)
             | AdapterError::Io(_)
@@ -439,6 +487,14 @@ pub trait FormLoopHost {
     /// continue — form attempts are never spent on provider failures
     /// (REQ-FG-03).
     fn attempt_failed(&mut self, attempt: u32, class: &'static str, error: &str);
+
+    /// GDE писать улики этой попытки. Каждая попытка — своя строка прогона, а
+    /// значит и свой каталог: иначе переспросы делят один `usage.json` с первой
+    /// попыткой, и их расход (десятки миллионов токенов) невидим построчно, а
+    /// сессия переспроса не находится для «продолжить» (16.11).
+    fn attempt_evidence(&mut self, _attempt: u32) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Terminal result of [`AgentRuntime::run_with_form_loop`].
@@ -506,6 +562,9 @@ impl AgentRuntime {
         let mut violations: Vec<String> = Vec::new();
         for attempt in 1..=total {
             host.attempt_started(attempt);
+            if let Some(dir) = host.attempt_evidence(attempt) {
+                req.evidence = Some(dir);
+            }
             req.repair = if attempt == 1 {
                 None
             } else {
@@ -763,11 +822,23 @@ impl AgentRuntime {
         if !out.status.success() {
             let (driver_log_tail, driver_log_note) = journal.tail_since(DRIVER_LOG_READ_CHARS);
             return Err(AdapterError::AgentFailure(Box::new(AgentFailureReport {
-                message: format!("`{PROVIDER_HERMES}` exited with {}", out.status),
+                message: match out.status.code() {
+                    Some(_) => format!("`{PROVIDER_HERMES}` exited with {}", out.status),
+                    // Сигнал — это ВНЕШНЯЯ остановка, а не отказ модели: так и
+                    // пишем, и так и классифицируем.
+                    None => format!(
+                        "`{PROVIDER_HERMES}` остановлен сигналом ({}) — процесс убит извне,                          ответа модели нет",
+                        out.status
+                    ),
+                },
                 exit_code: out.status.code(),
                 stdout: String::from_utf8_lossy(&out.stdout).to_string(),
                 stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-                hint: None,
+                hint: if out.status.code().is_none() {
+                    Some("killed_by_signal")
+                } else {
+                    None
+                },
                 duration_ms: started.elapsed().as_millis() as u64,
                 driver_log_tail,
                 driver_log_note,
@@ -853,6 +924,20 @@ impl AgentRuntime {
         format!("=== ROLE (system instructions) ===\n{system}\n\n=== TASK ===\n{user}")
     }
 
+    /// The prompt of a CONTINUED execution: the role's brief is already in the
+    /// session that is being resumed, so sending it again would only spend the
+    /// context twice. What the role needs is the one fact the session cannot
+    /// know — that this is a continuation — and the rule that still binds:
+    /// finish honestly or say what is left.
+    fn hermes_continuation_prompt() -> String {
+        "Продолжай с того места, где остановился. Контекст этой сессии — твоя \
+         предыдущая попытка на этой же задаче: не пересказывай сделанное и не \
+         перечитывай заново то, что уже выяснено. Доведи работу до состояния, \
+         которое можно честно опубликовать отчётом; если снова не успеваешь — \
+         прямо перечисли, что осталось несделанным."
+            .to_string()
+    }
+
     /// Pure argv builder for one `hermes -z` invocation. Flag sources are
     /// the ratified set: `-m` from `ExecRequest.model` (R3), `--provider`
     /// from `provider_override` only when it is a real override (OQ-4),
@@ -863,7 +948,13 @@ impl AgentRuntime {
     /// artifact the role produces. The flag is absent only when the request
     /// carries no evidence path at all (a bare driver/probe call).
     fn hermes_argv(req: &ExecRequest) -> Result<Vec<String>, AdapterError> {
-        let mut argv = vec!["-z".to_string(), Self::hermes_prompt(req)];
+        // A continued run carries its brief in the session it resumes; only a
+        // fresh run needs the full prompt.
+        let prompt = match req.resume.as_deref() {
+            Some(s) if !s.is_empty() => Self::hermes_continuation_prompt(),
+            _ => Self::hermes_prompt(req),
+        };
+        let mut argv = vec!["-z".to_string(), prompt];
         let toolsets = hermes_toolsets_for(&req.role)?;
         // R2: empty `tools:` == run without `-t` (hermes keeps its own
         // configured posture; the operator's user config is not silently
@@ -888,6 +979,13 @@ impl AgentRuntime {
         if let Some(path) = hermes_usage_path(req) {
             argv.push("--usage-file".into());
             argv.push(path.display().to_string());
+        }
+        // Continue an existing conversation: the earlier attempt's context is
+        // the point of the «продолжить» door, so the driver opens THAT
+        // session instead of starting a new one.
+        if let Some(session) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+            argv.push("--resume".into());
+            argv.push(session.to_string());
         }
         Ok(argv)
     }
@@ -1718,6 +1816,7 @@ mod tests {
             repair: None,
             humanize: HumanizePolicy::default(),
             task_name: devai_store::config::TaskNamePolicy::default(),
+            resume: None,
         }
     }
 
@@ -2224,6 +2323,72 @@ mod tests {
             "high",
             "the level is part of the selection, passed verbatim"
         );
+    }
+
+    #[test]
+    fn the_journal_excerpt_drops_foreign_subsystems_and_says_how_many() {
+        // Журнал hermes общий: строки телеграм-адаптера не объясняют прогон
+        // роли и читались как «причина падения» (16.11).
+        let text = "2026 WARNING agent.conversation_loop: API call failed\n\
+                    2026 WARNING hermes_plugins.platforms__telegram.adapter: network error\n\
+                    2026 INFO agent.tool_executor: write_file refused\n\
+                    2026 WARNING hermes_plugins.platforms__telegram.adapter: reconnect\n";
+        let (kept, dropped) = relevant_journal_lines(text);
+        assert_eq!(dropped, 2, "две строки чужой подсистемы");
+        assert!(kept.contains("API call failed"), "{kept}");
+        assert!(kept.contains("write_file refused"), "{kept}");
+        assert!(
+            !kept.contains("telegram"),
+            "чужие строки не выдаются за улику: {kept}"
+        );
+    }
+
+    #[test]
+    fn a_process_killed_by_signal_is_not_a_provider_refusal() {
+        // Карточка говорила «провайдер», а консоль показывала работу роли:
+        // сигнал — это внешняя остановка, и класс обязан это называть.
+        let report = AgentFailureReport {
+            message: "`hermes` остановлен сигналом".into(),
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            hint: Some("killed_by_signal"),
+            duration_ms: 10,
+            driver_log_tail: None,
+            driver_log_note: None,
+        };
+        let e = AdapterError::AgentFailure(Box::new(report));
+        assert_eq!(e.failure_class(), devai_core::types::failure_class::KILLED);
+    }
+
+    #[test]
+    fn a_continued_run_opens_the_named_session_and_asks_to_carry_on() {
+        // The «продолжить» door: the driver must open THAT conversation — the
+        // whole point is the context the earlier attempt built — and must not
+        // be handed the full brief again (it is already in the session).
+        let mut r = req("hermes", "implementation-report");
+        r.resume = Some("local-abc123".into());
+        let argv = AgentRuntime::hermes_argv(&r).unwrap();
+        let pos = argv
+            .iter()
+            .position(|a| a == "--resume")
+            .expect("a resumed run names its session");
+        assert_eq!(argv[pos + 1], "local-abc123");
+        let prompt = &argv[1];
+        assert!(
+            prompt.starts_with("Продолжай с того места"),
+            "the resumed prompt is the continuation, not the brief: {prompt}"
+        );
+        assert!(
+            !prompt.contains("Minimal process"),
+            "the brief is not re-sent into a session that already has it"
+        );
+
+        // A fresh run keeps both: no flag, full brief.
+        let fresh = req("hermes", "implementation-report");
+        let argv = AgentRuntime::hermes_argv(&fresh).unwrap();
+        assert!(!argv.iter().any(|a| a == "--resume"));
+        assert!(argv[1].contains("Minimal process"));
     }
 
     #[test]

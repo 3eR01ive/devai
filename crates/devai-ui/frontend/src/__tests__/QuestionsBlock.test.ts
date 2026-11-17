@@ -143,4 +143,66 @@ describe("QuestionsBlock", () => {
     await buttons[1].trigger("click");
     expect((w.emitted("answer")![1] as [unknown, string])[1]).toBe("остановить");
   });
+
+  it("вопрос гейта не подменяется вопросами постановки", () => {
+    // Прецедент 16.11: прогон упал на форме ответа, платформа задала вопрос
+    // «чинить источник формы», а карточка показала три вопроса ПОСТАНОВКИ —
+    // человек ответил бы не на то.
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [
+          {
+            id: "q-gate", task_id: "t", execution_id: null,
+            text: "роль 3 раза подряд не смогла отдать ответ нужной формы — что делать",
+            context: "gate=response-form-loop role=implementation-agent attempts=3",
+            options: [], blocking: true, status: "OPEN", answer: null,
+            answered_by: null, answered_at: null, created_at: "2026-11-16T15:13:18Z",
+          } as any,
+        ],
+        events: [],
+        busy: null,
+        protocol: {
+          verdict: "APPROVED",
+          human_paragraph: "постановка принята",
+          checklist: [],
+          questions: ["консоль входит в объём вехи?", "что с телефоном?", "терминал отдельно?"],
+        } as any,
+      },
+    });
+    const text = w.text();
+    expect(text).toContain("ответ нужной формы");
+    expect(text).not.toContain("консоль входит в объём вехи?");
+    // и ответ на него — свободный, а не «ответ на каждый вопрос протокола»
+    expect(w.findAll("textarea").length).toBe(0);
+    expect(w.findAll("input").length).toBe(1);
+  });
+
+  it("вопрос с объявленными вариантами отвечается выбором, а не текстом", () => {
+    // Прецедент 16.11 (бюджет): платформа хранит варианты ответа, карточка
+    // давала свободное поле — человек писал своё, получал «выбери из
+    // сохранённых», а сами варианты были видны только в тексте ошибки.
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [
+          {
+            id: "q-budget", task_id: "t", execution_id: null,
+            text: "бюджет задачи исчерпан: 61887057 из 90000000",
+            context: "gate=usage-budget role=implementation-agent spent=61887057 limit=90000000",
+            options: ["поднять до 151887057", "остановиться"],
+            blocking: true, status: "OPEN", answer: null,
+            answered_by: null, answered_at: null, created_at: "2026-11-16T16:19:00Z",
+          } as any,
+        ],
+        events: [],
+        busy: null,
+        protocol: null,
+      },
+    });
+    const buttons = w.findAll("button").map((b) => b.text());
+    expect(buttons).toContain("поднять до 151887057");
+    expect(buttons).toContain("остановиться");
+    // свободного поля нет: ответ ровно из словаря платформы
+    expect(w.findAll("input").length).toBe(0);
+    expect(w.findAll("textarea").length).toBe(0);
+  });
 });

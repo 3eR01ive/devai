@@ -243,6 +243,10 @@ pub enum WorkflowOp {
     Return {
         rationale: Option<String>,
     },
+    /// Взять назад СВОЙ возврат на доработку: отчёт приёмки снова в силе.
+    Unreturn {
+        rationale: Option<String>,
+    },
     Pause {
         reason: Option<String>,
     },
@@ -296,7 +300,17 @@ pub struct ApproveOutcome {
 /// `task.run` — the engine drive of one task through the autonomous
 /// stages. All store effects stay inside the engine; the outcome carries
 /// the rendering facts (fresh-report identity, gate report text).
-#[derive(Debug, Clone)]
+/// What the human declares when they change the home's token budgets.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BudgetSetReq {
+    /// `None` — не менять; `Some(0)` — снять лимит; `Some(n)` — поставить.
+    pub run: Option<u64>,
+    pub task: Option<u64>,
+    pub day: Option<u64>,
+    /// The human's own words; empty is refused (the act must be attributable).
+    pub reason: String,
+}
+
 pub struct RunReq {
     pub id: String,
     pub agent: String,
@@ -375,6 +389,10 @@ pub struct SupervisedRunReq {
     pub run_id: String,
     /// Where the caller expects the handshake (plain file, atomic rename).
     pub ack: PathBuf,
+    /// The driver session this run CONTINUES («продолжить» door): the stage is
+    /// driven as usual, but the role process opens the earlier conversation.
+    /// `None` — a fresh run.
+    pub resume: Option<String>,
 }
 
 /// Потолок сериализованной спеки (байты). Решение оператора 09.11: держим
@@ -832,6 +850,9 @@ impl Api {
             WorkflowOp::Return { rationale } => self.run_op(id, move |t, a| {
                 workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
             }),
+            WorkflowOp::Unreturn { rationale } => self.run_op(id, move |t, a| {
+                workflow::undo_return(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+            }),
             WorkflowOp::Rewind { to, reason } => self.run_op(id, move |t, a| {
                 let target = TaskState::parse(&to)
                     .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
@@ -1015,6 +1036,10 @@ impl Api {
     }
     pub fn task_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
         self.task_op(id, WorkflowOp::Return { rationale })
+    }
+    /// Взять назад свой возврат на доработку (акт человека).
+    pub fn task_unreturn(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        self.task_op(id, WorkflowOp::Unreturn { rationale })
     }
     pub fn task_pause(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
         self.task_op(id, WorkflowOp::Pause { reason })
@@ -1222,11 +1247,217 @@ impl Api {
         self.launch_now(&task, &req, run_id)
     }
 
+    /// Declare the home's token budgets — the human act behind the «Расход»
+    /// screen and `devai usage budget`.
+    ///
+    /// The numbers go into the home's DECLARED data (`config/workflow/
+    /// usage.yaml`), which is the same file the engine reads before every
+    /// stage: the next launch enforces them without a restart and without a
+    /// second copy anywhere. The act leaves ONE append-only event carrying the
+    /// previous and the new numbers and the human's own reason — «кто поднял
+    /// лимит и почему» stays readable in history.
+    pub fn usage_budget_set(&self, req: &BudgetSetReq) -> ApiResult<crate::usage::BudgetLimits> {
+        let reason = req.reason.trim();
+        if reason.is_empty() {
+            return Err(ApiError::refused(
+                "reason_required",
+                "изменение бюджета — акт человека: нужна причина, она останется в истории",
+            ));
+        }
+        let cfg_dir = self.home.join("config");
+        let before = devai_store::config::load_usage_policy(&cfg_dir.join("workflow"))?;
+        // `None` в запросе = «не трогать этот уровень»; явный ноль = «без
+        // лимита» (та же орфография, что у загрузчика). Так частичная правка
+        // не стирает остальные два бюджета молча.
+        let level = |want: Option<u64>, current: Option<u64>| match want {
+            None => current,
+            Some(0) => None,
+            Some(n) => Some(n),
+        };
+        let next = devai_store::config::TokenBudgets {
+            run: level(req.run, before.budgets.run),
+            task: level(req.task, before.budgets.task),
+            day: level(req.day, before.budgets.day),
+        };
+        let path = crate::usage::write_home_budgets(&cfg_dir, &next).map_err(|e| {
+            ApiError::refused("budget_write_failed", format!("бюджеты не записались: {e}"))
+        })?;
+        // Read BACK through the platform's own loader: the answer the caller
+        // gets is the policy the next run will actually enforce, not the
+        // numbers we hoped we wrote.
+        let after = devai_store::config::load_usage_policy(&cfg_dir.join("workflow"))?;
+        self.store.insert_event(
+            None,
+            event_kind::USAGE_BUDGETS_SET,
+            &self.actor,
+            serde_json::json!({
+                "path": path.display().to_string(),
+                "previous": {
+                    "run": before.budgets.run,
+                    "task": before.budgets.task,
+                    "day": before.budgets.day,
+                },
+                "next": {
+                    "run": after.budgets.run,
+                    "task": after.budgets.task,
+                    "day": after.budgets.day,
+                },
+                "reason": reason,
+            }),
+        )?;
+        Ok(crate::usage::BudgetLimits {
+            run: after.budgets.run,
+            task: after.budgets.task,
+            day: after.budgets.day,
+            raised_to: None,
+        })
+    }
+
+    /// The «продолжить» door: run the CURRENT stage of the task again, but
+    /// make the role process open the driver session of the PREVIOUS run
+    /// instead of starting from an empty context.
+    ///
+    /// What it is not: it is not a new attempt at a different stage, and it
+    /// does not decide anything for the human. The stage, the role, the
+    /// workspace and the single-writer guard are exactly those of an ordinary
+    /// run — the one added fact is the session. A run that has no recorded
+    /// session (an older run predating usage collection) is refused with the
+    /// reason instead of being launched as a silent fresh start.
+    pub fn exec_continue(&self, execution_prefix: &str) -> ApiResult<RunStartOutcome> {
+        let execution = self.store.get_execution(execution_prefix)?;
+        let task = self.store.get_task(&execution.task_id.to_string())?;
+        // Сессию берём у ТОГО прогона, который её оставил. Выбранный человеком
+        // прогон может быть переспросом формы: строка есть, улик нет — тогда
+        // идём по цепочке назад (parent_execution) и по другим прогонам той же
+        // роли этой стадии. Отказ остаётся, когда сессии нет НИ У КОГО.
+        let (session, source) = self.session_for_continue(&execution)?;
+        let req = RunReq {
+            id: task.id.to_string(),
+            agent: execution.agent_name.clone().unwrap_or_default(),
+            workspace: None,
+            force_reaudit: false,
+        };
+        let run_id = new_id().to_string();
+        // The dead-owner sweep is the same one a launch does (REQ-AR-05/08):
+        // a provably dead owner must not hold the slot while we ask for it.
+        reclaim::reclaim(&self.store, Some(task.id))?;
+        let task = self.store.get_task(&task.id.to_string())?;
+        let parent = source;
+        let out = self.launch_now_resuming(&task, &req, run_id, Some(session))?;
+        // Связь: новый прогон — ПРОДОЛЖЕНИЕ названного, а не независимая
+        // попытка. Пишется после рукопожатия (строку открывает раннер), только
+        // как метаданные: состояние и владельца строки это не трогает.
+        if let Some(started) = out.execution_id.as_deref() {
+            if let Ok(child) = started.parse::<Id>() {
+                self.store.set_parent_execution(child, parent)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Найти сессию для продолжения: сам прогон → его цепочка `parent_execution`
+    /// → другие прогоны той же роли (свежие первыми). Возвращает сессию и
+    /// прогон, которому она принадлежит: именно он становится родителем, чтобы
+    /// карточка говорила правду о том, что продолжают.
+    fn session_for_continue(&self, execution: &RoleExecution) -> ApiResult<(String, Id)> {
+        if let Ok(session) = self.session_of(execution) {
+            return Ok((session, execution.id));
+        }
+        let all = self.store.list_executions(Some(execution.task_id))?;
+        // Цепочка продолжений выбранного прогона — в порядке от ближнего.
+        let mut cursor = execution.parent_execution;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(parent) = cursor {
+            if !seen.insert(parent) {
+                break;
+            }
+            if let Some(row) = all.iter().find(|e| e.id == parent) {
+                if let Ok(session) = self.session_of(row) {
+                    return Ok((session, row.id));
+                }
+                cursor = row.parent_execution;
+            } else {
+                break;
+            }
+        }
+        // Фолбэк: прогоны той же роли на этой же задаче, свежие первыми —
+        // переспрос формы живёт отдельной строкой, но разговор у стадии один.
+        let mut same_role: Vec<&RoleExecution> = all
+            .iter()
+            .filter(|e| e.role_slug == execution.role_slug && e.id != execution.id)
+            .collect();
+        same_role.sort_by_key(|e| std::cmp::Reverse(e.started_at));
+        for row in same_role {
+            if let Ok(session) = self.session_of(row) {
+                return Ok((session, row.id));
+            }
+        }
+        Err(ApiError::refused(
+            "no_session",
+            format!(
+                "ни у прогона {}, ни у других прогонов роли `{}` на этой задаче нет записанной \
+                 сессии — продолжать нечего; нужен новый запуск",
+                execution.id, execution.role_slug
+            ),
+        ))
+    }
+
+    /// The driver session of one execution, read from the platform's own
+    /// evidence: the usage report the driver wrote for that run. Absence is a
+    /// typed refusal that NAMES the reason — «continue» against an unknown
+    /// conversation would be a fresh start wearing the wrong label.
+    fn session_of(&self, execution: &RoleExecution) -> ApiResult<String> {
+        let path = self
+            .home
+            .join("evidence")
+            .join(execution.task_id.to_string())
+            .join(execution.id.to_string())
+            .join("usage.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            ApiError::refused(
+                "no_session",
+                format!(
+                    "прогон {} не оставил отчёта о расходе ({}): сессии, которую можно продолжить, нет — {e}",
+                    execution.id,
+                    path.display()
+                ),
+            )
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            ApiError::refused(
+                "no_session",
+                format!("отчёт о расходе не читается как JSON: {e}"),
+            )
+        })?;
+        value
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::refused(
+                    "no_session",
+                    "в отчёте о расходе нет session_id: продолжать нечего".to_string(),
+                )
+            })
+    }
+
     /// The launch proper, after the dead-owner sweep. Every outcome is TYPED
     /// (started / already running with the owner's id / refused with a
     /// reason); a launch that did not happen is an EVENT with the consecutive
     /// counter (REQ-AR-04/06/13), never silence.
     fn launch_now(&self, task: &Task, req: &RunReq, run_id: String) -> ApiResult<RunStartOutcome> {
+        self.launch_now_resuming(task, req, run_id, None)
+    }
+
+    /// The launch proper with the «продолжить» fact carried into the runner.
+    fn launch_now_resuming(
+        &self,
+        task: &Task,
+        req: &RunReq,
+        run_id: String,
+        resume: Option<String>,
+    ) -> ApiResult<RunStartOutcome> {
         let state = task.state.as_str().to_string();
         let answer = |execution_id: Option<String>, outcome: RunLaunch, reason: Option<String>| {
             let line = crate::launch_line(outcome, execution_id.as_deref(), reason.as_deref());
@@ -1242,7 +1473,7 @@ impl Api {
         if let Some(reason) = self.state_launch_refusal(task)? {
             return Ok(answer(None, RunLaunch::Refused, Some(reason)));
         }
-        let launched = launch::launch(&self.launch_request(task, req, &run_id));
+        let launched = launch::launch(&self.launch_request_resuming(task, req, &run_id, resume));
         self.settle_launch(task, launched, answer)
     }
 
@@ -1302,7 +1533,15 @@ impl Api {
     /// The one launch request this call describes: the home, the task, the run
     /// number and the caller's choices. Platform facts (actor, isolation) come
     /// from THIS process, never the caller.
-    fn launch_request(&self, task: &Task, req: &RunReq, run_id: &str) -> LaunchRequest {
+    /// The request, with the «продолжить» fact when there is one: a session
+    /// to continue. `None` is an ordinary fresh run.
+    fn launch_request_resuming(
+        &self,
+        task: &Task,
+        req: &RunReq,
+        run_id: &str,
+        resume: Option<String>,
+    ) -> LaunchRequest {
         LaunchRequest {
             home: self.home.clone(),
             task_id: task.id.to_string(),
@@ -1314,10 +1553,11 @@ impl Api {
             // The runner THIS handle resolved; `None` keeps the platform's own
             // resolution (an explicit seam, not a global env read at the door).
             runner: self.runner.clone(),
+            resume,
         }
     }
 
-    /// The detached runner's entry (the CLI's hidden `__supervise` command):
+    /// The detached runner's entry (the CLI's hidden `supervise` command):
     /// DRAFT bookkeeping, brakes, the execution row (owned by THIS process),
     /// the handshake, then the engine drive of the whole chain. Every refusal
     /// travels through the ack file, so the caller that already returned still
@@ -1422,6 +1662,9 @@ impl Api {
             .with_force_reaudit(req.force_reaudit);
         if let Some(w) = req.workspace.as_deref() {
             engine = engine.with_workspace(w);
+        }
+        if let Some(session) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+            engine = engine.with_resume_session(session);
         }
         match engine.advance(&req.task_id, &req.agent, &self.actor) {
             Ok(report) => Ok(report),
@@ -2888,6 +3131,27 @@ impl Api {
     }
 
     pub fn contract_add(&self, req: ContractAddReq) -> ApiResult<ContractRegistration> {
+        // Форма проверяется ДО того, как станет правилом для ролей: контракт с
+        // недописанным объектом — не «строгая схема», а ловушка, в которой
+        // роль будет отвергаться за форму, которую ей не объявили (16.11).
+        let schema: serde_json::Value = serde_json::from_str(&req.schema).map_err(|e| {
+            ApiError::refused(
+                "contract_not_json",
+                format!("схема контракта не разбирается как JSON: {e}"),
+            )
+        })?;
+        let ugly = devai_core::contract_shape::under_specified_paths(&schema);
+        if !ugly.is_empty() {
+            return Err(ApiError::refused(
+                "contract_under_specified",
+                format!(
+                    "контракт {}@{} объявляет объекты без свойств: {}. Объявите поля (или                      additionalProperties, если это словарь) — иначе роль не знает, что                      заполнять, и цикл переспроса будет тратить запуски впустую",
+                    req.name,
+                    req.version,
+                    ugly.join(", ")
+                ),
+            ));
+        }
         self.store
             .put_contract(&req.name, req.version, &req.schema)?;
         Ok(ContractRegistration {

@@ -111,8 +111,25 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
             agent,
             workspace,
             force_reaudit,
-        } => supervise(ctx, task, run, ack, agent, workspace, force_reaudit, json),
+            resume,
+        } => supervise(
+            ctx,
+            task,
+            run,
+            ack,
+            agent,
+            workspace,
+            force_reaudit,
+            resume,
+            json,
+        ),
         Cmd::Api(c) => api_registry(ctx, c, json),
+        Cmd::Budget {
+            run,
+            task,
+            day,
+            reason,
+        } => budget(ctx, run, task, day, reason.as_deref(), json),
         Cmd::Usage {
             task,
             day,
@@ -578,7 +595,8 @@ fn task_verbs(ctx: &Ctx, cmd: TaskCmd, json: bool) -> Result<()> {
         | TaskCmd::Approve { .. }
         | TaskCmd::Reject { .. }
         | TaskCmd::Accept { .. }
-        | TaskCmd::Return { .. }) => task_verdicts(ctx, cmd)?,
+        | TaskCmd::Return { .. }
+        | TaskCmd::Unreturn { .. }) => task_verdicts(ctx, cmd)?,
         cmd @ (TaskCmd::Start { .. }
         | TaskCmd::Pause { .. }
         | TaskCmd::Resume { .. }
@@ -950,7 +968,10 @@ fn task_verdicts(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             render_mutation(&op(ctx.api().task_accept(&id, rationale))?)?;
         }
         TaskCmd::Return { id, rationale } => {
-            render_mutation(&op(ctx.api().task_return(&id, rationale))?)?
+            render_mutation(&op(ctx.api().task_return(&id, rationale))?)?;
+        }
+        TaskCmd::Unreturn { id, rationale } => {
+            render_mutation(&op(ctx.api().task_unreturn(&id, rationale))?)?
         }
         _ => unreachable!("the dispatcher routes only verdict arms here"),
     }
@@ -1739,7 +1760,7 @@ fn render_quality_text(o: &devai_api::RunOutcome) {
     }
 }
 
-/// The hidden runner arm (`__supervise`, REQ-AR-01/03): open the execution
+/// The hidden runner arm (`supervise`, REQ-AR-01/03): open the execution
 /// row owned by THIS detached process, hand the caller the id, drive the
 /// chain, and close the row with the role's own outcome. Everything it prints
 /// lands in the run's `supervisor.log` under the home's evidence tree.
@@ -1751,6 +1772,7 @@ fn supervise(
     agent: Option<String>,
     workspace: Option<std::path::PathBuf>,
     force_reaudit: bool,
+    resume: Option<String>,
     json: bool,
 ) -> Result<()> {
     let task_ref = task.clone();
@@ -1762,6 +1784,7 @@ fn supervise(
         force_reaudit,
         run_id: run,
         ack,
+        resume,
     };
     let result = ctx
         .api()
@@ -2910,6 +2933,13 @@ fn exec(ctx: &Ctx, cmd: ExecCmd, json: bool) -> Result<()> {
                 .map_err(render_api_error)?;
             outln!("execution {} completed", short(&e.id));
         }
+        ExecCmd::Continue { exec_id } => {
+            let out = ctx
+                .api()
+                .exec_continue(&exec_id)
+                .map_err(render_api_error)?;
+            outln!("{}", out.line);
+        }
         ExecCmd::Transcript { id, execution } => {
             let t = ctx
                 .api()
@@ -3132,7 +3162,7 @@ fn exec(ctx: &Ctx, cmd: ExecCmd, json: bool) -> Result<()> {
 /// involved and each address comes from ONE source: the execution's own dir
 /// (`launch::run_evidence_dir` with the execution id) and the RUN's dir
 /// (`launch::run_evidence_dir`/`launch::runner_tail_path` with the run id) —
-/// exactly where `__supervise` and the adapters wrote them.
+/// exactly where `supervise` and the adapters wrote them.
 fn render_evidence(e: &RoleExecution, home: &Path) {
     let task_id = e.task_id.to_string();
     let ev = devai_runtime::launch::run_evidence_dir(home, &task_id, &e.id.to_string());
@@ -3147,7 +3177,7 @@ fn render_evidence(e: &RoleExecution, home: &Path) {
         ev.join(devai_runtime::LIVE_STDERR_FILE),
     ];
     // The runner's own record (exit code + transcript tail) is written by
-    // `__supervise` under the RUN's dir; the same address is read here, so
+    // `supervise` under the RUN's dir; the same address is read here, so
     // the record the platform wrote is the record the operator sees.
     if let Some(run_id) = e.run_id {
         let run = run_id.to_string();
@@ -3613,4 +3643,59 @@ mod freshness_line_tests {
             "the stored marker is printed verbatim"
         );
     }
+}
+
+/// `devai budget [--run N] [--task N] [--day N] [--reason "…"]`.
+///
+/// Without flags: what the home declares right now (the same numbers the
+/// «Расход» screen shows). With flags: the HUMAN act of declaring them —
+/// refused without a reason, recorded with the previous numbers in history.
+fn budget(
+    ctx: &Ctx,
+    run: Option<u64>,
+    task: Option<u64>,
+    day: Option<u64>,
+    reason: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let writing = run.is_some() || task.is_some() || day.is_some();
+    let limits = if writing {
+        let reason = reason.unwrap_or("").trim();
+        if reason.is_empty() {
+            bail!(
+                "изменение бюджета — акт человека: нужна причина (--reason), она останется в истории"
+            );
+        }
+        ctx.api().usage_budget_set(&devai_api::BudgetSetReq {
+            run,
+            task,
+            day,
+            reason: reason.to_string(),
+        })?
+    } else {
+        // Чтение: те же лимиты, что видит экран расхода — из объявленной
+        // политики дома (без прогонов и без побочных эффектов).
+        ctx.api().usage_limits()?
+    };
+    if json {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&limits).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let word = |v: Option<u64>| match v {
+        Some(n) => format!("{n}"),
+        None => "без лимита".to_string(),
+    };
+    outln!(
+        "бюджеты дома: прогон {} · задача {} · сутки {}",
+        word(limits.run),
+        word(limits.task),
+        word(limits.day)
+    );
+    if writing {
+        outln!("записано в декларацию дома; следующий прогон уже считает по этим числам");
+    }
+    Ok(())
 }

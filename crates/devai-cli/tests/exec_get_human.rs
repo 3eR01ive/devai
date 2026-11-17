@@ -4,7 +4,7 @@
 //! `--json` shape had a test, so the human form could drift unnoticed.
 //!
 //! The decisive case is the RUNNER's own record (`role_output_tail.txt`):
-//! `__supervise` writes it into the RUN's evidence dir while `exec get` used
+//! `supervise` writes it into the RUN's evidence dir while `exec get` used
 //! to look in the EXECUTION's dir, so the block was never printed on a real
 //! launch (R1 of the rework). A hand-made file in the read dir would hide
 //! that, so this test drives a REAL `task run --agent mock` and asserts the

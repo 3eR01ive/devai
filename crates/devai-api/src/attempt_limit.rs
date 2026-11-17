@@ -113,6 +113,22 @@ impl AttemptLimitView {
 
 /// Whether the count reached the declared limit. `None` = no limit: the rule
 /// never stops (and zero is NOT «stop at once», REQ-AL-04 AC2).
+/// Свежий отчёт приёмки ждёт РЕШЕНИЯ человека, а не нового прогона: предел
+/// попыток роли здесь не при чём и не должен запирать приёмку вопросом
+/// «продолжить/остановить». Живой прецедент 16.11: человек взял назад свой
+/// возврат, отчёт снова стал CURRENT — и вместо «принять» получил вопрос о
+/// пределе, а ответ на него запустил нового аудитора.
+pub fn waits_for_human_decision(
+    state: devai_core::types::TaskState,
+    artifacts: &[devai_core::types::Artifact],
+) -> bool {
+    state == devai_core::types::TaskState::Qa
+        && artifacts.iter().any(|a| {
+            a.kind == devai_core::types::ArtifactKind::QualityReport
+                && a.status == devai_core::types::ArtifactStatus::Current
+        })
+}
+
 pub fn limit_reached(attempts: u32, limit: Option<u32>) -> bool {
     limit.is_some_and(|limit| attempts >= limit)
 }
@@ -656,6 +672,41 @@ mod tests {
         assert!(v.phrase().contains("2 из 5"));
         let v = AttemptLimitView::new("requirements-analyst", 7, None);
         assert_eq!(v.line, "попыток без прогресса: 7 — без предела");
+        // Свежий отчёт приёмки ждёт решения человека, а не прогона: предел
+        // попыток не должен запирать приёмку вопросом (прецедент 16.11).
+        use devai_core::types::{Artifact, ArtifactKind, ArtifactStatus, DataCategory};
+        let rep = |status: ArtifactStatus| Artifact {
+            id: devai_core::types::new_id(),
+            task_id: devai_core::types::new_id(),
+            kind: ArtifactKind::QualityReport,
+            name: "quality-report".into(),
+            seq: 1,
+            category: DataCategory::Artifact,
+            status,
+            sha256: "x".into(),
+            size: 1,
+            media_type: "text/plain".into(),
+            contract: None,
+            created_by: "user".into(),
+            execution_id: None,
+            depends_on: vec![],
+            created_at: chrono::Utc::now(),
+        };
+        assert!(waits_for_human_decision(
+            devai_core::types::TaskState::Qa,
+            &[rep(ArtifactStatus::Current)]
+        ));
+        assert!(
+            !waits_for_human_decision(
+                devai_core::types::TaskState::Qa,
+                &[rep(ArtifactStatus::Stale)]
+            ),
+            "потушенный отчёт решения не ждёт — там как раз нужен новый прогон"
+        );
+        assert!(
+            !waits_for_human_decision(devai_core::types::TaskState::Rework, &[rep(ArtifactStatus::Current)]),
+            "в REWORK решает не отчёт, а работа"
+        );
         assert!(!limit_reached(7, None), "no limit never stops");
         assert!(!limit_reached(4, Some(5)));
         assert!(limit_reached(5, Some(5)));

@@ -4,6 +4,7 @@
 //! and render domain results.
 
 pub mod agent_failure;
+pub mod contract_shape;
 pub mod error;
 pub mod graph;
 pub mod inbox;
