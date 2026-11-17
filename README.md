@@ -22,7 +22,7 @@ anything merges.
 
 - **Sovereign task queue** — DRAFT → ANALYSIS → REVIEW → APPROVAL → EXECUTE → QA → ACCEPTED, with human gates where the decision is substance, not ceremony.
 - **Declarative evaluation** — the QA profile (gates, checks, anchors, floors, weights, verdict) is a YAML file. The platform runs gates and mechanical probes; the auditor model only scores rubric checks and must attach evidence.
-- **Typed API, CLI as its first consumer** — every read *and* write goes through `devai-api` (typed Req/Outcome, machine-readable error codes); nothing touches the store directly.
+- **One server, thin clients** — `devai demon` owns the home, the store and the single write path; the window, the phone page and the console only name operations over the API (typed Req/Outcome, machine-readable error codes) and draw the answer. Which operations write, and whether a call may write, is decided by the server from the published registry — no client holds a permission list.
 - **Append-only SQLite** — events are never rewritten, artifacts are content-addressed, rework is a versioned lineage, not an overwrite.
 - **Local-first** — no network calls in product code; coding agents are integrated as local subprocess adapters.
 
@@ -92,15 +92,23 @@ gives a window without assets), and copies the binaries into `./bin/` so a stale
 ## The desktop window (devai-ui)
 
 The window is a Tauri app; its frontend is a Vue/Vite SPA in
-`crates/devai-ui/frontend`. It talks to the same platform API as the CLI — every
-click is a published operation, and the window keeps a mutation allowlist that is
-enforced by tests.
+`crates/devai-ui/frontend`. It is a THIN CLIENT: every click names a published
+operation and the **server** (`devai demon`) answers it. The window keeps no
+command→operation table and no mutation allowlist — it does not know which
+operations write, and it cannot: the request carries no permission, the class
+comes from the registry. Tauri is only used for machine work (the folder picker,
+the tray, notifications, the LAN access switch).
+
+Start the server first. Without it the window, the phone and the console say
+"сервера нет" and name `devai demon` — none of them opens the home behind the
+server's back.
 
 ### Run it (development)
 
 ```sh
 devai init                 # once: materialize $DEVAI_HOME (config tree + store)
-./run-ui.sh                # ~/.devai
+devai demon                # the platform server — keep it running
+./run-ui.sh                # ~/.devai (another terminal)
 ./run-ui.sh --home /path   # another home
 ```
 
@@ -121,12 +129,13 @@ WEBKIT_DISABLE_COMPOSITING_MODE=1 \
 ./bin/devai-ui
 ```
 
-Environment the window honours:
+Environment the server and the window honour:
 
-- `DEVAI_HOME` — which home to show (default `~/.devai`).
-- `DEVAI_RUNNER` — the `devai` binary the window calls to launch role runs. Without
-  it the card honestly reports `no platform runner binary — set DEVAI_RUNNER`;
-  the window never runs a role inside its own process.
+- `DEVAI_HOME` — which home to serve/show (default `~/.devai`).
+- `DEVAI_RUNNER` — the `devai` binary the SERVER launches role runs with (and the
+  window uses for the human `task merge` act). Without it the card honestly
+  reports `no platform runner binary — set DEVAI_RUNNER`; no surface runs a role
+  inside its own process.
 - `WEBKIT_DISABLE_COMPOSITING_MODE=1` — turns compositing off; without it some
   compositors render a blank/black window.
 
@@ -144,8 +153,10 @@ debug + Vite path above is the one that works today.
 ### From the phone
 
 The window itself serves LAN access (`Телефон` tab): it shows a QR invite, and the
-phone then calls the same command plane — the same operations, the same
-allowlist, recorded under the operator with a device suffix.
+phone then calls the same API. The phone page is the SAME frontend bundle, and its
+`POST /rpc` forwards one operation by name to `devai demon` — it has no command
+table of its own and decides nothing about writing; the server records the act
+under the operator with a device suffix.
 
 ### What a release archive contains
 
@@ -164,8 +175,15 @@ config tree (roles, criteria, evaluation profiles), content-addressed blobs and 
 git worktree per task.
 
 ```sh
-devai init        # materialize and validate the config tree
+devai init        # materialize and validate the config tree (local: it runs before a server exists)
+devai demon       # the server: owns the home, the store and the single write path
 ```
+
+Every console command that touches platform data is a client of `devai demon`;
+`init`, `install` and `agent add` stay local because they run before a server can
+exist (ratified first-run rule). The OpenAPI contract lives at
+`docs/openapi.json` (`devai openapi --write` regenerates it) and the running
+server serves the same document at `/v1/openapi.json`.
 
 Agents that execute roles are registered providers (`claude`, `hermes`) plus an
 offline `mock` for dry runs — see `devai agent list`.
@@ -232,7 +250,10 @@ Grammar of the schema: `docs/evaluation-schema.md`.
 | `crates/devai-store` | append-only SQLite store, content-addressed artifacts, config seeding |
 | `crates/devai-api` | the typed public boundary: Req/Outcome, machine error codes, operation registry |
 | `crates/devai-runtime` | execution engine, role loops, gates, evaluation assembly |
-| `crates/devai-cli` | input/render only — the first consumer of the API |
+| `crates/devai-server` | `devai demon`: the home, the single write path, the OpenAPI document, the live stream |
+| `crates/devai-client` | the thin-client door (local IPC + typed calls) every client uses |
+| `crates/devai-cli` | input/render only — a client of the server like the window and the phone |
+| `crates/devai-ui` | the Tauri window: machine work + display, no platform logic |
 | `docs/` | evaluation schema, CLI contract snapshots, design notes |
 
 ## Notes

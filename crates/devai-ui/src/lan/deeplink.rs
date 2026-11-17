@@ -35,6 +35,8 @@
 // run that guards the rest of the crate.
 #![allow(dead_code)]
 
+use schemars::JsonSchema;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -77,7 +79,7 @@ pub fn plan_link(raw: &str, local: &[Ipv4Addr]) -> Result<PairLink, PairRefusal>
 /// What the window has to do next. It is a VALUE: the decision is made here,
 /// the page only carries it out, so the whole flow is readable and testable
 /// without a window (quality return R6).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PairTask {
     /// Nothing to do: no link and no remembered home (always on desktop).

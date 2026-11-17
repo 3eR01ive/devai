@@ -31,6 +31,7 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -186,7 +187,11 @@ fn backfill_runs_on_open_lands_deterministic_rows_and_progress_stays_clean() {
     let (e_appr, e_rej, e_null) = seed_legacy_events(home.path(), &id);
     let (e_modern, modern_rationale) = seed_modern_pair(home.path(), &id);
 
-    // Any command opens the store — the rung lands here.
+    // After the server split the store is opened by the SERVER, not by each
+    // command (REQ-SRV-01: clients never open the home), so the "next open"
+    // that applies the rung is the next server START. The seeded rank 3 is
+    // picked up when the harness brings the platform up again.
+    common::stop_server(home.path());
     devai(home.path(), &["task", "events", &id]);
     // v16: rung 014 (agent failures, task 01a1b60c) + rung 015 (run identity,
     // task 01a1b7dc) + rung 016 (execution usage, task 01a1b851) — the top
@@ -309,6 +314,9 @@ fn backfill_runs_on_open_lands_deterministic_rows_and_progress_stays_clean() {
         let conn = Connection::open(home.path().join("devai.db")).unwrap();
         conn.execute_batch("PRAGMA user_version=3;").unwrap();
     }
+    // Same rule: the ranking is read when the server opens the home, so the
+    // re-forced rung needs the platform to open it again.
+    common::stop_server(home.path());
     devai(home.path(), &["task", "events", &id]);
     assert_eq!(
         read_decisions(home.path(), &id).len(),
@@ -471,3 +479,5 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
     );
     println!("──── dogfood evidence: APPROVED_DECISIONS with backfilled rows ────\n{section}");
 }
+
+mod common;

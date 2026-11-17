@@ -24,6 +24,7 @@
 //! "encapsulated bootstrap", never into the operation surface.
 
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use devai_core::types::*;
@@ -34,7 +35,7 @@ use devai_runtime::reclaim;
 use devai_runtime::{Engine, Gate, RunReport, liveness};
 use devai_store::config::ProcessPolicy;
 use devai_store::{ArtifactDraft, StoreError, bundle, guess_media_type, seed};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::inbox::pick_spec_artifact;
@@ -125,7 +126,7 @@ fn corrupt_stop_fact(key: &str) -> ApiError {
 // ---------------------------------------------------------------------------
 
 /// `project.add` — the fields `Project::new` consumed directly before.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProjectAddReq {
     pub name: String,
     pub description: String,
@@ -138,7 +139,7 @@ pub struct ProjectAddReq {
 /// checked against the declarative task-name template before any write);
 /// `expected_lock` is the OPTIONAL optimistic lock the writer added last —
 /// a stale value refuses typed `conflict` before any write.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameReq {
     pub id: String,
     pub name: String,
@@ -148,7 +149,7 @@ pub struct TaskRenameReq {
 /// The outcome of `task.rename`: the task row AS STORED after the call plus
 /// the accepted (trimmed) name; `changed=false` exactly when the task
 /// already carried it and nothing was written.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameOutcome {
     pub task: Task,
     pub human_name: String,
@@ -165,7 +166,7 @@ pub struct TaskRenameOutcome {
 /// commit is already registered returns the original task and its edges
 /// — the recovery path when a successful create's response was lost.
 /// `None` keeps the plain every-call-creates semantics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreateReq {
     pub title: String,
     pub project_id: Option<Id>,
@@ -175,7 +176,7 @@ pub struct TaskCreateReq {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreated {
     pub task: Task,
     pub linked: Vec<TaskDependency>,
@@ -190,7 +191,7 @@ pub struct TaskCreated {
 /// base for machine consumers that loaded the task earlier: a stale version
 /// refuses with the typed `conflict` BEFORE anything is written. The CLI
 /// passes `None` and gets the store's own concurrency guard.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetReq {
     pub id: String,
     pub project: String,
@@ -201,7 +202,7 @@ pub struct TaskProjectSetReq {
 /// (lock bumped only when the binding actually changed) and `changed` —
 /// false for an idempotent re-apply of the project already bound, which
 /// writes NO row change and NO event (REQ-BIND-02 AC2).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetOutcome {
     pub task: Task,
     pub changed: bool,
@@ -212,7 +213,7 @@ pub struct TaskProjectSetOutcome {
 /// terminal history and other projects' tasks are left untouched) sorts
 /// the store into. `bound` lists what the call changed; the rest document
 /// what it deliberately did NOT.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectBackfillOutcome {
     pub bound: Vec<Id>,
     pub already_bound: Vec<Id>,
@@ -224,7 +225,7 @@ pub struct TaskProjectBackfillOutcome {
 /// closure table. The dispatch stays one code path
 /// (`Api::task_op`); every named operation delegates to it
 /// (REQ-MUT-05 AC3: dispatch and dedicated command execute the same path).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub enum WorkflowOp {
     Start,
     Review {
@@ -277,7 +278,7 @@ pub enum WorkflowOp {
 /// `op()` rendered: transition text, event kind, STALE/SUPERSEDED counts
 /// and the next allowed operations. No unit proxy: the caller reads
 /// real workflow data (REQ-MUT-01 AC1).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MutationResult {
     pub task: Task,
     pub previous_state: TaskState,
@@ -291,7 +292,7 @@ pub struct MutationResult {
 
 /// `task.approve` — the mutation PLUS the `requirements_approval`
 /// decision row the approve act persists (precedent 01a1a0b5-0fcf).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ApproveOutcome {
     pub mutation: MutationResult,
     pub decision: Decision,
@@ -311,6 +312,7 @@ pub struct BudgetSetReq {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunReq {
     pub id: String,
     pub agent: String,
@@ -318,7 +320,7 @@ pub struct RunReq {
     pub force_reaudit: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunOutcome {
     pub report: RunReport,
     /// The CURRENT quality report row (the `ReportFresh` gate names it).
@@ -350,7 +352,7 @@ pub struct RunOutcome {
 /// The typed outcome of an ASYNC launch (REQ-AR-04): the run number, the
 /// execution the caller can quote, and which of the three states happened.
 /// `--wait` is a separate caller concern; this type never waits.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RunStartOutcome {
     /// The run number — an id minted by the launch itself (`task_run`,
     /// `new_id()`), NOT the id of any execution: the row that carries it is
@@ -371,7 +373,7 @@ pub struct RunStartOutcome {
     pub line: String,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunLaunch {
     Started,
@@ -380,7 +382,7 @@ pub enum RunLaunch {
 }
 
 /// The supervisor's request: one detached runner, one run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct SupervisedRunReq {
     pub task_id: String,
     pub agent: String,
@@ -417,7 +419,7 @@ fn spec_size_guard(kind: ArtifactKind, len: usize) -> ApiResult<()> {
 /// `task.revise` — publish a REQUIREMENTS_SPEC from consumer-supplied
 /// bytes (the file read is input handling, not persistence) and move the
 /// task to REVIEW through the same core command.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseReq {
     pub id: String,
     /// Display name of the source (the stored artifact name, as before).
@@ -426,7 +428,7 @@ pub struct ReviseReq {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseOutcome {
     pub task: Task,
     /// Ids of artifacts marked STALE by the revision (full ids, as the
@@ -440,7 +442,7 @@ pub struct ReviseOutcome {
 /// them at the exact position the pre-cycle-2 CLI did (error-order
 /// parity): the contract reference AFTER the execution-row check, the
 /// verdict only when REVIEW_REPORT advances.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishReq {
     pub id: String,
     pub kind: ArtifactKind,
@@ -457,7 +459,7 @@ pub struct PublishReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishedRow {
     pub artifact: Artifact,
     /// The task row as resolved BEFORE publication (its state feeds the
@@ -467,7 +469,7 @@ pub struct PublishedRow {
 
 /// The workflow advance certain artifact kinds carry
 /// (`artifact.advance`, and the second phase of `artifact_publish`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceReq {
     pub id: String,
     pub artifact_id: String,
@@ -475,7 +477,7 @@ pub struct AdvanceReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceOutcome {
     pub from: TaskState,
     pub to: TaskState,
@@ -484,7 +486,7 @@ pub struct AdvanceOutcome {
     pub rework_gate: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishOutcome {
     pub publish: PublishedRow,
     pub advanced: Option<AdvanceOutcome>,
@@ -493,7 +495,7 @@ pub struct PublishOutcome {
 /// `task.depend` / `task.unlink` — typed dependency edges. The kinds are
 /// parsed by the consumer from its argument text (`DependencyKind::parse`,
 /// a core rule), the edges are written here.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct DependReq {
     pub id: String,
     pub on: String,
@@ -503,26 +505,41 @@ pub struct DependReq {
 /// `task.unlink` result: the edge AS IT WAS while ACTIVE (the store hands
 /// the superseded row back unchanged) plus who superseded it — the row's
 /// own `actor` is the original author, never the superseder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct UnlinkResult {
     pub edge: TaskDependency,
     pub superseded_by: String,
 }
 
 /// `task.override` — the human dependency-gate escape (ratified OQ2).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct OverrideResult {
     pub task: Task,
     pub override_blockers: Vec<String>,
 }
 
-/// `task.merge` — the PERSISTENCE half of the human-ordered merge. The
-/// repository act itself (git merge into the checked-out baseline) stays
-/// with the consumer that a human invoked: REQ-WT-07 placed the single
-/// merge path behind the human CLI subcommand so no engine or runtime code
-/// reaches it. This operation records the act as data (decision + event),
-/// never touching task state.
-#[derive(Debug, Clone)]
+/// `task.merge` — the human-ordered merge of the task's `rework/<task-id>`
+/// branch into the checked-out baseline, performed by the SERVER in one act.
+///
+/// REQ-WT-07's single merge path stays exactly that: ONE path, reachable only
+/// through a human-invoked command, never a workflow transition. What moved is
+/// WHERE it runs — REQ-SRV-05 AC4 forbids the window from holding a domain act,
+/// so the git invocation lives on the server and the window, the phone and the
+/// console all name this operation (REQ-SRV-01: one writer).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
+pub struct TaskMergeReq {
+    pub id_prefix: String,
+    /// The checkout to merge into. Absent means the SERVER's own working
+    /// directory — the same default the console's `task merge` used when the
+    /// human stood in the baseline checkout.
+    pub workspace: Option<String>,
+    pub rationale: Option<String>,
+}
+
+/// The recorded half of the merge, as one internal value: the decision, the
+/// event and the answer are written from the same four refs, so the history
+/// can never cite two different merges.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeRecordReq {
     pub id: String,
     pub branch: String,
@@ -532,7 +549,7 @@ pub struct MergeRecordReq {
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeResult {
     pub task_id: Id,
     pub branch: String,
@@ -544,7 +561,7 @@ pub struct MergeResult {
 /// `task.ratify_empty_rework` — the EMPTY-REWORK GATE escape (REQ-RG-03):
 /// records/reuses the pair-bound decision, releases the gate question,
 /// runs the withheld transition. One operation, one set of facts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RatifyResult {
     /// The task as it stood before the withheld transition landed (its
     /// state feeds the «state: X → QA» line).
@@ -560,7 +577,7 @@ pub struct RatifyResult {
 
 /// `question.ask` — raise a question; blocking parks the task through
 /// `workflow::raise_question` exactly as before.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AskReq {
     pub id: String,
     pub text: String,
@@ -570,7 +587,7 @@ pub struct AskReq {
     pub execution: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct QuestionAsked {
     pub question: Question,
     /// The task moved (blocking question parked it in WAITING_FOR_INPUT).
@@ -579,7 +596,7 @@ pub struct QuestionAsked {
 
 /// `question.answer` — the answered row plus the state transition the
 /// answer drove (the old handler printed «state: X → Y»).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AnsweredOutcome {
     pub question_id: Id,
     pub from_state: TaskState,
@@ -587,6 +604,7 @@ pub struct AnsweredOutcome {
 }
 
 /// `agent.add` — credentials stay outside the store, as before.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AgentAddReq {
     pub name: String,
     pub provider: String,
@@ -595,14 +613,14 @@ pub struct AgentAddReq {
 }
 
 /// `contract.add` result — the registration as data (no unit proxy).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractAddReq {
     pub name: String,
     pub version: u32,
     pub schema: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractRegistration {
     pub name: String,
     pub version: u32,
@@ -611,7 +629,7 @@ pub struct ContractRegistration {
 /// `exec.start` — the platform-side facts (role version, workspace
 /// revision, owner columns) are computed INSIDE the operation, never
 /// supplied by the caller (REQ-001/REQ-006, REQ-SW-03).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStartReq {
     pub id: String,
     pub role: String,
@@ -623,7 +641,7 @@ pub struct ExecStartReq {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStarted {
     pub execution: RoleExecution,
     pub task: Task,
@@ -819,61 +837,20 @@ impl Api {
             WorkflowOp::Start => {
                 self.run_op(id, |t, _a| workflow::start(p, t, &self.actor, Utc::now()))
             }
-            WorkflowOp::Review { verdict, summary } => self.run_op(id, move |t, _a| {
-                if verdict == Verdict::Approved {
-                    workflow::review_recorded(
-                        p,
-                        t,
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                } else {
-                    // Отказ ревью — вопрос человеку, а не следующий круг.
-                    workflow::park_review_rejection(
-                        p,
-                        t,
-                        new_id(),
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                }
-            }),
+            WorkflowOp::Review { verdict, summary } => self.op_review(id, verdict, summary),
             WorkflowOp::Approve { rationale } => self.op_approve(id, rationale),
             WorkflowOp::Reject { rationale } => self.run_op(id, move |t, _a| {
                 workflow::reject_requirements(p, t, rationale.as_deref(), &self.actor, Utc::now())
             }),
             WorkflowOp::Accept { rationale } => self.op_accept(id, rationale),
-            WorkflowOp::Return { rationale } => self.run_op(id, move |t, a| {
-                workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
-            }),
-            WorkflowOp::Unreturn { rationale } => self.run_op(id, move |t, a| {
-                workflow::undo_return(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
-            }),
-            WorkflowOp::Rewind { to, reason } => self.run_op(id, move |t, a| {
-                let target = TaskState::parse(&to)
-                    .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
-                workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
-            }),
+            WorkflowOp::Return { rationale } => self.op_return(id, rationale),
+            WorkflowOp::Unreturn { rationale } => self.op_unreturn(id, rationale),
+            WorkflowOp::Rewind { to, reason } => self.op_rewind(id, to, reason),
             WorkflowOp::Restate {
                 title,
                 description,
                 reason,
-            } => self.run_op(id, move |t, a| {
-                workflow::restate(
-                    p,
-                    t,
-                    title.as_deref(),
-                    description.as_deref(),
-                    &reason,
-                    a,
-                    &self.actor,
-                    Utc::now(),
-                )
-            }),
+            } => self.op_restate(id, title, description, reason),
             WorkflowOp::Pause { reason } => self.run_op(id, move |t, _a| {
                 workflow::pause(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
@@ -888,6 +865,97 @@ impl Api {
                 workflow::fail(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
         }
+    }
+
+    /// REVIEW: an approval is the reviewed verdict, a rejection PARKS the task
+    /// with a question to the human instead of starting another round.
+    fn op_review(
+        &self,
+        id: &str,
+        verdict: Verdict,
+        summary: Option<String>,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, _a| {
+            if verdict == Verdict::Approved {
+                workflow::review_recorded(
+                    p,
+                    t,
+                    verdict,
+                    summary.as_deref(),
+                    &self.actor,
+                    Utc::now(),
+                )
+            } else {
+                workflow::park_review_rejection(
+                    p,
+                    t,
+                    new_id(),
+                    verdict,
+                    summary.as_deref(),
+                    &self.actor,
+                    Utc::now(),
+                )
+            }
+        })
+    }
+
+    /// RETURN: back to rework, remembering WHY — the reason is the row the
+    /// next round reads, so it is a required part of the command.
+    fn op_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+        })
+    }
+
+    /// Взять назад СВОЙ возврат (REWORK → QA): отчёт приёмки, потушенный этим
+    /// возвратом, снова CURRENT. Тот же порядок, что у возврата.
+    fn op_unreturn(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::undo_return(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+        })
+    }
+
+    /// REWIND: a named stage, parsed at the boundary; an unknown stage is the
+    /// core's own guard refusal, never a silent no-op.
+    fn op_rewind(&self, id: &str, to: String, reason: String) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            let target = TaskState::parse(&to)
+                .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
+            workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
+        })
+    }
+
+    /// RESTATE: the human rewrites the statement (title/description) and says
+    /// why; the previous text stays in the event rows.
+    fn op_restate(
+        &self,
+        id: &str,
+        title: Option<String>,
+        description: Option<String>,
+        reason: String,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::restate(
+                p,
+                t,
+                title.as_deref(),
+                description.as_deref(),
+                &reason,
+                a,
+                &self.actor,
+                Utc::now(),
+            )
+        })
     }
 
     /// APPROVAL: the gate reads the CURRENT spec exactly as the old closure
@@ -1505,15 +1573,7 @@ impl Api {
                 ),
             )),
             Ok(LaunchOutcome::Refused { reason }) => {
-                // REQ-AL-05: a refusal that came WITH a park (the attempt
-                // limit stopped the task) is the stop itself, not a failed
-                // launch — counting it here would speak a second language
-                // about one event and could reach the consecutive brake.
-                let now = self.store.get_task(&task.id.to_string())?;
-                if now.state != task.state && now.state.is_hold() {
-                    return Ok(answer(None, RunLaunch::Refused, Some(reason)));
-                }
-                self.record_launch_failure(task, failure_class::PLATFORM, &reason)?;
+                self.record_refusal(task, &reason)?;
                 Ok(answer(None, RunLaunch::Refused, Some(reason)))
             }
             Err(e) => {
@@ -1528,6 +1588,18 @@ impl Api {
                 ))
             }
         }
+    }
+
+    /// A refusal from the launcher, recorded or NOT: a refusal that came WITH
+    /// a park (the attempt limit stopped the task) is the stop itself, not a
+    /// failed launch — counting it here would speak a second language about
+    /// one event and could reach the consecutive brake (REQ-AL-05).
+    fn record_refusal(&self, task: &Task, reason: &str) -> ApiResult<()> {
+        let now = self.store.get_task(&task.id.to_string())?;
+        if now.state != task.state && now.state.is_hold() {
+            return Ok(());
+        }
+        self.record_launch_failure(task, failure_class::PLATFORM, reason)
     }
 
     /// The one launch request this call describes: the home, the task, the run
@@ -1987,38 +2059,49 @@ impl Api {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         if verdict.eq_ignore_ascii_case("QUESTIONS") {
-            let text = workflow::statement_questions_text(&body);
-            let q = Question {
-                id: new_id(),
-                task_id: task.id,
-                execution_id: a.execution_id,
-                text,
-                context: body
-                    .get("human_paragraph")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                options: vec![],
-                blocking: true,
-                status: QuestionStatus::Open,
-                answer: None,
-                answered_by: None,
-                answered_at: None,
-                created_at: Utc::now(),
-            };
-            self.store.create_question(&q)?;
-            let process = self.process_policy()?;
-            let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
-            self.store.commit(task.lock_version, &m)?;
-            return Ok(AdvanceOutcome {
-                from: task.state,
-                to: m.task.state,
-                rework_gate: false,
-            });
+            return self.statement_question(task, a, &body);
         }
         let process = self.process_policy()?;
         let m = workflow::statement_approved(&process, task, &self.actor, Utc::now())?;
         self.store.commit(task.lock_version, &m)?;
         self.autostart_if_role_state(&m.task);
+        Ok(AdvanceOutcome {
+            from: task.state,
+            to: m.task.state,
+            rework_gate: false,
+        })
+    }
+
+    /// The checker said QUESTIONS: those questions (not the transition) are
+    /// what the human owes, so the task is parked with them as ONE blocking
+    /// question built from the stored body.
+    fn statement_question(
+        &self,
+        task: &Task,
+        a: &Artifact,
+        body: &serde_json::Value,
+    ) -> ApiResult<AdvanceOutcome> {
+        let q = Question {
+            id: new_id(),
+            task_id: task.id,
+            execution_id: a.execution_id,
+            text: workflow::statement_questions_text(body),
+            context: body
+                .get("human_paragraph")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            options: vec![],
+            blocking: true,
+            status: QuestionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_at: None,
+            created_at: Utc::now(),
+        };
+        self.store.create_question(&q)?;
+        let process = self.process_policy()?;
+        let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
+        self.store.commit(task.lock_version, &m)?;
         Ok(AdvanceOutcome {
             from: task.state,
             to: m.task.state,
@@ -2428,11 +2511,67 @@ impl Api {
         Ok(())
     }
 
-    pub fn task_merge_record(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
-        // The MERGE GATE persistence (REQ-WT-07): the repository act was
-        // performed by the human-invoked command; this records it as data.
-        // Task state is untouched by design — a merge is not a workflow
-        // transition.
+    /// `task.merge`: the repository act and its record in ONE server-side act.
+    ///
+    /// The branch is the task's platform-created `rework/<task-id>`; the target
+    /// is the checkout the human named (the server's own working directory when
+    /// none is named). A conflict leaves the merge to the human and records
+    /// NOTHING — a half-merge is not a merge. Task state is untouched by design
+    /// (a merge is a repository act, not a workflow transition).
+    pub fn task_merge_run(&self, req: TaskMergeReq) -> ApiResult<MergeResult> {
+        let task = self.store.resolve_task(&req.id_prefix)?;
+        let repo = self.merge_repo(req.workspace.as_deref())?;
+        if !devai_runtime::worktree::is_git_repo(&repo) {
+            return Err(ApiError::refused(
+                "not_a_git_repo",
+                format!(
+                    "{} is not a git repository — nothing to merge into",
+                    repo.display()
+                ),
+            ));
+        }
+        let branch = devai_runtime::worktree::branch_name(task.id);
+        if !devai_runtime::worktree::has_branch(&repo, task.id) {
+            return Err(ApiError::refused(
+                "no_task_branch",
+                format!(
+                    "task {} has no `{branch}` branch — a writing stage creates it via the platform \
+                     worktree; there is nothing to merge",
+                    task.id
+                ),
+            ));
+        }
+        let head_before = git_in(&repo, &["rev-parse", "--verify", "HEAD"])?;
+        git_in(&repo, &["merge", "--no-edit", &branch])?;
+        let head_after = git_in(&repo, &["rev-parse", "HEAD"])?;
+        self.record_merge(MergeRecordReq {
+            id: task.id.to_string(),
+            branch,
+            workspace: repo.display().to_string(),
+            head_before,
+            head_after,
+            rationale: req.rationale,
+        })
+    }
+
+    /// The repository a merge runs in: the caller's named workspace, else THIS
+    /// server process's directory. A server that cannot name one refuses
+    /// instead of merging into a guessed tree.
+    fn merge_repo(&self, workspace: Option<&str>) -> ApiResult<PathBuf> {
+        if let Some(path) = workspace {
+            return Ok(PathBuf::from(path));
+        }
+        std::env::current_dir().map_err(|e| {
+            ApiError::refused(
+                "io",
+                format!("сервер не знает рабочий каталог для влития: {e} — назовите `workspace`"),
+            )
+        })
+    }
+
+    fn record_merge(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
+        // The MERGE GATE persistence (REQ-WT-07): the repository act just ran on
+        // this server; this records it as data. Task state is untouched.
         let task = self.store.resolve_task(&req.id)?;
         self.store.record_decision(&Decision {
             id: new_id(),
@@ -2713,52 +2852,80 @@ impl Api {
             ));
         }
         let task = self.store.get_task(&q.task_id.to_string())?;
+        // A STOP question (attempt limit, token budget, a rejected review) has
+        // its own act: it is recorded as a decision and acted on, not answered
+        // like an ordinary question.
+        if let Some(outcome) = self.stop_question_answer(&q, &task, text)? {
+            return Ok(outcome);
+        }
+        self.answer_plain_question(&q, &task, text)
+    }
+
+    /// The answer to a STOP question, if this question is one: the attempt
+    /// limit (REQ-AL-06), the token budget (REQ-USG-06) or the «new round after
+    /// a rejected review» gate. `None` means it is an ordinary question.
+    fn stop_question_answer(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<Option<AnsweredOutcome>> {
         // REQ-AL-06: the answer to the attempt-limit question is the ONLY
         // reset of the counter. It is read from the STORED trip event (not
         // from the question text), resolved to one of the two stored options,
-        // recorded as a decision row and acted on — «продолжить» resumes the
-        // remembered stage, «остановить» leaves the task in human custody.
-        if let Some(trip) = self.attempt_limit_trip(&task, q.id)? {
-            return self.answer_attempt_limit(&q, &task, text, &trip);
+        // recorded as a decision row and acted on.
+        if let Some(trip) = self.attempt_limit_trip(task, q.id)? {
+            return Ok(Some(self.answer_attempt_limit(q, task, text, &trip)?));
         }
-        // REQ-USG-06: the answer to a TOKEN-BUDGET stop. «Поднять до N» is a
-        // stored decision that raises the task budget (the only way a budget
-        // ever rises) and resumes the task; «остановиться» leaves the task in
-        // human custody with the decision recorded.
-        if let Some(trip) = self.usage_budget_trip(&task, q.id)? {
-            return self.answer_usage_budget(&q, &task, text, &trip);
+        // REQ-USG-06: «поднять до N» is a stored decision that raises the task
+        // budget (the only way a budget ever rises); «остановиться» leaves the
+        // task in human custody with the decision recorded.
+        if let Some(trip) = self.usage_budget_trip(task, q.id)? {
+            return Ok(Some(self.answer_usage_budget(q, task, text, &trip)?));
         }
-        // Вопрос «начинать ли новый круг после отказа ревью»: «остановить»
-        // уводит дело в удержание у человека, «продолжить» идёт обычным путём
-        // (снять удержание, вернуть в ANALYSIS, автозапуск).
-        if self.review_return_gate(&task, q.id)? {
-            if attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP) {
-                let process = self.process_policy()?;
-                let m = workflow::answer_review_return_stop(
-                    &process,
-                    &task,
-                    q.id,
-                    &self.actor,
-                    Utc::now(),
-                )?;
-                self.store
-                    .answer_question(q.id, text, &self.actor, Utc::now())?;
-                self.store.commit(task.lock_version, &m)?;
-                return Ok(AnsweredOutcome {
-                    question_id: q.id,
-                    from_state: task.state,
-                    to_state: m.task.state,
-                });
-            }
+        // «начинать ли новый круг после отказа ревью»: «остановить» уводит
+        // дело в удержание, «продолжить» идёт обычным путём.
+        if self.review_return_gate(task, q.id)?
+            && attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP)
+        {
+            return Ok(Some(self.answer_review_return_stop(q, task, text)?));
         }
+        Ok(None)
+    }
+
+    /// «Остановить» на вопросе о новом круге: ответ записан, удержание
+    /// поставлено, задача осталась у человека.
+    fn answer_review_return_stop(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<AnsweredOutcome> {
+        let process = self.process_policy()?;
+        let m = workflow::answer_review_return_stop(&process, task, q.id, &self.actor, Utc::now())?;
+        self.store
+            .answer_question(q.id, text, &self.actor, Utc::now())?;
+        self.store.commit(task.lock_version, &m)?;
+        Ok(AnsweredOutcome {
+            question_id: q.id,
+            from_state: task.state,
+            to_state: m.task.state,
+        })
+    }
+
+    /// An ordinary question: the answer is stored, the hold is released, and
+    /// an answer given to a STATEMENT question becomes part of the statement.
+    fn answer_plain_question(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<AnsweredOutcome> {
         self.store
             .answer_question(q.id, text, &self.actor, Utc::now())?;
         let process = self.process_policy()?;
-        let mut m = workflow::answer_question(&process, &task, q.id, &self.actor, Utc::now())?;
-        // Ответ на вопрос ПОСТАНОВКИ становится частью постановки: иначе
-        // проверяющий снова видит тот же текст и спрашивает то же самое
-        // (прецедент 01a1df87 — пять одинаковых кругов по одному сценарию).
-        Self::absorb_answer_into_statement(&mut m, &task, &q, text);
+        let mut m = workflow::answer_question(&process, task, q.id, &self.actor, Utc::now())?;
+        Self::absorb_answer_into_statement(&mut m, task, q, text);
         self.store.commit(task.lock_version, &m)?;
         // REQ-AR-11: the answer releases the hold and returns the task to the
         // stage that asked — a role state, so the platform starts that run
@@ -2859,20 +3026,7 @@ impl Api {
         // The accepted words and the question's stored options are ONE
         // dictionary (`attempt_limit_answer`): the answer is data, not a
         // sentence the operator has to phrase perfectly.
-        let Some(choice) = attempt_limit_answer::parse(text) else {
-            let stored = attempt_limit_answer::ALL
-                .iter()
-                .map(|option| format!("`{option}`"))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            return Err(ApiError::refused(
-                "bad_request",
-                format!(
-                    "question {} takes one of its stored options: {stored} (got `{}`)",
-                    q.id, text
-                ),
-            ));
-        };
+        let choice = self.attempt_choice(q, text)?;
         // A corrupt trip event must NOT be read as an empty role and zero
         // attempts: the recorded decision would then lie (rework RL/R4).
         let trip = AttemptTrip::parse(trip)?;
@@ -2893,6 +3047,26 @@ impl Api {
             from_state: task.state,
             to_state: m.task.state,
         })
+    }
+
+    /// The stored option the answer names, or the refusal that LISTS the
+    /// options — a free-text answer is not accepted silently.
+    fn attempt_choice(&self, q: &Question, text: &str) -> ApiResult<&'static str> {
+        let Some(choice) = attempt_limit_answer::parse(text) else {
+            let stored = attempt_limit_answer::ALL
+                .iter()
+                .map(|option| format!("`{option}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(ApiError::refused(
+                "bad_request",
+                format!(
+                    "question {} takes one of its stored options: {stored} (got `{}`)",
+                    q.id, text
+                ),
+            ));
+        };
+        Ok(choice)
     }
 
     /// The decision row the answer leaves behind: who, when, role, attempts,
@@ -3297,14 +3471,48 @@ impl Api {
     /// трогаем: тот же принцип, что у сборщика трупов. Без этого отмена дела
     /// оставляла процесс роли работать и жечь токены уже после закрытия.
     fn stop_runs_of(&self, task_id: devai_core::types::Id, why: &str) -> ApiResult<usize> {
-        let rows: Vec<RoleExecution> = self
-            .store
-            .list_executions(Some(task_id))?
-            .into_iter()
-            .filter(|e| e.status == ExecutionStatus::Running)
-            .collect();
+        self.stop_runs(Some(task_id), why)
+    }
+
+    /// Stop every live run of the home (REQ-SRV-07 AC4): the process that OWNS
+    /// the runs closes them with the reason and signals their owners, so a
+    /// stopped server never leaves a detached role writing into a home nobody
+    /// owns. Same proof rule as [`Self::stop_runs_of`]: an owner that cannot be
+    /// proven alive on this host is left for a human.
+    pub fn stop_live_runs(&self, why: &str) -> ApiResult<usize> {
+        self.stop_runs(None, why)
+    }
+
+    /// THE implementation of «stop these runs, with a reason»: one task's or the
+    /// whole home's, one wording, one ownership proof. A whole-home stop (the
+    /// server's own shutdown) touches only runs whose owner is PROVABLY the
+    /// platform's own runner on this host: a corpse belongs to `reclaim` with
+    /// its own class, a row opened by a client is that client's business, and
+    /// an unprovable row stays for a human — the stop's reason would be a lie
+    /// about any of them.
+    fn stop_runs(&self, task: Option<devai_core::types::Id>, why: &str) -> ApiResult<usize> {
+        let rows: Vec<RoleExecution> = match task {
+            Some(task) => self.store.list_executions(Some(task))?,
+            None => self.store.running_executions()?,
+        }
+        .into_iter()
+        .filter(|e| e.status == ExecutionStatus::Running)
+        .collect();
         let mut stopped = 0usize;
         for e in rows {
+            if task.is_none()
+                && !(Self::owner_is_a_platform_runner(&e)
+                    && matches!(
+                        liveness::check_owner(
+                            e.owner_pid,
+                            e.owner_host.as_deref(),
+                            e.owner_process_start
+                        ),
+                        liveness::Liveness::Alive
+                    ))
+            {
+                continue;
+            }
             Self::signal_owner(&e);
             self.store.finish_execution_classified(
                 &e,
@@ -3317,6 +3525,24 @@ impl Api {
             stopped += 1;
         }
         Ok(stopped)
+    }
+
+    /// Is this row's owner the PLATFORM'S RUNNER (`devai __supervise`) rather
+    /// than a client process that merely opened the row? The stop may only
+    /// signal a process it can name as its own runner: killing a console that
+    /// recorded a row would be the wrong process, and an unnamed one is left
+    /// for a human. `/proc` absent or unreadable is «cannot name it» — false.
+    fn owner_is_a_platform_runner(e: &RoleExecution) -> bool {
+        let Some(pid) = e.owner_pid else {
+            return false;
+        };
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            return false;
+        };
+        String::from_utf8_lossy(&raw).split('\0').any(|arg| {
+            arg.split_whitespace()
+                .any(|w| w == launch::RUNNER_SUBCOMMAND)
+        })
     }
 
     /// SIGTERM владельцу прогона — только при доказанном владении и никогда
@@ -3583,7 +3809,7 @@ impl Api {
 /// the current edition (the decision still stores the full explicit list).
 /// `rationale` is mandatory: a ratification is a stated human ground, never
 /// a bare button.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyReq {
     pub task: String,
     pub project: String,
@@ -3594,13 +3820,13 @@ pub struct ProfileRatifyReq {
 
 /// `profile.revoke` — the HUMAN act that takes an APPROVED ratification out
 /// of force. The rules file is not touched (RV6).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeReq {
     pub decision: String,
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyOutcome {
     pub task_id: String,
     pub decision: Decision,
@@ -3614,7 +3840,7 @@ pub struct ProfileRatifyOutcome {
     pub items: Vec<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeOutcome {
     pub decision: Decision,
     pub revoked: Decision,
@@ -3625,7 +3851,7 @@ pub struct ProfileRevokeOutcome {
 }
 
 /// State of ONE item of a project's rules file (RV9).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileStateItem {
     pub target_id: String,
     pub in_force: bool,
@@ -3638,7 +3864,7 @@ pub struct ProfileStateItem {
 /// The read-only view of a project's rules state (RV9): the current edition
 /// fingerprint and every item's force state. Nothing is written; the
 /// fingerprint is computed the same way the ratification computes it.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileState {
     pub project_id: String,
     pub project_name: String,
@@ -4095,6 +4321,38 @@ fn not_advancing_refusal(kind: ArtifactKind) -> ApiError {
                 .join(", ")
         ),
     )
+}
+
+// ---------------------------------------------------------------------------
+// the merge act's own git (REQ-WT-07 single path, run by the SERVER)
+// ---------------------------------------------------------------------------
+
+/// One git invocation for the merge act: the child process is the server's, and
+/// git's own stderr is the reason a refusal carries — the platform never
+/// rewrites what git said. Read-only plumbing and the one merge are the only
+/// uses; nothing else in the API reaches git.
+fn git_in(dir: &Path, args: &[&str]) -> ApiResult<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| {
+            ApiError::refused(
+                "git_failed",
+                format!("git {} in {}: {e}", args.join(" "), dir.display()),
+            )
+        })?;
+    if !out.status.success() {
+        return Err(ApiError::refused(
+            "git_failed",
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 // ---------------------------------------------------------------------------

@@ -13,6 +13,13 @@ export const HOME_CODES = {
   noneActive: "home_none_active",
   registryCorrupt: "homes_registry_corrupt",
   registryUnavailable: "homes_registry_unavailable",
+  noServer: "no_server",
+  serverAlreadyRunning: "server_already_running",
+  noServerText: "сервер платформы не запущен",
+  noServerHint: "поднимите сервер командой `devai demon`",
+  readOnlyServer: "read_only_server",
+  unknownOperation: "unknown_operation",
+  serverRecordInvalid: "server_record_invalid",
 } as const;
 
 /** Every home machine code the platform can emit on the wire. */

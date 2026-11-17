@@ -11,6 +11,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -40,6 +41,7 @@ fn devai_json(home: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 fn devai_fail(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -284,3 +286,5 @@ fn merge_gate_is_the_only_path_into_the_baseline() {
         "the refused merge moved nothing"
     );
 }
+
+mod common;

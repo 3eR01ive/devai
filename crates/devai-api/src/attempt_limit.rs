@@ -49,7 +49,8 @@ use devai_core::types::{
 };
 use devai_runtime::convergence::{self, ConvergenceView, StageConvergence};
 use devai_store::config::ProcessPolicy;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiError, ApiResult};
 
@@ -70,7 +71,7 @@ fn series_judges(policy: &ProcessPolicy, stage: &str, role: &str) -> bool {
 /// line publish: the role, the derived count and the declared limit (`None`
 /// = «без предела»). `line` is the exact sentence the operator reads on every
 /// surface, so the numbers can never disagree between them (REQ-AL-07 AC1).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AttemptLimitView {
     pub role: String,
     /// Completed executions of this role after the last substantive shift
@@ -274,7 +275,7 @@ fn convergence_shift_at(
 ) -> Option<DateTime<Utc>> {
     let mut mark = None;
     for stage in &convergence?.stages {
-        if series_judges(policy, stage.stage, role) {
+        if series_judges(policy, &stage.stage, role) {
             mark = max_opt(mark, series_shift_at(stage));
         }
     }
@@ -601,7 +602,7 @@ mod tests {
             round,
             artifact_id: "a".into(),
             created_at: ts(at),
-            stage,
+            stage: stage.to_string(),
             status: "CURRENT".into(),
             measured: true,
             comparable: true,
@@ -619,12 +620,12 @@ mod tests {
             oq_count: Some(0),
             delta_requirements: Some(0),
             delta_oq: Some(0),
-            volume_direction: Some("flat"),
+            volume_direction: Some("flat".to_string()),
             time_seconds: Some(10),
             profile: None,
-            mode: convergence::mode::PLATEAU,
+            mode: convergence::mode::PLATEAU.to_string(),
             mode_basis: convergence::ModeBasis {
-                rule: "plateau",
+                rule: "plateau".to_string(),
                 reason: None,
                 rounds: vec![round],
                 check_id: None,
@@ -641,7 +642,7 @@ mod tests {
         verdict: Option<&str>,
     ) -> ConvergencePoint {
         ConvergencePoint {
-            mode,
+            mode: mode.to_string(),
             verdict: verdict.map(|v| v.to_string()),
             ..base_point(stage, round, at)
         }
@@ -651,7 +652,7 @@ mod tests {
         ConvergenceView {
             gap_milli: 10,
             stages: vec![StageConvergence {
-                stage,
+                stage: stage.to_string(),
                 series: points,
                 counters: ConvergenceCounters::default(),
                 stage_total_seconds: None,

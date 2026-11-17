@@ -413,7 +413,10 @@ fn a_profile_change_breaks_the_segment_and_says_so() {
     assert!(!p.comparable);
     assert_one_token(p, "delta_score_milli", token::SEGMENT_BOUNDARY);
     assert_eq!(p.mode, mode::UNKNOWN);
-    assert_eq!(p.mode_basis.reason, Some(reason::INSUFFICIENT_DATA));
+    assert_eq!(
+        p.mode_basis.reason,
+        Some(reason::INSUFFICIENT_DATA.to_string())
+    );
 }
 
 #[test]
@@ -458,7 +461,7 @@ fn converging_needs_only_the_gap_and_not_a_closed_item() {
     assert_eq!(s.series[0].mode, mode::UNKNOWN);
     assert_eq!(
         s.series[0].mode_basis.reason,
-        Some(reason::INSUFFICIENT_DATA)
+        Some(reason::INSUFFICIENT_DATA.to_string())
     );
     assert_eq!(s.series[1].mode, mode::CONVERGING);
     assert_eq!(s.series[1].mode_basis.rule, rule::CONVERGING);
@@ -639,7 +642,7 @@ fn an_unmeasured_round_without_a_check_list_breaks_the_stuck_chain() {
     assert_ne!(s.series[2].mode, mode::STUCK);
     assert_eq!(
         s.series[2].mode_basis.reason,
-        Some(reason::INSUFFICIENT_DATA)
+        Some(reason::INSUFFICIENT_DATA.to_string())
     );
 }
 
@@ -691,7 +694,7 @@ fn spec_volume_and_deltas_are_counted_from_the_bound_spec() {
     assert_eq!(second.oq_count, Some(2));
     assert_eq!(second.delta_requirements, Some(8));
     assert_eq!(second.delta_oq, Some(-3));
-    assert_eq!(second.volume_direction, Some(volume::GROWING));
+    assert_eq!(second.volume_direction, Some(volume::GROWING.to_string()));
     assert_eq!(second.verdict.as_deref(), Some("NEEDS_REVISION"));
     assert_eq!(second.mode, mode::DIVERGING);
     assert_eq!(second.mode_basis.rounds, vec![1, 2]);
@@ -707,14 +710,17 @@ fn shrinking_converges_and_approved_growth_has_no_predicate() {
 
     let view = spec_fixture(&[("NEEDS_REVISION", 14, 5), ("APPROVED", 14, 2)]);
     let s = stage(&view, STAGE_SPEC_REVIEW);
-    assert_eq!(s.series[1].volume_direction, Some(volume::SHRINKING));
+    assert_eq!(
+        s.series[1].volume_direction,
+        Some(volume::SHRINKING.to_string())
+    );
     assert_eq!(s.series[1].mode, mode::CONVERGING);
 
     let view = spec_fixture(&[("NEEDS_REVISION", 14, 5), ("APPROVED", 22, 5)]);
     let p = point(stage(&view, STAGE_SPEC_REVIEW), 1);
-    assert_eq!(p.volume_direction, Some(volume::GROWING));
+    assert_eq!(p.volume_direction, Some(volume::GROWING.to_string()));
     assert_eq!(p.mode, mode::UNKNOWN);
-    assert_eq!(p.mode_basis.reason, Some(reason::NO_PREDICATE));
+    assert_eq!(p.mode_basis.reason, Some(reason::NO_PREDICATE.to_string()));
 }
 
 #[test]
@@ -723,7 +729,7 @@ fn spec_plateau_starts_at_the_first_flat_round_and_needs_no_verdict() {
     // round, whatever the verdict (APPROVED included).
     let view = spec_fixture(&[("NEEDS_REVISION", 14, 5), ("NEEDS_REVISION", 14, 5)]);
     let s = stage(&view, STAGE_SPEC_REVIEW);
-    assert_eq!(s.series[1].volume_direction, Some(volume::FLAT));
+    assert_eq!(s.series[1].volume_direction, Some(volume::FLAT.to_string()));
     assert_eq!(s.series[1].mode, mode::PLATEAU);
     assert_eq!(s.series[1].mode_basis.rounds, vec![1, 2]);
 
@@ -758,7 +764,7 @@ fn a_null_verdict_is_not_approved_and_keeps_the_point_measured() {
     assert_one_token(p, "verdict", token::REVIEW_VERDICT);
     // A null verdict is not APPROVED; with flat volume the round is a
     // PLATEAU (REQ-CV-08), not an unfired predicate.
-    assert_eq!(p.volume_direction, Some(volume::FLAT));
+    assert_eq!(p.volume_direction, Some(volume::FLAT.to_string()));
     assert_eq!(p.mode, mode::PLATEAU);
 }
 
@@ -881,7 +887,7 @@ fn a_null_spec_counter_makes_the_delta_and_direction_unavailable() {
     assert_eq!(p.volume_direction, None);
     assert_one_token(p, "volume_direction", token::COUNTS_UNAVAILABLE);
     assert_eq!(p.mode, mode::UNKNOWN);
-    assert_eq!(p.mode_basis.reason, Some(reason::NO_PREDICATE));
+    assert_eq!(p.mode_basis.reason, Some(reason::NO_PREDICATE.to_string()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1028,12 +1034,12 @@ fn a_stage_without_any_known_time_says_stage_time() {
         s.missing,
         vec![
             MissingEntry {
-                field: "stage_total_seconds",
-                token: token::STAGE_TIME,
+                field: "stage_total_seconds".to_string(),
+                token: token::STAGE_TIME.to_string(),
             },
             MissingEntry {
-                field: "stage_current_seconds",
-                token: token::STAGE_TIME,
+                field: "stage_current_seconds".to_string(),
+                token: token::STAGE_TIME.to_string(),
             },
         ]
     );
@@ -1190,7 +1196,10 @@ fn the_stages_are_spec_then_quality_and_counters_count_the_series() {
     let cache = BodyCache::from_bodies(bodies);
     let view = compute(&artifacts, &[], &cache);
     assert_eq!(
-        view.stages.iter().map(|s| s.stage).collect::<Vec<_>>(),
+        view.stages
+            .iter()
+            .map(|s| s.stage.as_str())
+            .collect::<Vec<_>>(),
         vec![STAGE_SPEC_REVIEW, STAGE_QUALITY]
     );
     assert_eq!(stage(&view, STAGE_SPEC_REVIEW).counters.rounds_total, 1);
@@ -1343,10 +1352,8 @@ fn a_spec_point_never_carries_a_quality_token() {
     let p = point(stage(&view, STAGE_SPEC_REVIEW), 0);
     for m in &p.missing {
         assert!(
-            !matches!(
-                m.token,
-                token::QUALITY_REPORT | token::QUALITY_THETA | token::PROFILE
-            ),
+            ![token::QUALITY_REPORT, token::QUALITY_THETA, token::PROFILE]
+                .contains(&m.token.as_str()),
             "spec point carries a quality-only token: {m:?}"
         );
     }
@@ -1361,7 +1368,10 @@ fn unknown_is_a_closed_mode_with_its_reason() {
     let p = point(stage(&view, STAGE_QUALITY), 0);
     assert_eq!(p.mode, mode::UNKNOWN);
     assert_eq!(p.mode_basis.rule, rule::UNKNOWN);
-    assert_eq!(p.mode_basis.reason, Some(reason::INSUFFICIENT_DATA));
+    assert_eq!(
+        p.mode_basis.reason,
+        Some(reason::INSUFFICIENT_DATA.to_string())
+    );
     assert!(p.mode_basis.rounds.is_empty());
     assert_eq!(p.mode_basis.check_id, None);
 }

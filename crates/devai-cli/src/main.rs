@@ -8,6 +8,7 @@
 
 mod commands;
 mod out;
+mod platform;
 
 use clap::{Parser, Subcommand};
 use commands::Ctx;
@@ -129,6 +130,20 @@ enum Cmd {
         #[arg(long)]
         resume: Option<String>,
     },
+    /// Запустить СЕРВЕР платформы (`devai demon`): он держит дом, стор и
+    /// единственную запись, а окно, телефон и консоль приходят к нему по API.
+    /// Поднимается только этой командой — фоновая служба и автозапуск не
+    /// входят в веху. Печатает адрес HTTP-двери, путь местной IPC-двери
+    /// (`<дом>/demon.sock`) и адрес OpenAPI-спецификации.
+    Demon {
+        /// Куда слушать (по умолчанию 127.0.0.1 и свободный порт)
+        #[arg(long)]
+        addr: Option<String>,
+        /// Область сервера: write (по умолчанию) или read — тогда любая
+        /// мутация отвергается сервером одинаково для всех клиентов
+        #[arg(long)]
+        scope: Option<String>,
+    },
     /// Export a task bundle for portability (domain data + artifacts, no caches)
     Export {
         #[arg(long)]
@@ -136,10 +151,18 @@ enum Cmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Import a task bundle produced by export
+    /// Импорт пакета задачи, созданного `export`
     Import {
         #[arg(long)]
         dir: std::path::PathBuf,
+    },
+    /// Напечатать OpenAPI-спецификацию платформы (артефакт контракта) или
+    /// записать её в дерево: документ собирается из того же реестра операций,
+    /// что и живой `/v1/openapi.json`, без запуска сервера.
+    Openapi {
+        /// Записать артефакт в `docs/openapi.json` вместо печати
+        #[arg(long)]
+        write: bool,
     },
 }
 
@@ -265,6 +288,9 @@ enum TaskCmd {
     /// data, never errors (with --json: the full machine view).
     Workspace {
         id: String,
+        /// Показать диапазон ОДНОГО прогона (по умолчанию — всю ветку задачи).
+        #[arg(long)]
+        execution: Option<String>,
     },
     /// Readable unified diff of ONE changeset-listed file of the task's
     /// rework branch against the stored baseline — the same range the
@@ -272,6 +298,9 @@ enum TaskCmd {
     WorkspaceDiff {
         id: String,
         path: String,
+        /// Диапазон ОДНОГО прогона (по умолчанию — вся ветка задачи).
+        #[arg(long)]
+        execution: Option<String>,
         /// Print the whole file as context instead of three lines around
         /// each hunk — the window unfolds hidden lines from this view.
         #[arg(long)]

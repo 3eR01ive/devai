@@ -34,11 +34,13 @@ mod quality_gate;
 mod registry;
 mod signature;
 mod stop;
+pub mod surface;
 mod usage;
 
 /// Machine codes of the homes vocabulary — one dictionary, referenced by
 /// producers here and by the UI bootstrap (R3 quality return).
 pub mod codes;
+pub mod discovery;
 
 pub use attempt_limit::AttemptLimitView;
 pub use devai_runtime::convergence;
@@ -63,6 +65,11 @@ pub use inbox::{
 // The home-layout facts of the store crate, re-exported so the UI reaches
 // them through the API door only (REQ-UI-02: the UI graph must not gain a
 // devai-store dependency to name `devai.db` or `.devai` correctly).
+/// The bundle vocabulary is published through the API door too (the export /
+/// import operations answer with these types): a thin client names them
+/// without depending on `devai-store` — the client crate must never be able
+/// to reach a store handle (REQ-SRV-05 AC1).
+pub use devai_store::bundle;
 pub use devai_store::{DB_FILE_NAME, HOME_DIR_NAME};
 pub use models::{
     ActiveBundleView, BundleFormInput, BundleFormView, BundleHandleView, BundleMutationView,
@@ -76,15 +83,17 @@ pub use mutations::{
     ProfileRevokeOutcome, ProfileRevokeReq, ProfileState, ProfileStateItem, ProjectAddReq,
     PublishOutcome, PublishReq, PublishedRow, QuestionAsked, RatifyResult, ReviseOutcome,
     ReviseReq, RunLaunch, RunOutcome, RunReq, RunStartOutcome, SupervisedRunReq, TaskCreateReq,
-    TaskCreated, TaskProjectBackfillOutcome, TaskProjectSetOutcome, TaskProjectSetReq,
-    TaskRenameOutcome, TaskRenameReq, UnlinkResult, WorkflowOp,
+    TaskCreated, TaskMergeReq, TaskProjectBackfillOutcome, TaskProjectSetOutcome,
+    TaskProjectSetReq, TaskRenameOutcome, TaskRenameReq, UnlinkResult, WorkflowOp,
 };
 pub use quality_gate::{
     AUDIT_RUNNING, AUDIT_RUNNING_LABEL, DENIAL_CODES as QUALITY_GATE_DENIAL_CODES,
     NO_CURRENT_REPORT, OPEN_BLOCKERS, QualityGateDenial, QualityGateView, audit_running,
     is_audit_role, is_live_audit, quality_gate,
 };
-pub use registry::{OpClass, OpDescriptor, RegistryPublication, SURFACE_VERSION, operations};
+pub use registry::{
+    OpClass, OpDescriptor, RegistryPublication, SURFACE_VERSION, operations, publication,
+};
 pub use signature::{
     BodyError, BodyProblem, BodyProblemKind, DENIAL_CODES, DiffLine, DiffParagraphState,
     DiffRefusal, ParagraphSource, PreviousView, RequirementView, ReviewParagraphSource, ReviewView,
@@ -103,8 +112,9 @@ use devai_core::types::*;
 use devai_core::workflow;
 use devai_runtime::liveness;
 use devai_runtime::{RuntimeError, worktree};
-use devai_store::{Store, bundle};
-use serde::Serialize;
+use devai_store::Store;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Child rows (questions / artifacts) indexed by their stored task id:
 /// built in one pass, consumed in one lookup per task. `Id` is the stored
@@ -283,7 +293,7 @@ fn audit_note(
 /// human-only act must not be reachable from a role/engine run, and the
 /// caller's actor string is not evidence of what it is — the session kind is.
 /// The API, not the door, decides what a non-human session may not do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum SessionKind {
     /// The operator's own process: an interactive shell, no run marker.
     Human,
@@ -292,6 +302,26 @@ pub enum SessionKind {
     /// agent never chooses it), so a CLI invocation inheriting that marker
     /// is a run of a role, not the operator's hand.
     Role,
+}
+
+impl SessionKind {
+    /// The CLOSED vocabulary a door accepts (`human` | `role`). Anything else
+    /// is refused by the door: an unrecognised provenance must never be read
+    /// as the more privileged one (REQ-SRV-04 AC1).
+    pub fn parse(text: &str) -> Option<SessionKind> {
+        match text {
+            "human" => Some(SessionKind::Human),
+            "role" => Some(SessionKind::Role),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionKind::Human => "human",
+            SessionKind::Role => "role",
+        }
+    }
 }
 
 /// One store home behind the typed operation surface. The `Store` handle
@@ -557,19 +587,8 @@ impl Api {
         // счётчик попыток читают ОДНУ историю запусков (REQ-LV-05, REQ-AL-02).
         let executions = self.store.list_executions(Some(t.id))?;
         let running_executions = running_views(&executions, Utc::now());
-        let events = self.store.events(t.id, None)?;
-        // REQ-AL-07: the counter is part of the status read, not a separate
-        // command — the same derivation the stop rule uses, over the history
-        // this read already holds. No carrier report → no series, so the
-        // counter does not read bodies that cannot move it.
-        let convergence = self.attempt_convergence(&t, &artifacts, &executions);
-        let attempt_limit =
-            self.attempt_limit_view_in(&t, &process, &executions, &events, convergence.as_ref())?;
-        // REQ-PK-01/02: why the task stands and which launch did not happen —
-        // two facts folded from the SAME history read, their words resolved
-        // from the declaration (REQ-PK-03). Nothing is written: a status read
-        // leaves the task row and the event log untouched (REQ-PK-07 AC2).
-        let (stop, launch_failure) = self.task_stop_facts(&t, &questions, &self.park_reasons()?)?;
+        let (attempt_limit, stop, launch_failure) =
+            self.status_history_facts(&t, &process, &artifacts, &executions, &questions)?;
         let quality_gate = self.status_quality_gate(&process, &t, &artifacts)?;
         // REQ-NM-01: the artifact rows carry their finished human label, so
         // every consumer prints «название · vN» instead of the kind token.
@@ -577,21 +596,38 @@ impl Api {
         Ok(StatusView {
             task: t,
             allowed_operations: ops,
-            current_artifacts: artifacts
-                .into_iter()
-                .filter(|a| a.status == ArtifactStatus::Current)
-                .map(|a| artifact_view(&labels, &a))
-                .collect(),
-            open_questions: questions
-                .into_iter()
-                .filter(|q| q.status == QuestionStatus::Open)
-                .collect(),
+            current_artifacts: current_artifact_views(&labels, artifacts),
+            open_questions: open_questions(questions),
             attempt_limit,
             quality_gate,
             running_executions,
             stop,
             launch_failure,
         })
+    }
+
+    /// The history-derived facts of one status read: the attempt counter, WHY
+    /// the task stands and which launch did not happen — folded from the SAME
+    /// rows this read already holds (REQ-AL-07, REQ-PK-01/02/03). A read writes
+    /// nothing: the task row and the event log stay untouched (REQ-PK-07 AC2).
+    fn status_history_facts(
+        &self,
+        t: &Task,
+        process: &devai_store::config::ProcessPolicy,
+        artifacts: &[Artifact],
+        executions: &[RoleExecution],
+        questions: &[Question],
+    ) -> ApiResult<(
+        Option<AttemptLimitView>,
+        Option<StopView>,
+        Option<LaunchFailureView>,
+    )> {
+        let events = self.store.events(t.id, None)?;
+        let convergence = self.attempt_convergence(t, artifacts, executions);
+        let attempt_limit =
+            self.attempt_limit_view_in(t, process, executions, &events, convergence.as_ref())?;
+        let (stop, launch_failure) = self.task_stop_facts(t, questions, &self.park_reasons()?)?;
+        Ok((attempt_limit, stop, launch_failure))
     }
 
     /// REQ-QG-08: the QA gate's public availability travels WITH the status
@@ -741,27 +777,38 @@ impl Api {
             }
         }
         for key in used {
-            let Some((name, version)) = key.rsplit_once('@') else {
-                continue;
-            };
-            let Ok(version) = version.parse::<u32>() else {
-                continue;
-            };
-            let Some((_, _, schema)) = stored.iter().find(|(n, v, _)| n == name && *v == version)
-            else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(schema) else {
-                continue;
-            };
-            graph.contracts.push(devai_core::graph::GraphContract {
-                key: key.clone(),
-                name: name.to_string(),
-                version,
-                schema: value,
-            });
+            Self::attach_contract(&stored, &key, graph);
         }
         Ok(())
+    }
+
+    /// One used contract, resolved to its STORED schema and attached to the graph:
+    /// an unreadable key/version/schema row is skipped (the node keeps its
+    /// contract NAME; the schema is evidence, not the identity).
+    fn attach_contract(
+        stored: &[(String, u32, String)],
+        key: &str,
+        graph: &mut devai_core::graph::RoleGraph,
+    ) {
+        let Some((name, version)) = key.rsplit_once('@') else {
+            return;
+        };
+        let Ok(version) = version.parse::<u32>() else {
+            return;
+        };
+        let Some((_, _, schema)) = stored.iter().find(|(n, v, _)| n == name && *v == version)
+        else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(schema) else {
+            return;
+        };
+        graph.contracts.push(devai_core::graph::GraphContract {
+            key: key.to_string(),
+            name: name.to_string(),
+            version,
+            schema: value,
+        });
     }
 
     /// The task's latest stored agent failure with its series — the ONE
@@ -860,40 +907,60 @@ impl Api {
     ) -> ActiveRow {
         let (t, prepared) = &facts[&e.task_id];
         let live = observe_owner(e);
-        let terminal = t.state.is_terminal();
+        let (stale, stale_terminal_task, stale_dead_owner) = Self::staleness_facts(t, live);
         // A live quality audit at the QA gate is a PROCESS, not a human wait
         // (REQ-QG-09 AC3): the active row carries the platform's words.
-        let note = audit_note(process, t, e);
         let (branch, worktree) = worktree_link(*prepared, e.task_id, &self.home);
-        let role_name = roles
-            .get(&e.role_slug)
-            .cloned()
-            .unwrap_or_else(|| e.role_slug.clone());
+        let role_display = Self::role_display(roles, e);
         ActiveRow {
             id: e.id.to_string(),
             task_id: e.task_id.to_string(),
-            // REQ-NM-01 AC1: the human signboard is what the list prints; the
-            // short id rides beside it, muted, for reconciliation.
+            // REQ-NM-01 AC1: the signboard is what the list prints.
             task_display: t.display_sign(),
             role: format!("{}@{}", e.role_slug, e.role_version),
-            role_display: format!("{role_name} · v{}", e.role_version),
+            role_display,
             role_slug: e.role_slug.clone(),
             role_version: e.role_version,
             agent_name: e.agent_name.clone(),
             started_at: e.started_at,
             elapsed_seconds: (now - e.started_at).num_seconds().max(0),
             state: t.state.as_str().to_string(),
-            stale: terminal || live == liveness::Liveness::Dead,
-            stale_terminal_task: terminal,
-            stale_dead_owner: live == liveness::Liveness::Dead,
+            stale,
+            stale_terminal_task,
+            stale_dead_owner,
             owner_pid: e.owner_pid,
             owner_host: e.owner_host.clone(),
             owner_liveness: live.as_str().to_string(),
             liveness_line: liveness_line(live).to_string(),
             branch,
             worktree,
-            note,
+            note: audit_note(process, t, e),
         }
+    }
+
+    /// «Человеческое имя роли · vN» for one active row; an unknown slug
+    /// prints the slug itself — never an empty cell.
+    fn role_display(
+        roles: &std::collections::BTreeMap<String, String>,
+        e: &RoleExecution,
+    ) -> String {
+        let name = roles
+            .get(&e.role_slug)
+            .cloned()
+            .unwrap_or_else(|| e.role_slug.clone());
+        format!("{name} · v{}", e.role_version)
+    }
+
+    /// The three staleness facts of one active row: a finished task or a provably
+    /// dead owner is stale, and each cause is its own flag (the row says WHY it is
+    /// not live, REQ-ACT).
+    fn staleness_facts(t: &Task, live: liveness::Liveness) -> (bool, bool, bool) {
+        let terminal = t.state.is_terminal();
+        (
+            terminal || live == liveness::Liveness::Dead,
+            terminal,
+            live == liveness::Liveness::Dead,
+        )
     }
 
     /// The quality report the human signs at the QA gate — full machine body
@@ -1789,6 +1856,42 @@ impl Api {
         Ok(devai_runtime::reclaim::reclaim(&self.store, tid)?)
     }
 
+    /// SERVER-START duty (ratified OQ2), never a client act: a run whose owner
+    /// is PROVABLY gone is closed as interrupted with its reason, and nothing
+    /// is restarted. The proof lives in `runtime::reclaim` — an unprovable row
+    /// stays RUNNING and stays for a human, exactly as the decision says.
+    ///
+    /// It runs once, when `devai demon` opens the home, so a reboot or a crash
+    /// never leaves a corpse holding the single-writer slot until the next
+    /// launch. It is NOT published as an operation: no client may declare a
+    /// run interrupted (REQ-SRV-01 AC1).
+    pub fn reclaim_dead_runs(&self) -> ApiResult<Vec<devai_runtime::reclaim::Reclaimed>> {
+        Ok(devai_runtime::reclaim::reclaim(&self.store, None)?)
+    }
+
+    /// Run one call as a DIFFERENT declared caller without reopening the home.
+    ///
+    /// The server holds ONE handle — one store connection, one write path — and
+    /// only the two facts attribution depends on change for the span of the
+    /// call: the recorded author (the `--actor` the platform always attributed
+    /// with, e.g. `<operator> · телефон`) and the session provenance the
+    /// human-only acts are judged by. Both are restored afterwards, ALSO when
+    /// the call refuses, so no later call inherits a caller it never declared
+    /// (REQ-SRV-01 AC3; pf/io-churn: attribution must not cost a store open).
+    pub fn as_caller<T>(
+        &mut self,
+        actor: &str,
+        session: SessionKind,
+        run: impl FnOnce(&mut Api) -> T,
+    ) -> T {
+        let previous_actor = std::mem::replace(&mut self.actor, actor.to_string());
+        let previous_session = std::mem::replace(&mut self.session, session);
+        let out = run(self);
+        self.actor = previous_actor;
+        self.session = previous_session;
+        out
+    }
+
     // ------------------------------------------------------------------
     // export / import
     // ------------------------------------------------------------------
@@ -1814,6 +1917,28 @@ fn short_hint(id: &Id) -> String {
     devai_core::types::short_id(id)
 }
 
+/// The CURRENT artifacts of a task, with their label resolved ONCE for the
+/// whole status read (a label is display, not a domain fact).
+fn current_artifact_views(
+    labels: &devai_store::config::ArtifactLabels,
+    artifacts: Vec<Artifact>,
+) -> Vec<ArtifactView> {
+    artifacts
+        .iter()
+        .filter(|a| a.status == ArtifactStatus::Current)
+        .map(|a| artifact_view(labels, a))
+        .collect()
+}
+
+/// The OPEN questions of a task: the status read shows what still waits for a
+/// human, not the answered history.
+fn open_questions(questions: Vec<Question>) -> Vec<Question> {
+    questions
+        .into_iter()
+        .filter(|q| q.status == QuestionStatus::Open)
+        .collect()
+}
+
 /// The ONE artifact label rule: `«человеческое название вида · vN»`, built
 /// from the declarative table loaded once per read (REQ-NM-01 AC4). Consumers
 /// print `display` verbatim and never build a second label.
@@ -1833,14 +1958,14 @@ fn artifact_view(labels: &devai_store::config::ArtifactLabels, a: &Artifact) -> 
 /// `«название вида · vN»` produced by the platform from the declarative table
 /// (REQ-NM-01). The label is NOT stored in the artifact and never rewrites
 /// its stored `name`.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ArtifactView {
     #[serde(flatten)]
     pub artifact: Artifact,
     pub display: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct StatusView {
     pub task: Task,
     pub allowed_operations: Vec<String>,
@@ -1895,7 +2020,7 @@ fn pipeline_view(task: &Task) -> PipelineView {
     }
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct PipelineView {
     pub order: Vec<String>,
     pub current: String,
@@ -1905,7 +2030,7 @@ pub struct PipelineView {
     pub terminal: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RunningExecutionView {
     pub id: String,
     pub role: String,
@@ -1932,7 +2057,7 @@ pub struct RunningExecutionView {
 /// plus the liveness observation of its owner — present ONLY for an
 /// unfinished row (REQ-LV-06 AC4: a finished execution is not checked and
 /// carries no mark).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ExecutionView {
     #[serde(flatten)]
     pub execution: RoleExecution,
@@ -1945,7 +2070,7 @@ pub struct ExecutionView {
     pub liveness_line: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ProgressView {
     pub task: Task,
     pub snapshot_at: DateTime<Utc>,
@@ -1976,7 +2101,7 @@ pub struct ProgressView {
 /// is folded from stored executions, failure windows and the series at read
 /// time (REQ-AF-07 AC3). `line` is the ONE rendered sentence the CLI and the
 /// window both print (AC6).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentStatusView {
     pub name: String,
     pub driver: String,
@@ -2165,7 +2290,7 @@ pub fn agent_failure_view(
     }
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ActiveRow {
     pub id: String,
     pub task_id: String,
@@ -2198,13 +2323,13 @@ pub struct ActiveRow {
     pub note: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ActiveSnapshot {
     pub snapshot_at: DateTime<Utc>,
     pub rows: Vec<ActiveRow>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct QualityReportView {
     pub task: String,
     pub artifact: String,
@@ -2249,20 +2374,20 @@ pub use devai_runtime::human_view::first_layer::FirstLayerView;
 /// it.
 pub use devai_runtime::human_view::present::ReportFreshness;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct DependenciesView {
     pub task: Task,
     pub outgoing: Vec<TaskDependency>,
     pub incoming: Vec<TaskDependency>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GraphView {
     pub graph: Vec<DependencyNode>,
     pub ready: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct LivenessView {
     pub id: String,
     pub task_id: String,
@@ -2279,7 +2404,7 @@ pub struct LivenessView {
 /// One changed file in the task's committed changeset: git's own status
 /// token (A/M/D — `--no-renames`, the canonical digest precedent) plus the
 /// path, in git's path-sorted order (REQ-WV-05 AC2).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkspaceFileChange {
     pub status: String,
     pub path: String,
@@ -2288,7 +2413,7 @@ pub struct WorkspaceFileChange {
 /// One platform commit stamp: the `worktree.committed` event data — which
 /// execution produced which commit on the task's branch (REQ-WV-03 AC1:
 /// per-run history).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkspaceCommitStamp {
     pub execution: String,
     pub commit: String,
@@ -2309,7 +2434,7 @@ pub mod workspace_state {
 
 /// Output of `task.workspace_changes` — the file list plus the stored
 /// facts the range was composed from (baseline, tip, stamps, merge heads).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkspaceChangesView {
     pub task: String,
     pub state: String,
@@ -2333,7 +2458,7 @@ pub struct WorkspaceChangesView {
 
 /// Output of `task.workspace_diff` — one file's readable diff over exactly
 /// the range the changeset view used.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkspaceDiffView {
     pub task: String,
     pub path: String,

@@ -11,6 +11,7 @@ devai-core.workspace = true
 devai-runtime.workspace = true
 devai-store.workspace = true
 serde.workspace = true
+schemars.workspace = true
 serde_json.workspace = true
 # Чтения для окна: профиль оценки дома приходит YAML-файлом (правила приёмки).
 serde_yaml.workspace = true

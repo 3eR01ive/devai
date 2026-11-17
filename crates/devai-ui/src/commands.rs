@@ -1,51 +1,43 @@
-//! The command plane of devai-ui: every data the window renders is one
-//! published READ operation of the API registry (REQ-UI-02). The frontend
-//! never receives anything else — there is no store handle reachable from
-//! this crate, and no domain verdict is re-derived here: typed views are
-//! passed through exactly as `devai-api` produced them
-//! (store-is-cache / no read-time rederivation).
+//! The command plane of devai-ui: the window's MACHINE half plus one typed
+//! client call per operation it renders.
 //!
-//! The UI is read-only for DOMAIN data: a domain write reaches the window
-//! only through a human gate act, and each act calls the SAME `Api` method
-//! as the CLI — one mutation, one event/decision, no separate window path.
-//! Which acts those are is not this paragraph's business: the ONE list is
-//! `WINDOW_MUTATION_COMMANDS` below, and the plane test derives the window's
-//! mutating commands from the command table and fails on any pair that is
-//! not on it (REQ-SIGN-05 AC4, REQ-QG-01 AC4, REQ-MS-07; OQ-UI-6). The
-//! boundary is the person: an act the operator takes at a gate belongs to
-//! the window, everything the platform does on its own stays behind the CLI.
-//! The homes REGISTRY plane is a separate, allowed class of platform
-//! operations (REQ-HOME-06): its rows write ONLY the registry file of the
-//! control home and never touch any home's domain rows, and
-//! `COMMAND_REGISTRY_OPERATIONS` is that list. The mapping tables pin the
-//! split: `COMMAND_OPERATIONS` maps the data commands to published Read
-//! operations, so no other Mutation is reachable from here.
+//! Before the server split this module held the platform itself: a store
+//! handle and four tables ("command → operation" for reads, one mutation list
+//! per plane, and a list of what the window was allowed to write). All four
+//! are GONE (REQ-SRV-05 AC3/AC4) and a keeper test fails if any of those
+//! identifiers comes back: the window no longer distinguishes Read from
+//! Mutation, because it no longer decides. Every data command below names ONE
+//! published operation and calls it on `devai demon` through `devai-client`;
+//! with no server running the call answers the typed `no_server` refusal that
+//! names the command `devai demon`, and the window shows that instead of
+//! working around it (REQ-SRV-02 AC1).
+//!
+//! What stays here is the machine half — the home the operator watches, the
+//! homes registry, the LAN access, the status-bar facts — because those
+//! belong to this process, not to the platform (REQ-SRV-05 AC4).
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use tauri::State;
 
 use chrono::Utc;
-use devai_api::{ActiveSnapshot, DependenciesView, ProgressView, QualityReportView, StatusView};
-use devai_api::{Api, ApiError, HomeRecord, HomeRecordsView, OpDescriptor};
-use devai_api::{
-    BodyError, RunReq, RunStartOutcome, SignatureView, SpecPresentation, spec_presentation,
-};
+use devai_api::ApiError;
+use devai_api::{BodyError, HomeRecord, QualityReportView, SpecPresentation, spec_presentation};
 use devai_api::{ConvergenceView, InboxSnapshotView, InboxTaskFacts, SpecBodyView, SpecFacts};
-use devai_api::{WorkspaceChangesView, WorkspaceDiffView};
+use devai_client::Platform;
 use devai_core::inbox::{
     InboxWaitPolicy, WHEN_NO_QUESTION, WHEN_PARKED_QUESTION, WaitGroup, WaitStatePolicy,
 };
-use devai_core::types::{Decision, Project, Question, QuestionStatus, Task, TaskState, short_id};
+use devai_core::types::{Question, QuestionStatus, Task, TaskState, short_id};
 
-use crate::session::{HomeFailure, SessionInfo};
+use crate::session::SessionInfo;
 
-/// Shared state: the open `Api` session behind a mutex (the API takes
-/// `&self`; the store is WAL — concurrent readers with the engine are the
-/// ratified shape, REQ-UI-12), the homes registry of the control home
-/// (REQ-HOME-01), plus the facts for the status bar.
+/// Shared state. The window holds NO store handle and no domain rule: every
+/// data command goes through [`platform_call`] — one published operation, by
+/// name, answered by `devai demon` (REQ-SRV-05 AC2/AC4). What remains here is
+/// the machine half — which home the operator watches, the LAN access, and the
+/// one section the window composes for display out of a single read.
 pub struct AppState {
-    pub api: std::sync::Mutex<Api>,
-    pub homes: std::sync::Mutex<devai_api::Homes>,
     pub session: std::sync::Mutex<SessionInfo>,
     /// LAN access to the phone (task 01a1be98): the access state machine,
     /// the one-time invitations and the paired sessions. Shared with the
@@ -54,27 +46,23 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Хендл ДЛЯ ЗАПИСИ. Окно держит дом в режиме наблюдения (read-only) —
-    /// так работает вся читающая поверхность; мутация же обязана идти тем же
-    /// путём, что CLI: `Api::open` на том же доме и том же акторе. Без этого
-    /// `task_approve` падал «attempt to write a readonly database» — и кнопка
-    /// подписи выглядела мёртвой (08.11, живой гейт).
-    fn write_api(&self, path: &str, actor: &str) -> Result<Api, UiError> {
-        // The WINDOW door (REQ-AR-12): a live platform session, so a signature
-        // it records starts the next role itself. `Api::open` is the bootstrap
-        // door and deliberately never launches — using it here left the task
-        // in IMPLEMENTATION with no run (QA R4 on task 01a1b7dc).
-        Ok(Api::open_for_window(std::path::Path::new(path), actor)?)
+    /// The platform door: a CLIENT bound to the server of the home the
+    /// operator is watching. The window opens nothing itself — with no server
+    /// running the call answers the typed `no_server` refusal naming
+    /// `devai demon` (REQ-SRV-02 AC1), and the window says so instead of
+    /// working around it.
+    fn api(&self) -> Platform {
+        let info = self.session();
+        Platform::new(std::path::PathBuf::from(&info.home), info.actor.clone())
     }
 
-    fn api(&self) -> std::sync::MutexGuard<'_, Api> {
-        // Poisoned only if a command panicked mid-call; the reads leave no
-        // mutation, so the handle is still sound.
-        self.api.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn homes(&self) -> std::sync::MutexGuard<'_, devai_api::Homes> {
-        self.homes.lock().unwrap_or_else(|p| p.into_inner())
+    /// ONE operation by name, answered as the platform's own typed view.
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        operation: &str,
+        args: serde_json::Value,
+    ) -> Result<T, UiError> {
+        Ok(self.api().call(operation, args)?)
     }
 
     pub(crate) fn session(&self) -> std::sync::MutexGuard<'_, SessionInfo> {
@@ -87,7 +75,7 @@ impl AppState {
 /// text — the UI branches on the code and never parses messages
 /// (e.g. `not_found` on task.report is shown as the platform's own hint,
 /// REQ-UI-07 AC2).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct UiError {
     pub code: String,
     pub message: String,
@@ -105,14 +93,14 @@ impl From<ApiError> for UiError {
 /// Artifact content presentation (REQ-UI-06 AC2): the platform answers
 /// `NotUtf8` for non-text blobs; the UI turns that into an honest "binary"
 /// fact with the stored size — it never renders raw bytes as text.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 #[serde(tag = "shape", rename_all = "lowercase")]
 pub enum ArtifactContent {
     Text { artifact_id: String, text: String },
     Binary { artifact_id: String, size: u64 },
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitSpecPresentation {
     #[serde(flatten)]
     pub presentation: SpecPresentation,
@@ -133,7 +121,7 @@ impl std::ops::Deref for WaitSpecPresentation {
 /// needs the operator. `demand`/`cli_hint` are presentation copy keyed by
 /// the EXACT stored state token (never a guess about waiting); `spec` /
 /// `report` are the click-presentation, computed from published reads only.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitRow {
     pub task: Task,
     /// What the platform requires FROM the operator, in human words
@@ -176,7 +164,7 @@ pub struct WaitRow {
 /// separate reference group below the waiting list, never as a wait row —
 /// but it IS a row of the section, so the badge counts it
 /// (badge == waiting + human_stopped + notes, REQ-GATE-08 AC3).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitNote {
     pub task: Task,
     pub question: Question,
@@ -186,7 +174,7 @@ pub struct WaitNote {
 /// the badge are computed together, so the badge always equals the number
 /// of section rows on the same data (REQ-GATE-08 AC3) and nothing is
 /// cached between loads (REQ-GATE-07).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct WaitSnapshot {
     /// Points where the platform stands on the human: APPROVAL,
     /// WAITING_FOR_INPUT, QA and FAILED (ratified OQ-GATE-2), sorted by
@@ -319,8 +307,9 @@ fn substitute(template: &str, id: &str, parked: Option<&Question>) -> String {
 /// The spec parse lives in `devai_api::signature` (REQ-SIGN-12) — one
 /// module, one rule set, shared by the wait row and the signature card.
 /// Shape-contract ledger of the command plane (ux/contract-stability).
-/// `COMMAND_OPERATIONS` pins WHICH published read backs each command; this
-/// const pins the IPC SHAPE each command publishes, so a breaking revision
+/// There is no command→operation table any more (REQ-SRV-05 AC3: the server
+/// decides, the client names an operation and draws); this const pins the IPC
+/// SHAPE each command publishes, so a breaking revision
 /// is a recorded, versioned fact the frontend and its `types.ts` mirror are
 /// reviewed against — not an unwritten convention. `version` starts at 2
 /// for a recorded breaking revision (1 = the un-versioned first shape);
@@ -417,218 +406,16 @@ pub const COMMAND_CONTRACTS: &[CommandContract] = &[
     },
 ];
 
-/// The (command → registry operation) mapping. Every data command is
-/// backed by a published Read operation; `session_info` is bootstrap state
-/// (`Api::open`, the ratified OQ-10 exception), not an operation.
+/// NO command→operation table lives here any more (REQ-SRV-05 AC3/AC4).
 ///
-/// A new UI command touches every site that pins it — the published table in
-/// `devai-api/registry.rs`, the `COMMAND_*` tables here, `generate_handler!`
-/// in main.rs, and the frontend pair (api.ts + types.ts). None of them can
-/// half-land silently: the CLI's `match OpClass` is compile-guarded,
-/// `frontend_invokes_are_exactly_mapped_reads` guards the frontend→table
-/// direction, `every_published_home_operation_is_wired_into_the_ui` guards
-/// the registry→table direction (mt/change-isolation: the checklist is
-/// explicit and every entry has a mechanical keeper).
-#[allow(dead_code)] // consumed by the tests below + mirrors OpsView's `used` list
-pub const COMMAND_OPERATIONS: &[(&str, &str)] = &[
-    ("registry_operations", "api.registry"),
-    ("projects_list", "project.list"),
-    ("projects_get", "project.get"),
-    ("tasks_list", "task.list"),
-    ("task_get", "task.get"),
-    ("task_status", "task.status"),
-    // The signable surface of the APPROVAL card: ONE read for the whole
-    // section (REQ-SIGN-07), registered beside task.status.
-    ("task_signature", "task.signature"),
-    // The signature mutations (REQ-SIGN-05 AC4): the SAME platform acts as
-    // `devai task approve/reject` — the window invents no path of its own. A
-    // signature is the person's act on the spec, which is the reason the
-    // window carries it at all instead of sending the operator to the CLI.
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-    // The QA gate's acts (REQ-QG-01 AC1/AC2/AC5): the SAME platform
-    // operations as `devai task accept/return` — one mutation, one event, no
-    // window path. They are on this list for the same reason a signature is:
-    // the person, not the window, decides at this gate. The phone reaches
-    // them through the same catalogue.
-    ("task_accept", "task.accept"),
-    ("task_return", "task.return"),
-    // Возврат — не билет в один конец: человек берёт его назад, пока ничего
-    // нового не сделано. Тот же акт `devai task unreturn`.
-    ("task_unreturn", "task.unreturn"),
-    // The card's restart act (REQ-LV-05 AC3): ONE platform mutation, the same
-    // one `devai task run` calls — the person decides to restart a proven-dead
-    // execution, the platform reaps it and launches by the ordinary rules.
-    ("task_run", "task.run"),
-    // Влитие ветки задачи — Mutation-класс: акт человека, исполняемый
-    // платформенной командой (окно не несёт своей реализации git).
-    ("task_merge", "task.merge"),
-    ("task_progress", "task.progress"),
-    ("task_dependencies", "task.dependencies"),
-    ("task_report", "task.report"),
-    ("evaluation_rules", "eval.rules"),
-    ("task_usage", "task.usage"),
-    ("usage_summary", "usage.summary"),
-    ("usage_overview", "usage.overview"),
-    ("exec_transcript", "exec.transcript"),
-    ("exec_continue", "exec.continue"),
-    ("usage_limits", "usage.budget"),
-    ("usage_budget_set", "usage.budget_set"),
-    ("execution_get", "exec.get"),
-    ("workspace_live", "task.workspace_live"),
-    ("workspace_live_diff", "task.workspace_live_diff"),
-    ("source_slice", "source.slice"),
-    ("task_events", "task.events"),
-    ("task_decisions", "task.decisions"),
-    ("task_active", "task.active"),
-    ("task_workspace_changes", "task.workspace_changes"),
-    ("task_workspace_diff", "task.workspace_diff"),
-    ("task_workspace_diff_full", "task.workspace_diff_full"),
-    ("artifacts_list", "artifact.list"),
-    ("artifact_content", "artifact.cat_text"),
-    ("artifact_content", "artifact.cat"),
-    ("questions_list", "question.list"),
-    // Ответ на вопрос платформы — тот же акт, что `devai question answer`:
-    // слово человека снимает удержание и возвращает задачу в стадию, которая
-    // спросила. Окно не решает, куда идти, — оно отправляет ответ.
-    ("question_answer", "question.answer"),
-    ("task_cancel", "task.cancel"),
-    ("task_resume", "task.resume"),
-    ("task_new", "task.create"),
-    ("task_start", "task.start"),
-    ("task_rewind", "task.rewind"),
-    ("task_restate", "task.restate"),
-    // Agent status rows (task 01a1b60c, REQ-AF-07): derived availability,
-    // last failure class and counters — ONE read, same words as the CLI.
-    ("agent_statuses", "agent.status"),
-    ("executions_list", "exec.list"),
-    ("execution_cancel", "exec.cancel"),
-    ("execution_liveness", "exec.liveness"),
-    // The whole human-wait section is ONE batch read:
-    // `inbox.snapshot` carries the demand table, the questions and the gate
-    // presentations in a single call, so the IPC cost per row is O(1).
-    ("inbox_view", "inbox.snapshot"),
-    // The home-plane Reads plus the model-bundle section: the snapshot read
-    // and the writes the model screen needs, all listed in the mutation
-    // allowlist like every other window write (REQ-MS-07). The boundary is
-    // authorship: the operator picks and probes what the agents run on, so
-    // that surface belongs to the window; nothing else of the model plane is
-    // writable from here.
-    ("model_snapshot", "model.snapshot"),
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    // The bundle-authoring surface (task 01a1be5c, REQ-MC-01..09): the rows
-    // below are its whole door, and they all write the same file the console
-    // reads — so a bundle authored in the window and one authored in the
-    // console cannot diverge. The handle read is the ONE source of the id the
-    // form shows (ASM-9) — the window does not mirror the derivation.
-    ("model_bundle_handle", "model.bundle_handle"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-    // Merged multi-home reads (REQ-HOME-04/05): live attributed views over
-    // the enabled homes of the registry, published as home-plane Reads.
-    ("homes_list", "home.list"),
-    ("projects_all", "home.projects_all"),
-    ("tasks_all", "home.tasks_all"),
-];
-
-/// The signature MUTATIONS reachable from the window (REQ-SIGN-05 AC4).
-/// The rows are data, the boundary is the reason: a signature is the
-/// person's own act, so the window carries it rather than sending the
-/// operator back to the CLI, and it calls the same API methods the CLI
-/// calls, so the decision row is written once. The data plane stays
-/// read-only; `WINDOW_MUTATION_COMMANDS` is the enforced whole and the plane
-/// test below derives the window's mutating commands from the command table.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const SIGNATURE_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-];
-
-/// The model mutations the section may reach (REQ-MS-07, REQ-MC-01..05): the
-/// rows below name the section's whole writable door — the read that feeds
-/// the form is not a mutation and never appears here. The boundary is
-/// authorship of the model bundle: the operator chooses and edits what the
-/// agents run on, and every authoring row writes the same file the console
-/// reads. `WINDOW_MUTATION_COMMANDS` is the enforced whole: the allowlist
-/// test below fails on a window mutation that is not on it.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const MODEL_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-];
-
-/// The WHOLE mutation allowlist of the window: every Mutation-class command
-/// the window may reach. The rows are data rather than prose on purpose: the
-/// plane test below derives the exact set of mutating commands from the
-/// command table and fails when the two drift apart, so a new mutation is a
-/// row here and nowhere else.
-#[allow(dead_code)] // consumed by the plane tests below
-pub const WINDOW_MUTATION_COMMANDS: &[(&str, &str)] = &[
-    ("task_approve", "task.approve"),
-    ("task_reject", "task.reject"),
-    ("task_accept", "task.accept"),
-    ("task_return", "task.return"),
-    ("task_unreturn", "task.unreturn"),
-    ("task_run", "task.run"),
-    // Влитие ветки задачи: слияние с репозиторием — человеческое решение;
-    // окно исполняет его ПЛАТФОРМЕННОЙ командой, а не своей реализацией git.
-    ("task_merge", "task.merge"),
-    // «Продолжить»: тот же запуск стадии, что `task.run`, но роль открывает
-    // сессию прошлого прогона. Человек решает не начинать заново — окно
-    // исполняет это платформенной операцией, своей логики запуска не имеет.
-    ("exec_continue", "exec.continue"),
-    // Бюджеты токенов дома: человек объявляет лимиты, платформа их исполняет.
-    // Акт обязан иметь причину и уходит в историю с автором (usage.budget_set).
-    ("usage_budget_set", "usage.budget_set"),
-    // Ответ человека на вопрос платформы: вопрос поднят ЗА ЧЕЛОВЕКОМ и без его
-    // слова работа стоит. Это тот же человеческий акт, что подпись и приёмка,
-    // и он открыт окну именно поэтому — `question.answer` снимает удержание.
-    ("question_answer", "question.answer"),
-    // Отмена задачи: человек закрывает дело со своего места. Тот же акт, что
-    // `devai task cancel` — причина и автор остаются в истории.
-    ("task_cancel", "task.cancel"),
-    // Возврат в работу: отменённое, приостановленное и заблокированное дело
-    // человек вправе продолжить — платформа помнит, откуда его взяли.
-    ("task_resume", "task.resume"),
-    // Постановка задачи человеком: новый черновик из окна — та же операция,
-    // что `devai task new`.
-    ("task_new", "task.create"),
-    // Запуск поставленной задачи: DRAFT → STATEMENT, тот же акт, что `task start`.
-    ("task_start", "task.start"),
-    // Пройти путь заново с шага и переписать постановку: слово человека о том,
-    // что шаг был пройден по ошибке. Причина обязательна, результаты — STALE.
-    ("task_rewind", "task.rewind"),
-    ("task_restate", "task.restate"),
-    // Остановка живого прогона: тот же класс, что запуск — человек
-    // управляет работой со своего места, платформа закрывает исполнение
-    // штатным `exec.cancel` (статус и причина остаются в истории).
-    ("execution_cancel", "exec.cancel"),
-    ("model_probe", "model.probe"),
-    ("model_switch", "model.switch"),
-    ("model_bundle_check", "model.bundle_check"),
-    ("model_bundle_create", "model.bundle_create"),
-    ("model_bundle_update", "model.bundle_update"),
-    ("model_bundle_delete", "model.bundle_delete"),
-];
-
-/// The registry MANAGEMENT mapping (REQ-HOME-05: reading domain records
-/// and managing the registry are separate classes and never mix in one
-/// operation). These commands call Registry-class operations whose single
-/// writable target is `homes.json` of the control home — no command here
-/// mutates any home's domain rows, and none reaches a Mutation-class op.
-#[allow(dead_code)] // consumed by the separation test below
-pub const COMMAND_REGISTRY_OPERATIONS: &[(&str, &str)] = &[
-    ("homes_add", "home.add"),
-    ("homes_set_enabled", "home.set_enabled"),
-    ("homes_activate", "home.activate"),
-];
+/// Until the server split this module kept four of them — the read mapping, the
+/// signature mutations, the model mutations and the whole window mutation
+/// allowlist — plus a test that made a new command touch every list. They are
+/// GONE, not renamed: the class of an operation is the SERVER's knowledge, read
+/// from the registry, and the window neither lists what it may write nor tells
+/// a read from a mutation. Each command below names its operation inline at the
+/// call site, so a new operation on the server becomes reachable without a
+/// client list and without a release of the window.
 
 // ---------------------------------------------------------------------
 // session / registry
@@ -645,752 +432,55 @@ pub fn session_info(state: State<AppState>) -> SessionInfo {
 /// `api.registry` — the published operation contract, shown in the UI so
 /// every panel stays comparable to a registry row (REQ-UI-02 AC2).
 #[tauri::command]
-pub fn registry_operations(state: State<AppState>) -> Result<Vec<OpDescriptor>, UiError> {
-    Ok(state.api().api_registry())
+pub fn registry_operations(state: State<AppState>) -> Result<serde_json::Value, UiError> {
+    Ok(state.api().api_registry()?)
 }
 
-// ---------------------------------------------------------------------
-// homes registry (REQ-HOME-01…09)
-// ---------------------------------------------------------------------
-
-/// `home.list` — the stored registry with live-probed attributes
-/// (availability, schema rank, version/read cause). Absent homes stay
-/// visible with their path; nothing is invented (REQ-HOME-07).
-#[tauri::command]
-pub fn homes_list(state: State<AppState>) -> Result<Vec<HomeRecord>, UiError> {
-    Ok(state.homes().records()?)
-}
-
-/// `home.add` — register an existing devai home. Writes only the registry
-/// record into the control home; a missing directory or a directory
-/// without a store refuses with the platform's typed error and the window
-/// keeps running (REQ-HOME-03 AC3).
-#[tauri::command(rename_all = "snake_case")]
-pub fn homes_add(state: State<AppState>, path: String) -> Result<HomeRecord, UiError> {
-    Ok(state.homes().add(std::path::Path::new(&path))?)
-}
-
-/// `home.set_enabled` — include/exclude a home without restarting the
-/// process (REQ-HOME-03). Removal from the view IS disabling; the record
-/// and the home's data on disk survive (ratified OQ-HOME-3).
+/// Where the SERVER's event stream is, or `None` when no server published a
+/// record, or the honest refusal when a record is there and cannot be read
+/// (REQ-SRV-06, rl/error-handling).
 ///
-/// Ratified OQ-HOME-8: disabling the ACTIVE home is allowed and its
-/// outcome is defined by the platform (next enabled record, or no active
-/// home at all). This command therefore also follows the stored marker:
-/// the session reopens the home the registry now names. When no home
-/// remains active the session DEGRADES to observing the control home and
-/// reports the honest `home_none_active` fact — and the control home may
-/// itself be a record the operator has switched off (it is the home the
-/// registry file lives in, not necessarily an enabled record), so "the
-/// handle follows the registry" is the guarantee, not "the handle always
-/// points at an enabled home".
-#[tauri::command(rename_all = "snake_case")]
-pub fn homes_set_enabled(
-    state: State<AppState>,
-    path: String,
-    enabled: bool,
-) -> Result<Vec<HomeRecord>, UiError> {
-    let records = state.homes().set_enabled(&path, enabled)?;
-    let (actor, control_home) = {
-        let s = state.session();
-        (s.actor.clone(), s.control_home.clone())
-    };
-    let stored_active = state.homes().active_entry().map(|e| e.path.clone());
-    follow_active(&state, stored_active, &actor, &control_home);
-    Ok(records)
+/// The window does not poll for progress and it does not read run files: it
+/// opens this address once and the server pushes snapshots. The address is the
+/// server's own published one — the window never guesses a port and never
+/// starts a server to have something to subscribe to. A damaged record is NOT
+/// «no server»: the client asks [`devai_client::server_info`], whose two
+/// refusals are different codes, and hands the damaged one to the screen.
+#[tauri::command]
+pub fn stream_url(state: State<AppState>) -> Result<Option<String>, UiError> {
+    let info = state.session();
+    match devai_client::server_info(std::path::Path::new(&info.home)) {
+        Ok(server) => Ok(Some(format!("http://{}/v1/events", server.addr))),
+        Err(e) if e.code().0 == devai_api::codes::NO_SERVER => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// Rebind the session handle to the stored active home after a registry
-/// write changed it (OQ-HOME-8 handover). The handle the window reads
-/// through must be the home the registry names, without a restart:
-///   * unchanged active home → nothing to do;
-///   * a new active home → reopen it as an OBSERVATION (REQ-HOME-09: no
-///     migration by the act of watching a home);
-///   * no active home → observe the control home and mark the session with
-///     the `home_none_active` code so the window says so plainly and the
-///     operator gets the enable/add affordances of the homes view.
-/// A reopen refusal degrades to the control home with its own typed cause
-/// (the REQ-HOME-07 shape) instead of leaving a dead handle behind.
+/// THE platform door of the window: one published operation, by NAME, with
+/// its declared request model as `args` — the same call the phone makes over
+/// `POST /rpc` and the CLI makes in its own process.
 ///
-/// The work is split into small units, ≤40 lines each (R2 quality return,
-/// cl/short-units): pick the handle (`reopen_active`) → apply it to the
-/// session (`apply_session_home`), so each function stays reviewable alone.
-fn follow_active(state: &State<AppState>, active: Option<String>, actor: &str, control_home: &str) {
-    let current = state.session().home.clone();
-    if active.as_deref() == Some(current.as_str()) {
-        return;
-    }
-    let control = std::path::PathBuf::from(control_home);
-    let (api, failure) = reopen_active(&control, active.as_deref(), actor);
-    apply_session_home(state, api, failure, control_home);
-}
-
-/// The handle for the stored active marker: the active home observed
-/// read-only, or — when there is no readable active home — the control
-/// home plus the typed degradation the window shows. The failure never
-/// hides the registry write that already committed.
-fn reopen_active(
-    control: &std::path::Path,
-    active: Option<&str>,
-    actor: &str,
-) -> (Result<Api, UiError>, Option<HomeFailure>) {
-    let on_disk = active.filter(|p| {
-        std::path::Path::new(p)
-            .join(devai_api::DB_FILE_NAME)
-            .exists()
-    });
-    match on_disk {
-        Some(path) => match Api::open_observed(std::path::Path::new(path), actor) {
-            Ok(api) => (Ok(api), None),
-            Err(e) => {
-                let failure = HomeFailure {
-                    code: devai_api::codes::home_failure_code(e.code().0),
-                    home: path.to_string(),
-                    message: format!("cannot open home {path}: {e}"),
-                };
-                (observe_control(control, actor), Some(failure))
-            }
-        },
-        None => {
-            let failure = match active {
-                // ONE source with the startup path (R3 quality return): a
-                // directory without a store is `home_no_store`, a vanished
-                // path is `home_unavailable` — the tokens cannot drift
-                // between bootstrap and the post-registry rebind.
-                Some(path) => crate::session::gone_failure(std::path::Path::new(path)),
-                None => no_active_failure(control),
-            };
-            (observe_control(control, actor), Some(failure))
-        }
-    }
-}
-
-/// The degradation fact of a registry with NO active record (every home is
-/// switched off, ratified OQ-HOME-8): one source with the startup bootstrap
-/// (`crate::session::no_active_failure`), so the two tokens cannot drift.
-fn no_active_failure(control: &std::path::Path) -> HomeFailure {
-    crate::session::no_active_failure(control)
-}
-
-/// Observe the control home (no migration of a watched home, REQ-HOME-09);
-/// the bootstrap open is the last resort for a control home that cannot be
-/// observed read-only.
-fn observe_control(control: &std::path::Path, actor: &str) -> Result<Api, UiError> {
-    Api::open_observed(control, actor)
-        .or_else(|_| Api::open(control, actor))
-        .map_err(UiError::from)
-}
-
-/// Install the chosen handle as THE session handle and record the
-/// degradation fact it came with (none when the stored active home opened).
-fn apply_session_home(
-    state: &State<AppState>,
-    api: Result<Api, UiError>,
-    failure: Option<HomeFailure>,
-    control_home: &str,
-) {
-    match api {
-        Ok(api) => {
-            let info_home = api.home().display().to_string();
-            *state.api() = api;
-            let mut info = state.session();
-            info.home = info_home;
-            info.opened_at = Utc::now();
-            info.degraded_from = failure;
-        }
-        Err(e) => {
-            // The control home itself refused observation: the registry
-            // write already committed, so the window keeps running with a
-            // typed error instead of a panic.
-            state.session().degraded_from = Some(HomeFailure {
-                code: devai_api::codes::HOMES_REGISTRY_UNAVAILABLE,
-                home: control_home.to_string(),
-                message: e.message,
-            });
-        }
-    }
-}
-
-/// `home.activate` — make an enabled home the single stored active home
-/// in one click, no process restart (REQ-HOME-06 AC1). The whole
-/// validate→re-probe→reopen→commit transaction is the API plane's
-/// `Api::activate_home` — platform mechanics live with the platform
-/// (report v1, da/architecture-consistency); this command only wires the
-/// outcome into the session state. Returns the fresh session facts; the
-/// frontend resets the view context to projects afterwards (ratified
-/// OQ-HOME-5).
+/// There is no per-operation command and no name table: the window names the
+/// operation at the call site, the server reads its class from the registry
+/// and decides whether the call may run (REQ-SRV-04 AC1/AC4). A new operation
+/// on the server is reachable from the window without a new build of this
+/// crate — in the limits of what the window knows how to draw (REQ-SRV-04 AC4).
 #[tauri::command(rename_all = "snake_case")]
-pub fn homes_activate(state: State<AppState>, path: String) -> Result<SessionInfo, UiError> {
-    let (actor, control_home) = {
-        let s = state.session();
-        (s.actor.clone(), s.control_home.clone())
-    };
-    let api = {
-        let mut homes = state.homes();
-        Api::activate_home(&mut homes, &path, &actor)?
-    };
-    let info = SessionInfo {
-        home: api.home().display().to_string(),
-        actor,
-        opened_at: Utc::now(),
-        control_home,
-        degraded_from: None,
-    };
-    *state.api() = api;
-    *state.session() = info.clone();
-    Ok(info)
-}
-
-/// `home.projects_all` — the merged projects view over the enabled homes
-/// (REQ-HOME-04): one attributed block per home, records read live from
-/// the source home, a dead home localized to its own block. `home`
-/// narrows the view to a single registered home on request.
-#[tauri::command(rename_all = "snake_case")]
-pub fn projects_all(
+pub fn platform_call(
     state: State<AppState>,
-    home: Option<String>,
-) -> Result<Vec<HomeRecordsView<Project>>, UiError> {
-    Ok(state.homes().projects_all(home.as_deref())?)
-}
-
-/// `home.tasks_all` — the merged tasks plane, same discipline as
-/// `projects_all`; same-named tasks from different homes stay distinct
-/// rows in distinct blocks (REQ-HOME-04 AC3).
-#[tauri::command(rename_all = "snake_case")]
-pub fn tasks_all(
-    state: State<AppState>,
-    home: Option<String>,
-) -> Result<Vec<HomeRecordsView<Task>>, UiError> {
-    Ok(state.homes().tasks_all(home.as_deref())?)
+    operation: String,
+    args: Option<serde_json::Value>,
+) -> Result<serde_json::Value, UiError> {
+    state.call(&operation, args.unwrap_or_else(|| serde_json::json!({})))
 }
 
 // ---------------------------------------------------------------------
-// projects (REQ-UI-03) / tasks (REQ-UI-04)
+// presentation the window composes from ONE read
 // ---------------------------------------------------------------------
 
-#[tauri::command]
-pub fn projects_list(state: State<AppState>) -> Result<Vec<Project>, UiError> {
-    Ok(state.api().project_list()?)
-}
-
-/// project.get accepts id OR name — the resolution is the API's (REQ-UI-03
-/// constraint), the UI just forwards the string.
-#[tauri::command(rename_all = "snake_case")]
-pub fn projects_get(
-    state: State<AppState>,
-    id_or_name: String,
-) -> Result<Option<Project>, UiError> {
-    Ok(state.api().project_get(&id_or_name)?)
-}
-
-/// All tasks of the home, ordered by last update BY THE OPERATION
-/// (the registered `task.list` read) — the UI re-sorts nothing.
-#[tauri::command]
-pub fn tasks_list(state: State<AppState>) -> Result<Vec<Task>, UiError> {
-    Ok(state.api().task_list()?)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_get(state: State<AppState>, id_prefix: String) -> Result<Task, UiError> {
-    Ok(state.api().task_get(&id_prefix)?)
-}
-
-// ---------------------------------------------------------------------
-// task detail panels (REQ-UI-05 … REQ-UI-08, REQ-UI-10)
-// ---------------------------------------------------------------------
-
-/// StatusView is passed through verbatim: allowed_operations are exactly
-/// what `workflow::allowed_ops` issued via the API (REQ-UI-05 AC2).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_status(state: State<AppState>, id_prefix: String) -> Result<StatusView, UiError> {
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.signature` — the one read the APPROVAL signature section renders
-/// (REQ-SIGN-07): the whole card in one call, `SignatureView` being the list
-/// of what it carries — so the section costs one round trip and the window
-/// composes nothing.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_signature(state: State<AppState>, id_prefix: String) -> Result<SignatureView, UiError> {
-    Ok(state.api().task_signature(&id_prefix)?)
-}
-
-/// R6: the actor-carrying writes repeated one skeleton — «read the session
-/// actor → open a write handle on the SAME home → call → re-read». One
-/// helper owns that skeleton and the callers below are the list, so a new
-/// act cannot invent a write path of its own.
-fn with_actor_write<T>(
-    state: &State<AppState>,
-    actor: Option<String>,
-    run: impl FnOnce(&Api) -> Result<T, ApiError>,
-) -> Result<T, UiError> {
-    let (home, actor) = {
-        let info = state.session();
-        (
-            info.home.clone(),
-            actor.unwrap_or_else(|| info.actor.clone()),
-        )
-    };
-    let write = state.write_api(&home, &actor)?;
-    Ok(run(&write)?)
-}
-
-/// `task.approve` — the SAME platform act as `devai task approve`
-/// (REQ-SIGN-05): the API writes the decision row; the window only calls it
-/// and never writes the store itself. Author is the session actor the API
-/// handle was opened with (`session.rs`).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_approve(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<SignatureView, UiError> {
-    task_approve_as(state, id_prefix, rationale, None)
-}
-
-/// The SAME signature act, recorded under an explicit actor. The LAN boundary
-/// passes `<operator> · телефон: …` here so history names the device while
-/// the person stays the author (REQ-LAN-06); the window passes `None` and the
-/// session actor is used unchanged. One write path — `Api::open` on the same
-/// home — for both surfaces.
-pub fn task_approve_as(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-    actor: Option<String>,
-) -> Result<SignatureView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_approve(&id_prefix, rationale))?;
-    // The card is re-read from the store through the SAME read the section
-    // renders — no local state is patched up (REQ-SIGN-04 AC6).
-    Ok(state.api().task_signature(&id_prefix)?)
-}
-
-/// `task.reject` — same act as `devai task reject`: one event and one
-/// `requirements_rejection` decision row with the operator's rationale.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_reject(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<SignatureView, UiError> {
-    task_reject_as(state, id_prefix, rationale, None)
-}
-
-/// The rejection twin of `task_approve_as`: same act, explicit actor.
-pub fn task_reject_as(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-    actor: Option<String>,
-) -> Result<SignatureView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_reject(&id_prefix, rationale))?;
-    Ok(state.api().task_signature(&id_prefix)?)
-}
-
-/// `task.accept` — the QA gate's acceptance, the SAME operation as
-/// `devai task accept` (REQ-QG-01): one transition, one `task.accepted` event
-/// whose rationale is the operator's words. The answer is the task RE-READ
-/// through `task.status` (with the public `quality_gate` fact), exactly like
-/// the signature acts re-read their card.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_accept(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<StatusView, UiError> {
-    task_accept_as(state, id_prefix, rationale, None)
-}
-
-/// The SAME act under an explicit actor: the LAN boundary passes
-/// `<operator> · телефон: name (addr)` so history names the device while the
-/// person stays the author (REQ-QG-07 AC3).
-pub fn task_accept_as(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_accept(&id_prefix, rationale))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `question.answer` — ответ человека на вопрос платформы. Тот же акт, что
-/// `devai question answer`: удержание снимается, задача возвращается в стадию,
-/// которая спросила (её запускает платформа, не окно). Возвращаем ПЕРЕЧИТАННЫЙ
-/// статус, чтобы карточка не собирала новое состояние из догадок.
-#[tauri::command(rename_all = "snake_case")]
-pub fn question_answer(
-    state: State<AppState>,
-    id_prefix: String,
-    question_id: String,
-    text: String,
-) -> Result<StatusView, UiError> {
-    question_answer_as(state, id_prefix, question_id, text, None)
-}
-
-/// `task.new` — человек ставит задачу из окна. Тот же акт, что `devai task
-/// new`: задача рождается в DRAFT и принадлежит платформе с рождения.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_new(
-    state: State<AppState>,
-    title: String,
-    description: String,
-    project_id: Option<String>,
-    parent: Option<Vec<String>>,
-    blocked_by: Option<Vec<String>>,
-) -> Result<devai_core::types::Task, UiError> {
-    task_new_as(
-        state,
-        title,
-        description,
-        project_id,
-        parent,
-        blocked_by,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn task_new_as(
-    state: State<AppState>,
-    title: String,
-    description: String,
-    project_id: Option<String>,
-    parent: Option<Vec<String>>,
-    blocked_by: Option<Vec<String>>,
-    actor: Option<String>,
-) -> Result<devai_core::types::Task, UiError> {
-    let project_id = match project_id {
-        Some(p) if !p.trim().is_empty() => Some(p.parse().map_err(|_| UiError {
-            code: "invalid_input".into(),
-            message: format!("project_id `{p}` is not an id"),
-        })?),
-        _ => None,
-    };
-    let req = devai_api::TaskCreateReq {
-        title,
-        project_id,
-        description,
-        parent: parent.unwrap_or_default(),
-        blocked_by: blocked_by.unwrap_or_default(),
-        idempotency_key: None,
-    };
-    let created = with_actor_write(&state, actor, |api| api.task_create(req))?;
-    Ok(created.task)
-}
-
-/// `task.start` — человек запускает поставленную задачу: DRAFT → STATEMENT.
-/// Тот же акт, что `devai task start`; дальше роль постановщика поднимает
-/// платформа (`task.run`).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_start(state: State<AppState>, id_prefix: String) -> Result<StatusView, UiError> {
-    task_start_as(state, id_prefix, None)
-}
-
-pub fn task_start_as(
-    state: State<AppState>,
-    id_prefix: String,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_start(&id_prefix))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.rewind` — человек проходит путь заново с названной стадии.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_rewind(
-    state: State<AppState>,
-    id_prefix: String,
-    to: String,
-    reason: String,
-) -> Result<StatusView, UiError> {
-    task_rewind_as(state, id_prefix, to, reason, None)
-}
-
-pub fn task_rewind_as(
-    state: State<AppState>,
-    id_prefix: String,
-    to: String,
-    reason: String,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| {
-        api.task_rewind(&id_prefix, &to, &reason)
-    })?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.restate` — человек переписывает изначальную постановку задачи.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_restate(
-    state: State<AppState>,
-    id_prefix: String,
-    title: Option<String>,
-    description: Option<String>,
-    reason: String,
-) -> Result<StatusView, UiError> {
-    task_restate_as(state, id_prefix, title, description, reason, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn task_restate_as(
-    state: State<AppState>,
-    id_prefix: String,
-    title: Option<String>,
-    description: Option<String>,
-    reason: String,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| {
-        api.task_restate(&id_prefix, title, description, &reason)
-    })?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.resume` — человек возвращает дело в работу: снятая пауза, снятая
-/// блокировка, отменённое дело. Тот же акт, что `devai task resume`.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_resume(state: State<AppState>, id_prefix: String) -> Result<StatusView, UiError> {
-    task_resume_as(state, id_prefix, None)
-}
-
-pub fn task_resume_as(
-    state: State<AppState>,
-    id_prefix: String,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_resume(&id_prefix))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.cancel` — человек закрывает дело. Тот же акт, что `devai task cancel`:
-/// парковка в отменённое с причиной и автором в истории, а не удаление строки.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_cancel(
-    state: State<AppState>,
-    id_prefix: String,
-    reason: Option<String>,
-) -> Result<StatusView, UiError> {
-    task_cancel_as(state, id_prefix, reason, None)
-}
-
-pub fn task_cancel_as(
-    state: State<AppState>,
-    id_prefix: String,
-    reason: Option<String>,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_cancel(&id_prefix, reason))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-pub fn question_answer_as(
-    state: State<AppState>,
-    id_prefix: String,
-    question_id: String,
-    text: String,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| {
-        api.question_answer(&question_id, &text)
-    })?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.return` — the QA gate's return to rework, the SAME operation as
-/// `devai task return`: one `quality.returned` event with the rationale and
-/// the separate stored staleness marker the workflow writes, not a second act.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_return(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<StatusView, UiError> {
-    task_return_as(state, id_prefix, rationale, None)
-}
-
-/// `task.unreturn` — человек берёт назад свой возврат: отчёт приёмки снова
-/// CURRENT. Та же операция, что `devai task unreturn`, без второго акта.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_unreturn(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<StatusView, UiError> {
-    task_unreturn_as(state, id_prefix, rationale, None)
-}
-
-/// The actor-carrying twin (the phone names its own device as the actor).
-pub fn task_unreturn_as(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_unreturn(&id_prefix, rationale))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// The return twin of `task_accept_as`.
-pub fn task_return_as(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-    actor: Option<String>,
-) -> Result<StatusView, UiError> {
-    with_actor_write(&state, actor, |api| api.task_return(&id_prefix, rationale))?;
-    Ok(state.api().task_status(&id_prefix)?)
-}
-
-/// `task.run` — the card's «перезапустить» act on a PROVEN death (REQ-LV-05
-/// AC3). The SAME platform operation as `devai task run`: the platform sweeps
-/// an owner it proved gone (`reclaim`, REQ-AR-05) and then launches by the
-/// ordinary rules — the window does not orchestrate that order and does not
-/// decide who may run. The typed outcome is returned with the platform's own
-/// sentence (`line`), which the card prints verbatim; `agent: None` = the
-/// active model bundle, exactly like the terminal's default.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_run(
-    state: State<AppState>,
-    id_prefix: String,
-    agent: Option<String>,
-    force_reaudit: Option<bool>,
-) -> Result<RunStartOutcome, UiError> {
-    task_run_as(state, id_prefix, agent, force_reaudit, None)
-}
-
-/// The SAME restart act under an explicit actor: the LAN boundary passes the
-/// device marker, so history names who asked for the restart while the person
-/// stays the author — exactly like the QA acts.
-pub fn task_run_as(
-    state: State<AppState>,
-    id_prefix: String,
-    agent: Option<String>,
-    force_reaudit: Option<bool>,
-    actor: Option<String>,
-) -> Result<RunStartOutcome, UiError> {
-    let req = RunReq {
-        id: id_prefix,
-        agent: agent.unwrap_or_default(),
-        workspace: None,
-        force_reaudit: force_reaudit.unwrap_or(false),
-    };
-    with_actor_write(&state, actor, |api| api.task_run(req))
-}
-
-/// PipelineView{order,current,position,position_index,off_spine,terminal}
-/// — the stage order comes from the platform, never from the UI (AC1).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_progress(state: State<AppState>, id_prefix: String) -> Result<ProgressView, UiError> {
-    Ok(state.api().task_progress(&id_prefix)?)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_dependencies(
-    state: State<AppState>,
-    id_prefix: String,
-) -> Result<DependenciesView, UiError> {
-    Ok(state.api().task_dependencies(&id_prefix)?)
-}
-
-/// The CURRENT quality report (REQ-UI-07). When QA has not run, the
-/// platform's NotFound (with its API hint text) is surfaced as UiError —
-/// the frontend renders it as the platform's own message, not an empty
-/// screen (AC2).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_report(
-    state: State<AppState>,
-    id_prefix: String,
-) -> Result<QualityReportView, UiError> {
-    Ok(state.api().task_report(&id_prefix)?)
-}
-
-/// Event history, newest tail limited by the OPERATION's limit parameter
-/// (REQ-UI-08 AC1).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_events(
-    state: State<AppState>,
-    id_prefix: String,
-    limit: Option<usize>,
-) -> Result<Vec<devai_core::types::WorkflowEvent>, UiError> {
-    Ok(state.api().task_events(&id_prefix, limit)?)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_decisions(state: State<AppState>, id_prefix: String) -> Result<Vec<Decision>, UiError> {
-    Ok(state.api().task_decisions(&id_prefix)?)
-}
-
-/// Cross-task RUNNING snapshot with liveness triage and the worktree link
-/// where the platform recorded `worktree.prepared` (REQ-UI-10 AC1,
-/// REQ-UI-11: branch/worktree arrive as ActiveRow data, never re-spelled).
-#[tauri::command]
-pub fn task_active(state: State<AppState>) -> Result<ActiveSnapshot, UiError> {
-    Ok(state.api().task_active()?)
-}
-
-/// The committed changeset of the task's isolated workspace against the
-/// stored bound baseline (REQ-WV-04): file list, status markers, the range
-/// and the per-run stamps — all platform-composed, the UI re-spells
-/// nothing. State verdicts arrive as data (REQ-WV-01 AC2, REQ-WV-07).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_workspace_changes(
-    state: State<AppState>,
-    id_prefix: String,
-    execution: Option<String>,
-) -> Result<WorkspaceChangesView, UiError> {
-    Ok(state
-        .api()
-        .task_workspace_changes_of(&id_prefix, execution.as_deref())?)
-}
-
-/// The readable unified diff of ONE changeset-listed file (REQ-WV-02):
-/// same baseline..tip range the list view used; a path outside the list is
-/// the platform's typed not_found — the frontend branches on UiError.code,
-/// never on text (AC2).
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_workspace_diff(
-    state: State<AppState>,
-    id_prefix: String,
-    path: String,
-    execution: Option<String>,
-) -> Result<WorkspaceDiffView, UiError> {
-    Ok(state
-        .api()
-        .task_workspace_diff_of(&id_prefix, &path, execution.as_deref())?)
-}
-
-/// Тот же diff с ПОЛНЫМ контекстом файла: по нему окно разворачивает
-/// скрытые строки, не пересчитывая git. Диапазон, проверки и двоичный
-/// вердикт — те же, что у компактного.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_workspace_diff_full(
-    state: State<AppState>,
-    id_prefix: String,
-    path: String,
-    execution: Option<String>,
-) -> Result<WorkspaceDiffView, UiError> {
-    Ok(state
-        .api()
-        .task_workspace_diff_full_of(&id_prefix, &path, execution.as_deref())?)
-}
-
-// ---------------------------------------------------------------------
-// artifacts (REQ-UI-06)
-// ---------------------------------------------------------------------
-
-/// All artifact rows: kind, seq, stored CURRENT/STALE/SUPERSEDED status —
-/// the UI displays the status as data and never re-assigns it.
-#[tauri::command(rename_all = "snake_case")]
-pub fn artifacts_list(
-    state: State<AppState>,
-    id_prefix: String,
-) -> Result<Vec<devai_api::ArtifactView>, UiError> {
-    Ok(state.api().artifact_list(&id_prefix)?)
-}
-
-/// artifact.cat_text with the platform's NotUtf8 → artifact.cat fallback:
-/// binary content is reported as a binary fact (size), never rendered.
+/// `artifact.cat_text` with the platform's NotUtf8 → `artifact.cat` fallback:
+/// binary content is reported as a binary fact (size), never rendered. The two
+/// reads are named operations; the branch is display, not a domain rule.
 #[tauri::command(rename_all = "snake_case")]
 pub fn artifact_content(
     state: State<AppState>,
@@ -1418,393 +508,79 @@ pub fn artifact_content(
 }
 
 // ---------------------------------------------------------------------
-// questions / executions (REQ-UI-09, REQ-UI-10)
+// homes registry (REQ-HOME-01…09)
 // ---------------------------------------------------------------------
 
+/// `home.set_enabled` — include/exclude a home without restarting anything
+/// (REQ-HOME-03). Removal from the view IS disabling; the record and the
+/// home's data on disk survive (ratified OQ-HOME-3). The session then follows
+/// the stored marker the SERVER answered with (ratified OQ-HOME-8), without
+/// opening any home itself.
 #[tauri::command(rename_all = "snake_case")]
-pub fn questions_list(state: State<AppState>, id_prefix: String) -> Result<Vec<Question>, UiError> {
-    Ok(state.api().question_list(&id_prefix)?)
-}
-
-/// Execution rows of one task (or all): RUNNING/COMPLETED/FAILED/
-/// CANCELLED tokens as stored (`ExecutionStatus` in `devai-core`).
-#[tauri::command]
-pub fn agent_statuses(state: State<AppState>) -> Result<Vec<devai_api::AgentStatusView>, UiError> {
-    Ok(state.api().agent_status_list()?)
-}
-
-/// Остановка живого прогона из карточки: платформа закрывает исполнение
-/// штатным `exec.cancel` — статус и причина остаются в истории, рун
-/// не «исчезает» из данных (REQ-LV, sovereignty: окно не пишет само).
-#[tauri::command(rename_all = "snake_case")]
-pub fn execution_cancel(
+pub fn homes_set_enabled(
     state: State<AppState>,
-    exec_id: String,
-    reason: Option<String>,
-) -> Result<devai_api::ExecutionView, UiError> {
-    // Тот же вид строки, что у exec.list — карточка не собирает свою форму.
-    // Причина остановки идёт в надпись строки: иначе в карточке «только статус».
-    Ok(state.api().exec_cancel_view(&exec_id, reason.as_deref())?)
-}
-
-/// Правила оценки дома для карточки: что именно проверяет каждый пункт.
-#[tauri::command(rename_all = "snake_case")]
-pub fn evaluation_rules(state: State<AppState>) -> Result<devai_api::RulebookView, UiError> {
-    Ok(state.api().evaluation_rules()?)
-}
-
-/// Расход токенов задачи из СТОРА (REQ-USG-07): «израсходовано X из Y»,
-/// лимит задачи, модели, число прогонов и число прогонов с неизвестным
-/// расходом. Окно ничего не пересчитывает.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_usage(
-    state: State<AppState>,
-    id_prefix: String,
-) -> Result<devai_api::TaskUsageView, UiError> {
-    Ok(state.api().task_usage(&id_prefix)?)
-}
-
-/// Расход по задаче / роли / модели за сутки, неделю, месяц (REQ-USG-03).
-#[tauri::command(rename_all = "snake_case")]
-pub fn usage_summary(
-    state: State<AppState>,
-    period: String,
-    group_by: String,
-    task: Option<String>,
-) -> Result<devai_api::UsageSummaryView, UiError> {
-    Ok(state
-        .api()
-        .usage_summary(&period, &group_by, task.as_deref())?)
-}
-
-/// Экран расхода: сутки и месяц, топ-задачи, прогноз и суточный гейт
-/// (REQ-USG-08). Один снимок — окно ничего не складывает само.
-#[tauri::command(rename_all = "snake_case")]
-pub fn usage_overview(state: State<AppState>) -> Result<devai_api::UsageOverviewView, UiError> {
-    Ok(state.api().usage_overview()?)
-}
-
-/// Что влито: ветка задачи и коммит слияния — из записи самой платформы.
-#[derive(serde::Serialize, Clone, Debug)]
-pub struct MergeOutcome {
-    pub branch: String,
-    pub commit: String,
-    pub text: String,
-}
-
-/// Влитие ветки задачи в выложенную baseline — ТЕМ ЖЕ актом, что
-/// `devai task merge`: окно не несёт своей реализации git.
-#[tauri::command(rename_all = "snake_case")]
-pub fn task_merge(
-    state: State<AppState>,
-    id_prefix: String,
-    rationale: Option<String>,
-) -> Result<MergeOutcome, UiError> {
-    let runner = devai_runtime::launch::runner_exe().ok_or_else(|| UiError {
-        code: "no_runner".to_string(),
-        message: "окно не нашло devai для влития — задайте DEVAI_RUNNER".to_string(),
-    })?;
-    let (home, actor) = {
-        let info = state.session();
-        (info.home.clone(), info.actor.clone())
-    };
-    let mut cmd = std::process::Command::new(&runner);
-    cmd.arg("--home").arg(&home).arg("--actor").arg(&actor);
-    cmd.arg("task").arg("merge").arg(&id_prefix);
-    if let Some(r) = rationale
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    {
-        cmd.arg("--rationale").arg(r);
-    }
-    let out = cmd.output().map_err(|e| UiError {
-        code: "merge_spawn".to_string(),
-        message: format!("не удалось запустить {}: {e}", runner.display()),
-    })?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    if !out.status.success() {
-        return Err(UiError {
-            code: "merge_failed".to_string(),
-            message: text.trim().to_string(),
-        });
-    }
-    let decisions = state.api().task_decisions(&id_prefix)?;
-    let last = decisions
-        .iter()
-        .rev()
-        .find(|d| d.kind == devai_core::types::decision_kind::REWORK_MERGE);
-    Ok(MergeOutcome {
-        branch: last
-            .and_then(|d| d.refs.first().cloned())
-            .unwrap_or_default(),
-        commit: last
-            .and_then(|d| d.refs.get(1).cloned())
-            .unwrap_or_default(),
-        text: text.trim().to_string(),
-    })
-}
-
-/// Одна строка исполнения: статус, класс и текст отказа.
-#[tauri::command(rename_all = "snake_case")]
-pub fn execution_get(
-    state: State<AppState>,
-    exec_id: String,
-) -> Result<devai_core::types::RoleExecution, UiError> {
-    Ok(state.api().exec_get(&exec_id)?)
-}
-
-/// Живое рабочее дерево задачи: что роль правит прямо сейчас.
-#[tauri::command(rename_all = "snake_case")]
-pub fn workspace_live(
-    state: State<AppState>,
-    id_prefix: String,
-) -> Result<devai_api::LiveWorktreeView, UiError> {
-    Ok(state.api().workspace_live(&id_prefix)?)
-}
-
-/// Дифф одного файла живого дерева: незакоммиченные правки роли.
-#[tauri::command(rename_all = "snake_case")]
-pub fn workspace_live_diff(
-    state: State<AppState>,
-    id_prefix: String,
     path: String,
-) -> Result<devai_api::LiveDiffView, UiError> {
-    Ok(state.api().workspace_live_diff(&id_prefix, &path)?)
+    enabled: bool,
+) -> Result<Vec<HomeRecord>, UiError> {
+    let records: Vec<HomeRecord> = state.call(
+        "home.set_enabled",
+        serde_json::json!({ "path": path, "enabled": enabled }),
+    )?;
+    let control_home = state.session().control_home.clone();
+    follow_active(&state, &records, &control_home);
+    Ok(records)
 }
 
-/// Консоль прогона: потоки роли как они есть на диске, хвостом.
-#[tauri::command(rename_all = "snake_case")]
-pub fn exec_transcript(
-    state: State<AppState>,
-    id_prefix: String,
-    execution: String,
-) -> Result<devai_api::ExecTranscriptView, UiError> {
-    Ok(state.api().exec_transcript(&id_prefix, &execution)?)
-}
-
-/// Бюджеты дома: чтение (то же, что печатает `devai budget`).
-#[tauri::command(rename_all = "snake_case")]
-pub fn usage_limits(state: State<AppState>) -> Result<devai_api::BudgetLimits, UiError> {
-    Ok(state.api().usage_limits()?)
-}
-
-/// Объявить бюджеты дома — АКТ ЧЕЛОВЕКА: причина обязательна, числа пишутся в
-/// декларацию дома, в историю уходит событие с прошлыми и новыми числами.
-/// Мутация, поэтому хендлом записи (окно наблюдает read-only).
-#[tauri::command(rename_all = "snake_case")]
-pub fn usage_budget_set(
-    state: State<AppState>,
-    run: Option<u64>,
-    task: Option<u64>,
-    day: Option<u64>,
-    reason: String,
-) -> Result<devai_api::BudgetLimits, UiError> {
-    usage_budget_set_as(state, run, task, day, reason, None)
-}
-
-pub fn usage_budget_set_as(
-    state: State<AppState>,
-    run: Option<u64>,
-    task: Option<u64>,
-    day: Option<u64>,
-    reason: String,
-    actor: Option<String>,
-) -> Result<devai_api::BudgetLimits, UiError> {
-    let req = devai_api::BudgetSetReq {
-        run,
-        task,
-        day,
-        reason,
-    };
-    with_actor_write(&state, actor, |api| api.usage_budget_set(&req))
-}
-
-/// Дверь «продолжить»: тот же шаг, но роль открывает сессию прошлого прогона.
+/// Follow the stored active marker after a registry write (ratified
+/// OQ-HOME-8): the home the window WATCHES is the home the server's registry
+/// names. Nothing is opened here — the client's only act is to point at the
+/// path (REQ-SRV-05 AC1); a store that refuses is the SERVER's refusal, never
+/// a client-side probe.
 ///
-/// Мутация, поэтому идёт ХЕНДЛОМ ЗАПИСИ, а не наблюдающим: окно держит дом
-/// read-only, и запись через него падает «attempt to write a readonly database»
-/// (прецедент `task_approve`, 08.11).
+///   * an active record → the session watches it;
+///   * no active record → the session names the honest `home_none_active`
+///     fact and watches the control home, so the window can offer the
+///     enable/add affordances instead of pretending a home is there.
+fn follow_active(state: &State<AppState>, records: &[HomeRecord], control_home: &str) {
+    let active = records.iter().find(|r| r.active).map(|r| r.path.clone());
+    let mut info = state.session();
+    match active {
+        Some(path) => {
+            info.home = path;
+            info.degraded_from = None;
+        }
+        None => {
+            let failure = crate::session::no_active_failure(std::path::Path::new(control_home));
+            info.home = control_home.to_string();
+            info.degraded_from = Some(failure);
+        }
+    }
+    info.opened_at = Utc::now();
+}
+
+/// `home.activate` — make an enabled home the single stored active home in one
+/// click, no process restart (REQ-HOME-06 AC1). The whole
+/// validate→re-probe→reopen→commit transaction is the SERVER's: `home.activate`
+/// is a published operation, and the server reopens its own handle. The window
+/// records the newly watched home and nothing else. Returns the fresh session
+/// facts; the frontend resets the view context to projects afterwards
+/// (ratified OQ-HOME-5).
 #[tauri::command(rename_all = "snake_case")]
-pub fn exec_continue(
-    state: State<AppState>,
-    exec_id: String,
-) -> Result<devai_api::RunStartOutcome, UiError> {
-    exec_continue_as(state, exec_id, None)
-}
-
-/// То же действие под явным автором (метка устройства из LAN, REQ-LAN-06).
-pub fn exec_continue_as(
-    state: State<AppState>,
-    exec_id: String,
-    actor: Option<String>,
-) -> Result<devai_api::RunStartOutcome, UiError> {
-    with_actor_write(&state, actor, |api| api.exec_continue(&exec_id))
-}
-
-/// Кусок исходника на коммите по ссылке «путь:строки» из отчёта.
-#[tauri::command(rename_all = "snake_case")]
-pub fn source_slice(
-    state: State<AppState>,
-    id_prefix: String,
-    rev: String,
-    path: String,
-    from: u32,
-    to: u32,
-) -> Result<devai_api::SourceSliceView, UiError> {
-    Ok(state
-        .api()
-        .source_slice(&id_prefix, &rev, &path, from, to)?)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn executions_list(
-    state: State<AppState>,
-    task_ref: Option<String>,
-) -> Result<Vec<devai_api::ExecutionView>, UiError> {
-    Ok(state.api().exec_list(task_ref.as_deref())?)
-}
-
-#[tauri::command(rename_all = "snake_case")]
-pub fn execution_liveness(
-    state: State<AppState>,
-    exec_id: String,
-) -> Result<devai_api::LivenessView, UiError> {
-    Ok(state.api().exec_liveness(&exec_id)?)
-}
-
-/// The model-bundle section (REQ-MS-07): ONE read for the whole screen — the
-/// bundle in force, its single status field, the declared bundles, the
-/// history, the refusal banner and the runs in flight. The window never
-/// composes this from several operations and never reaches the store.
-#[tauri::command]
-pub fn model_snapshot(state: State<AppState>) -> Result<devai_api::ModelSnapshot, UiError> {
-    Ok(state.api().model_snapshot()?)
-}
-
-/// Probe one DECLARED bundle (REQ-MS-03): the same operation the console
-/// calls, so the verdict vocabulary cannot drift between surfaces. A probe
-/// WRITES its `model.probe` event, so it must not ride the window's
-/// read-only observation handle (the `task_approve` precedent, 08.11: the
-/// read-only handle refuses with «attempt to write a readonly database»);
-/// it goes through the same write path the CLI uses.
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_probe(
-    state: State<AppState>,
-    bundle_id: String,
-) -> Result<devai_api::ProbeView, UiError> {
-    model_probe_as(state, bundle_id, None)
-}
-
-/// The same probe under an explicit actor (LAN device marker, REQ-LAN-06).
-pub fn model_probe_as(
-    state: State<AppState>,
-    bundle_id: String,
-    actor: Option<String>,
-) -> Result<devai_api::ProbeView, UiError> {
-    with_actor_write(&state, actor, |api| api.model_probe(&bundle_id))
-}
-
-/// Switch to one DECLARED bundle (REQ-MS-04) — the operator's act, probed
-/// first, applied atomically, recorded in history. It runs on the WRITE
-/// handle for the same reason the signature acts do: the window observes the
-/// home read-only, a mutation goes through the same `Api::open` path the CLI
-/// uses.
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_switch(
-    state: State<AppState>,
-    bundle_id: String,
-    reason: String,
-) -> Result<devai_api::SwitchResultView, UiError> {
-    model_switch_as(state, bundle_id, reason, None)
-}
-
-/// The same switch under an explicit actor (LAN device marker, REQ-LAN-06).
-pub fn model_switch_as(
-    state: State<AppState>,
-    bundle_id: String,
-    reason: String,
-    actor: Option<String>,
-) -> Result<devai_api::SwitchResultView, UiError> {
-    with_actor_write(&state, actor, |api| api.model_switch(&bundle_id, &reason))
-}
-
-/// The form's derived handle (ASM-9): the ONE source of «what id will the
-/// save write?». A pure read — no file read, no event, no write — answered
-/// by the same store rule `model.bundle_create` uses, so the window never
-/// mirrors the derivation.
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_bundle_handle(
-    state: State<AppState>,
-    label: String,
-) -> Result<devai_api::BundleHandleView, UiError> {
-    Ok(state.api().model_bundle_handle(&label))
-}
-
-/// The form's «Проверить» (REQ-MC-02): ONE real probe of the current form
-/// values, one `model.probe` event, no file change. The save probes again.
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_bundle_check(
-    state: State<AppState>,
-    input: devai_api::BundleFormInput,
-) -> Result<devai_api::ProbeView, UiError> {
-    let (home, actor) = {
+pub fn homes_activate(state: State<AppState>, path: String) -> Result<SessionInfo, UiError> {
+    let (actor, control_home) = {
         let s = state.session();
-        (s.home.clone(), s.actor.clone())
+        (s.actor.clone(), s.control_home.clone())
     };
-    let api = state.write_api(&home, &actor)?;
-    Ok(api.model_bundle_check(&input)?)
-}
-
-/// Create one declared bundle from the form (REQ-MC-01): validated, probed,
-/// then written to `config/models.yaml` atomically. The SAME API call the
-/// console would use, on the write handle (the home is observed read-only).
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_bundle_create(
-    state: State<AppState>,
-    input: devai_api::BundleFormInput,
-) -> Result<devai_api::BundleMutationView, UiError> {
-    let (home, actor) = {
-        let s = state.session();
-        (s.home.clone(), s.actor.clone())
+    state.call::<serde_json::Value>("home.activate", serde_json::json!({ "path": path }))?;
+    let info = SessionInfo {
+        home: path,
+        actor,
+        opened_at: Utc::now(),
+        control_home,
+        degraded_from: None,
     };
-    let api = state.write_api(&home, &actor)?;
-    Ok(api.model_bundle_create(&input)?)
-}
-
-/// Edit one declared bundle (REQ-MC-03): the same probe-before-write path;
-/// editing the record in force applies the new identity to the marker.
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_bundle_update(
-    state: State<AppState>,
-    input: devai_api::BundleFormInput,
-) -> Result<devai_api::BundleMutationView, UiError> {
-    let (home, actor) = {
-        let s = state.session();
-        (s.home.clone(), s.actor.clone())
-    };
-    let api = state.write_api(&home, &actor)?;
-    Ok(api.model_bundle_update(&input)?)
-}
-
-/// Delete one declared bundle (REQ-MC-05): the file only, agent records
-/// untouched; the bundle in force refuses with «сначала переключитесь».
-#[tauri::command(rename_all = "snake_case")]
-pub fn model_bundle_delete(
-    state: State<AppState>,
-    bundle_id: String,
-    file_revision: String,
-) -> Result<devai_api::BundleMutationView, UiError> {
-    let (home, actor) = {
-        let s = state.session();
-        (s.home.clone(), s.actor.clone())
-    };
-    let api = state.write_api(&home, &actor)?;
-    Ok(api.model_bundle_delete(&bundle_id, &file_revision)?)
+    *state.session() = info.clone();
+    Ok(info)
 }
 
 /// The human-wait section (REQ-GATE-01..10), published as one command at
@@ -2009,174 +785,9 @@ fn spec_of(task: &Task, facts: &SpecFacts) -> WaitSpecPresentation {
 mod tests {
     use super::*;
     use devai_api::ParagraphSource;
+    use devai_api::SignatureView;
     use devai_core::types::Artifact;
     use devai_core::types::ArtifactKind;
-
-    /// REQ-SIGN-05 AC4 / REQ-MS-07: every data command's source is a
-    /// published registry entry. The data plane stays Read-only; the ONLY
-    /// Mutation-class commands reachable from the window are the pairs of
-    /// `WINDOW_MUTATION_COMMANDS` — which pairs those are is read from the
-    /// list, never restated here — (a) every pair resolves to a published
-    /// operation, (b) Read outside the allowlist and Mutation inside it,
-    /// (c) the set of Mutation commands equals the allowlist exactly, so ANY
-    /// other mutating command fails this test.
-    #[test]
-    fn every_command_operation_is_a_registered_operation() {
-        let ops = devai_api::operations();
-        let by_name: std::collections::HashMap<&str, &OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
-        assert!(!COMMAND_OPERATIONS.is_empty());
-        let in_allowlist = |cmd: &str| WINDOW_MUTATION_COMMANDS.iter().any(|(c, _)| *c == cmd);
-        for (cmd, op) in COMMAND_OPERATIONS {
-            let d = by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not a published operation"));
-            if in_allowlist(cmd) {
-                assert_eq!(
-                    d.class,
-                    devai_api::OpClass::Mutation,
-                    "`{cmd}` is a listed window mutation but `{op}` is not a Mutation"
-                );
-            } else {
-                assert_eq!(
-                    d.class,
-                    devai_api::OpClass::Read,
-                    "`{cmd}` calls `{op}` — a non-Read operation is forbidden in the data plane (OQ-UI-6)"
-                );
-            }
-        }
-        // The allowlist is compared against the mutation commands the table
-        // itself names, so a Read row smuggled in, or a mutation left out,
-        // fails here — the expected set is read from the data, never counted
-        // in prose.
-        let mutation_cmds: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(_, op)| {
-                by_name
-                    .get(op)
-                    .is_some_and(|d| d.class == devai_api::OpClass::Mutation)
-            })
-            .map(|(cmd, _)| *cmd)
-            .collect();
-        let allow: Vec<&str> = WINDOW_MUTATION_COMMANDS.iter().map(|(c, _)| *c).collect();
-        assert_eq!(
-            mutation_cmds, allow,
-            "the window's mutation allowlist is exactly the listed commands"
-        );
-        for (cmd, op) in WINDOW_MUTATION_COMMANDS {
-            assert!(
-                by_name
-                    .get(op)
-                    .is_some_and(|d| d.class == devai_api::OpClass::Mutation),
-                "`{cmd}` must name a Mutation operation, got `{op}`"
-            );
-        }
-    }
-
-    /// R3 quality return: the post-registry rebind states why the active home
-    /// could not be read with the SAME verdict the startup path uses
-    /// (`session::gone_failure`) — `home_no_store` when the folder is there
-    /// without a store, `home_unavailable` when the path vanished — instead
-    /// of collapsing both into "not on disk" with one code.
-    #[test]
-    fn the_rebind_never_states_a_missing_store_as_a_vanished_path() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let control = dir.path().join("control");
-        std::fs::create_dir_all(&control).unwrap();
-        let recorded = dir.path().join("project/.devai");
-        let path = recorded.display().to_string();
-
-        std::fs::create_dir_all(&recorded).unwrap();
-        let (_, failure) = reopen_active(&control, Some(&path), "tester");
-        let failure = failure.expect("a storeless home degrades, it is not opened");
-        assert_eq!(failure.code, devai_api::codes::HOME_NO_STORE);
-        assert_eq!(failure.home, path, "the failure names the home it is about");
-        assert!(
-            failure.message.contains("devai init"),
-            "the operator gets the way out: {}",
-            failure.message
-        );
-
-        std::fs::remove_dir_all(&recorded).unwrap();
-        let (_, failure) = reopen_active(&control, Some(&path), "tester");
-        let failure = failure.expect("a vanished home degrades, it is not created");
-        assert_eq!(failure.code, devai_api::codes::HOME_UNAVAILABLE);
-        assert!(failure.message.contains("not on disk"));
-        assert!(
-            !recorded.exists(),
-            "the rebind created a home over a vanished record"
-        );
-
-        let none = no_active_failure(&control);
-        assert_eq!(none.code, devai_api::codes::HOME_NONE_ACTIVE);
-    }
-
-    /// REQ-HOME-05/06: the registry-management commands map onto the
-    /// published Registry-class home plane ONLY. No domain Mutation hides
-    /// in the management table, and no data command reaches it — reading
-    /// home records and managing the registry never mix in one operation.
-    #[test]
-    fn registry_management_commands_are_the_home_plane_only() {
-        let ops = devai_api::operations();
-        let by_name: std::collections::HashMap<&str, &OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
-        assert!(!COMMAND_REGISTRY_OPERATIONS.is_empty());
-        for (cmd, op) in COMMAND_REGISTRY_OPERATIONS {
-            let d = by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not a published operation"));
-            assert_eq!(
-                d.class,
-                devai_api::OpClass::Registry,
-                "`{cmd}` calls `{op}` — management commands may only use the Registry class"
-            );
-            assert!(
-                op.starts_with("home."),
-                "`{cmd}`: the Registry class exists only in the homes plane"
-            );
-        }
-        for (cmd, op) in COMMAND_OPERATIONS {
-            let d = *by_name
-                .get(op)
-                .unwrap_or_else(|| panic!("`{cmd}` calls `{op}`: not published"));
-            assert_ne!(
-                d.class,
-                devai_api::OpClass::Registry,
-                "`{cmd}` mixes registry management into a data read (`{op}`)"
-            );
-        }
-    }
-
-    /// mt/change-isolation + arch/registry-in-data (report v1): the OTHER
-    /// direction is guarded too. Every published `home.*` operation must
-    /// have a UI command mapping — if the registry plane grows a row and
-    /// the surface does not follow, this fails at `cargo test`, so the
-    /// checklist of a new operation can never half-land (the
-    /// frontend→table direction is guarded by
-    /// `frontend_invokes_are_exactly_mapped_reads`).
-    #[test]
-    fn every_published_home_operation_is_wired_into_the_ui() {
-        let ops = devai_api::operations();
-        let home_ops: Vec<&str> = ops
-            .iter()
-            .filter(|o| o.name.starts_with("home."))
-            .map(|o| o.name)
-            .collect();
-        assert!(
-            !home_ops.is_empty(),
-            "the homes plane vanished from the registry"
-        );
-        for name in home_ops {
-            let mapped = COMMAND_OPERATIONS
-                .iter()
-                .chain(COMMAND_REGISTRY_OPERATIONS.iter())
-                .any(|(_, op)| *op == name);
-            assert!(
-                mapped,
-                "published `{name}` has no UI command mapping — registry grew without the surface following"
-            );
-        }
-    }
 
     /// ux/contract-stability (report v1): the `class` token dictionary is
     /// pinned ACROSS the wire. Every `OpClass` variant serializes to its
@@ -2498,124 +1109,6 @@ mod tests {
         ts_probe.sort();
         wire_probe.sort();
         assert_eq!(ts_probe, wire_probe, "the probe policy's fields must match");
-    }
-
-    /// REQ-WV-04 AC1 + AC4 (mechanical half, the window-content criterion
-    /// itself is T7's harness): the frontend's data door is closed over
-    /// this table — EVERY `invoke("<name>")` in api.ts must
-    ///   1) appear in COMMAND_OPERATIONS mapped to a published Read op, and
-    ///   2) be registered in main.rs `generate_handler!` (no dead names).
-    /// A new frontend call that bypasses the registry mapping fails here,
-    /// so the workspace panel (and anything after it) cannot drift into
-    /// git knowledge or disk-path invention.
-    #[test]
-    fn frontend_invokes_are_exactly_mapped_operations() {
-        let crate_dir = env!("CARGO_MANIFEST_DIR");
-        let api_ts = std::fs::read_to_string(format!("{crate_dir}/frontend/src/api.ts")).unwrap();
-        // handlers moved into the lib target (Android needs a lib with mobile_entry_point):
-        // the invoke_handler registration lives in src/lib.rs now.
-        let main_rs = std::fs::read_to_string(format!("{crate_dir}/src/lib.rs")).unwrap();
-
-        // Extract every invoke("<name>") / invoke<X>("<name>") token:
-        // real calls are the ONLY occurrences of `invoke<` in api.ts
-        // (the import and the prose never carry the generic bracket).
-        let mut names: Vec<String> = Vec::new();
-        let mut rest = api_ts.as_str();
-        while let Some(i) = rest.find("invoke<") {
-            rest = &rest[i + "invoke<".len()..];
-            if let Some(q) = rest.find('"') {
-                rest = &rest[q + 1..];
-                if let Some(e) = rest.find('"') {
-                    names.push(rest[..e].to_string());
-                    rest = &rest[e..];
-                }
-            }
-        }
-        assert!(
-            names.iter().any(|n| n == "task_workspace_changes"),
-            "the workspace panel's changeset call is missing from api.ts"
-        );
-        assert!(
-            names.iter().any(|n| n == "task_workspace_diff"),
-            "the workspace panel's diff call is missing from api.ts"
-        );
-        for name in names {
-            // Bootstrap facts are the one ratified non-operation (OQ-10).
-            if name == "session_info" {
-                continue;
-            }
-            let mapped = COMMAND_OPERATIONS.iter().any(|(c, _)| *c == name)
-                || COMMAND_REGISTRY_OPERATIONS.iter().any(|(c, _)| *c == name)
-                || crate::lan::commands::LAN_OPERATIONS
-                    .iter()
-                    .any(|o| o.command == name.as_str());
-            assert!(
-                mapped,
-                "api.ts invokes `{name}` with no COMMAND_OPERATIONS/COMMAND_REGISTRY_OPERATIONS mapping"
-            );
-            assert!(
-                main_rs.contains(&format!("commands::{name},")),
-                "`{name}` is not registered in the invoke_handler of main.rs"
-            );
-        }
-        // REQ-SIGN-05 AC4: the window's mutating commands, derived from the
-        // command table, must equal the allowlist as a set — the literal
-        // below is an independent spelling of that set, so a row landing on
-        // one side only fails here; task_signature must stay a Read.
-        let ops = devai_api::operations();
-        let class_of = |name: &str| {
-            COMMAND_OPERATIONS
-                .iter()
-                .find(|(c, _)| *c == name)
-                .and_then(|(_, op)| ops.iter().find(|o| o.name == *op))
-                .map(|d| d.class)
-        };
-        assert_eq!(
-            class_of("task_signature"),
-            Some(devai_api::OpClass::Read),
-            "task_signature must back the signature card as a Read"
-        );
-        let mut mutations: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(cmd, _)| matches!(class_of(cmd), Some(devai_api::OpClass::Mutation)))
-            .map(|(cmd, _)| *cmd)
-            .collect();
-        mutations.sort_unstable();
-        // REQ-MS-07 + REQ-MC-01..05 + REQ-QG-01 AC4: the expected set is the
-        // allowlist's content compared as a set, so widening the window's
-        // writable surface means editing the allowlist and this literal —
-        // a row landing on one side only fails here.
-        let mut expected = vec![
-            "exec_continue",
-            "execution_cancel",
-            "model_bundle_check",
-            "model_bundle_create",
-            "model_bundle_delete",
-            "model_bundle_update",
-            "model_probe",
-            "model_switch",
-            "task_accept",
-            "task_approve",
-            "task_reject",
-            "task_return",
-            "task_unreturn",
-            "task_run",
-            "question_answer",
-            "task_cancel",
-            "task_merge",
-            "task_resume",
-            "task_rewind",
-            "task_restate",
-            "task_new",
-            "task_start",
-            "usage_budget_set",
-        ];
-        expected.sort_unstable();
-        assert_eq!(
-            mutations, expected,
-            "the window's only mutations are the signature/QA acts, the restart act and \
-             the model surface"
-        );
     }
 
     /// REQ-GATE-02 AC2 + ratified OQ-GATE-2, data-driven (R1): membership is
@@ -3219,20 +1712,12 @@ mod tests {
         }
     }
 
-    /// Is the versioned command backed by a registered command plane?
-    fn contract_is_mapped(command: &str) -> bool {
-        COMMAND_OPERATIONS.iter().any(|(cmd, _)| *cmd == command)
-            || crate::lan::commands::LAN_OPERATIONS
-                .iter()
-                .any(|o| o.command == command)
-    }
-
-    /// A breaking command shape is a RECORDED,
-    /// versioned fact — every entry of the ledger is a mapped command with
-    /// version >= 2 and a non-empty breaking note, and the section's
-    /// breaking revision is present. A new un-versioned break fails here.
+    /// A breaking command shape is a RECORDED, versioned fact — every entry of
+    /// the ledger carries a version and, from v2 on, a non-empty note saying
+    /// what changed. The mapping half of this test died with the tables
+    /// (REQ-SRV-05): a command no longer needs a table row to be reachable.
     #[test]
-    fn breaking_command_contracts_are_versioned_and_mapped() {
+    fn breaking_command_contracts_are_versioned() {
         for contract in COMMAND_CONTRACTS {
             // v1 = the first recorded shape (no break yet, empty note);
             // a BREAKING revision starts at v2 and must say what changed.
@@ -3254,15 +1739,6 @@ mod tests {
                     contract.command
                 );
             }
-            // Domain commands live in COMMAND_OPERATIONS; the phone-access
-            // controls are their own registered plane (LAN_OPERATIONS), which
-            // `lan::commands::the_phone_surface_is_registered_and_mirrored`
-            // pins in the other direction.
-            assert!(
-                contract_is_mapped(contract.command),
-                "{} is versioned but not mapped in COMMAND_OPERATIONS or LAN_OPERATIONS",
-                contract.command
-            );
         }
         assert!(
             COMMAND_CONTRACTS
@@ -3587,108 +2063,6 @@ mod tests {
                 "{state:?} must not be a wait row"
             );
         }
-    }
-
-    /// The convergence slice survives the composer untouched: the row
-    /// carries exactly the object the batch read produced (the same one the
-    /// progress read answers), and a terminal row carries `None`
-    /// (REQ-CV-12 AC1/AC5/AC6).
-    #[test]
-    fn composer_carries_the_convergence_slice() {
-        use devai_api::convergence::{
-            ConvergenceCounters, ConvergencePoint, ConvergenceView, ModeBasis, StageConvergence,
-            mode, rule,
-        };
-        let (mut facts, _, _) = composer_fixture();
-        let point = ConvergencePoint {
-            round: 1,
-            artifact_id: "art-1".into(),
-            created_at: chrono::Utc::now(),
-            stage: "quality",
-            status: "CURRENT".into(),
-            measured: true,
-            comparable: false,
-            missing: vec![],
-            score_milli: Some(940),
-            theta_milli: Some(950),
-            low_count: Some(2),
-            unscored_count: Some(0),
-            invalid_count: Some(0),
-            pending_count: Some(0),
-            closed_count: None,
-            delta_score_milli: None,
-            verdict: None,
-            requirements_count: None,
-            oq_count: None,
-            delta_requirements: None,
-            delta_oq: None,
-            volume_direction: None,
-            time_seconds: Some(60),
-            profile: Some("home@1".into()),
-            mode: mode::UNKNOWN,
-            mode_basis: ModeBasis {
-                rule: rule::UNKNOWN,
-                reason: Some("insufficient_data"),
-                rounds: vec![],
-                check_id: None,
-            },
-            read_error: None,
-        };
-        let view = ConvergenceView {
-            gap_milli: 10,
-            stages: vec![StageConvergence {
-                stage: "quality",
-                series: vec![point],
-                counters: ConvergenceCounters {
-                    rounds_total: 1,
-                    rounds_unmeasured: 0,
-                    rounds_without_time: 0,
-                    spec_versions_without_review: 0,
-                },
-                stage_total_seconds: Some(60),
-                stage_current_seconds: Some(60),
-                missing: vec![],
-            }],
-        };
-        let qa = facts
-            .tasks
-            .iter_mut()
-            .find(|f| f.task.state == TaskState::Qa)
-            .expect("fixture has a QA task");
-        qa.convergence = Some(view.clone());
-
-        let snapshot = compose_wait_snapshot(facts).unwrap();
-        let row = snapshot
-            .waiting
-            .iter()
-            .find(|r| r.task.state == TaskState::Qa)
-            .unwrap();
-        let carried = row.convergence.as_ref().expect("slice rides the row");
-        assert_eq!(carried.stages[0].stage, "quality");
-        assert_eq!(carried.stages[0].series[0].score_milli, Some(940));
-    }
-
-    /// IPC cost per row is O(1): the command is backed by exactly ONE
-    /// published read, so the number of rows cannot multiply the calls
-    /// (the counter is the mapping itself: a second entry, or a fan-out
-    /// command, fails here).
-    #[test]
-    fn inbox_view_is_one_batch_read() {
-        let ops: Vec<&str> = COMMAND_OPERATIONS
-            .iter()
-            .filter(|(cmd, _)| *cmd == "inbox_view")
-            .map(|(_, op)| *op)
-            .collect();
-        assert_eq!(
-            ops,
-            vec!["inbox.snapshot"],
-            "the section must be one batch read, not a per-task fan-out"
-        );
-        let registered = devai_api::operations()
-            .into_iter()
-            .find(|o| o.name == "inbox.snapshot")
-            .expect("inbox.snapshot must be a published operation");
-        assert_eq!(registered.class, devai_api::OpClass::Read);
     }
 
     /// The shared token dictionary: `frontend/src/states.ts` mirrors EVERY
@@ -4066,7 +2440,7 @@ mod tests {
         // Site 3: the published registry rows declare these record types.
         let ops = devai_api::operations();
         let by_name: std::collections::HashMap<&str, &devai_api::OpDescriptor> =
-            ops.iter().map(|o| (o.name, o)).collect();
+            ops.iter().map(|o| (o.name.as_str(), o)).collect();
         assert_eq!(by_name["home.list"].output, "Vec<HomeRecord>");
         assert_eq!(
             by_name["home.projects_all"].output,
@@ -4099,6 +2473,140 @@ mod tests {
             HOME_VIEW_SCHEMA,
             &[&projects_view, &tasks_view, &homes_vm],
             "b",
+        );
+    }
+
+    /// REQ-SRV-05 AC3/AC4 (acceptance «в»/«г», mechanical keepers): neither
+    /// the window nor the phone holds a command→operation table, a mutation
+    /// list, or a way to open the home; the card and the phone both read the
+    /// SERVER's stream instead of polling.
+    #[test]
+    fn no_client_holds_a_catalogue_or_a_store_door() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let shipped = |rel: &str| -> String {
+            let whole = std::fs::read_to_string(format!("{dir}/{rel}")).unwrap();
+            // Scan the SHIPPED code only: the keeper names the identifiers it
+            // forbids, and a scan that included its own text would never pass.
+            whole
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap_or(&whole)
+                .to_string()
+        };
+        let window = shipped("src/commands.rs");
+        for removed in [
+            "COMMAND_OPERATIONS",
+            "WINDOW_MUTATION_COMMANDS",
+            "SIGNATURE_MUTATION_COMMANDS",
+            "MODEL_MUTATION_COMMANDS",
+            "COMMAND_REGISTRY_OPERATIONS",
+            "RPC_COMMANDS",
+            "dispatch_rpc",
+        ] {
+            assert!(
+                !window.contains(removed),
+                "`{removed}` вернулся в окно: решение о записи принимает сервер, не клиент"
+            );
+        }
+        let phone = shipped("src/lan/commands.rs");
+        for removed in ["RPC_COMMANDS", "dispatch_rpc", "commands_for_rpc"] {
+            assert!(
+                !phone.contains(removed),
+                "телефон снова держит свой каталог `{removed}`: у него его нет (REQ-SRV-05 AC3)"
+            );
+        }
+        // No surface reaches a home: the registry is machine state, the store
+        // belongs to the server.
+        for rel in [
+            "src/commands.rs",
+            "src/session.rs",
+            "src/lan/commands.rs",
+            "src/lan/http.rs",
+        ] {
+            let source = shipped(rel);
+            for forbidden in [
+                "Api::open(",
+                "open_observed",
+                "Store::open(",
+                "devai_api::Homes",
+            ] {
+                assert!(
+                    !source.contains(forbidden),
+                    "`{rel}` открывает дом сам (`{forbidden}`): это делает только сервер"
+                );
+            }
+        }
+        // The one platform door is registered, and the frontend uses it.
+        let lib = shipped("src/lib.rs");
+        assert!(
+            lib.contains("commands::platform_call"),
+            "the window must expose exactly one platform door"
+        );
+        let api_ts = std::fs::read_to_string(format!("{dir}/frontend/src/api.ts")).unwrap();
+        assert!(
+            api_ts.contains("\"platform_call\""),
+            "the frontend must call operations through the one door"
+        );
+        assert!(
+            !api_ts.contains("dispatch_rpc"),
+            "the frontend must not know a dispatcher table"
+        );
+        // The card draws the stream, and it has no progress/workspace timer.
+        let card =
+            std::fs::read_to_string(format!("{dir}/frontend/src/proto/ProtoTask.vue")).unwrap();
+        assert!(
+            card.contains("openStream("),
+            "the task card must subscribe to the server's stream (REQ-SRV-06 AC2)"
+        );
+        for polled in ["taskProgress(id.value)", "workspaceLive(id.value)"] {
+            let timers = card
+                .lines()
+                .any(|l| l.contains("setInterval") && l.contains(polled));
+            assert!(
+                !timers,
+                "the card polls `{polled}` on a timer: live state comes from the stream"
+            );
+        }
+        let manifest: String = include_str!("../Cargo.toml")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in ["devai-store", "rusqlite"] {
+            assert!(
+                !manifest.contains(forbidden),
+                "the window must not depend on `{forbidden}`: the store belongs to the server"
+            );
+        }
+        assert!(
+            manifest.contains("devai-client"),
+            "the window reaches the platform through devai-client"
+        );
+    }
+
+    /// The phone's request carries the OPERATION, not a command name: the field
+    /// set is the contract of the one door it has (REQ-SRV-05 AC3).
+    #[test]
+    fn the_phone_rpc_body_names_an_operation_and_its_args() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let http = std::fs::read_to_string(format!("{dir}/src/lan/http.rs")).unwrap();
+        let shipped = http.split("#[cfg(test)]").next().unwrap();
+        assert!(shipped.contains("struct RpcRequest"));
+        assert!(
+            shipped.contains("op: String"),
+            "the body names an operation"
+        );
+        assert!(
+            shipped.contains("args: serde_json::Value"),
+            "and its declared args"
+        );
+        assert!(
+            !shipped.contains("command: String"),
+            "a `command` field would be the catalogue again"
+        );
+        assert!(
+            shipped.contains(".route(\"/session\""),
+            "the phone's session facts have their own machine route"
         );
     }
 }

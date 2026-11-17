@@ -105,7 +105,7 @@ async function render(view: unknown, path: string) {
 }
 
 test("UsageView: сутки, месяц и топ-задачи читаются с одного снимка", async () => {
-  installInvoke((cmd) => (cmd === "usage_overview" ? overview() : null));
+  installInvoke((cmd) => (cmd === "usage.overview" ? overview() : null));
   const text = await render("/src/views/UsageView.vue", "/usage");
 
   assert.match(text, /Расход токенов/);
@@ -128,7 +128,7 @@ test("UsageView: «без лимита» и суточный гейт назва
     day_gate:
       "суточный бюджет исчерпан: за сутки израсходовано 200000000 из 200000000 — новые прогоны не запускаются до новых суток (уже начатые досчитают)",
   });
-  installInvoke((cmd) => (cmd === "usage_overview" ? noLimits : null));
+  installInvoke((cmd) => (cmd === "usage.overview" ? noLimits : null));
   const text = await render("/src/views/UsageView.vue", "/usage");
 
   assert.match(text, /без лимита/, `«0» вместо слов недопустим: ${text}`);

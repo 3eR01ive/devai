@@ -51,7 +51,7 @@ function wireHomesView() {
     switch (cmd) {
       case "session_info":
         return session(ACTIVE_HOME);
-      case "homes_list":
+      case "home.list":
         return [
           {
             path: ACTIVE_HOME,

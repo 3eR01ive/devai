@@ -12,6 +12,7 @@ import { LivenessToken } from "../states";
 const mocks = vi.hoisted(() => ({ taskActive: vi.fn() }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: mocks,
   toUiError: (e: unknown) => e,
 }));

@@ -85,7 +85,7 @@ after(async () => {
 
 test("TasksView: колонка «Дом» несёт имя проекта и путь каждого дома", async () => {
   installInvoke((cmd) => {
-    if (cmd === "tasks_all") {
+    if (cmd === "home.tasks_all") {
       return [
         taskBlock(DEVAI_HOME, "devai", [
           task("01a1ad7d-e489-7448-824b-a52df7a95bbb", "p-devai", "Задача devai"),
@@ -118,7 +118,7 @@ test("TasksView: колонка «Дом» несёт имя проекта и �
 
 test("ProjectsView: карточка проекта показывает дом (имя + путь) видимым текстом", async () => {
   installInvoke((cmd) => {
-    if (cmd === "projects_all") {
+    if (cmd === "home.projects_all") {
       return [
         {
           ...taskBlock(DEVAI_HOME, "devai", []),
@@ -167,7 +167,7 @@ test("ProjectsView: карточка проекта показывает дом 
 // ORDER on the two lists whose rows carry both.
 test("TasksView: имя задачи стоит раньше её идентификатора", async () => {
   installInvoke((cmd) => {
-    if (cmd === "tasks_all") {
+    if (cmd === "home.tasks_all") {
       return [
         taskBlock(DEVAI_HOME, "devai", [
           task("01a1ad7d-e489-7448-824b-a52df7a95bbb", "p-devai", "Задача devai"),
@@ -190,7 +190,7 @@ test("TasksView: имя задачи стоит раньше её идентиф
 
 test("ProjectsView: имя проекта стоит раньше его идентификатора", async () => {
   installInvoke((cmd) => {
-    if (cmd === "projects_all") {
+    if (cmd === "home.projects_all") {
       return [
         {
           ...taskBlock(DEVAI_HOME, "devai", []),

@@ -16,19 +16,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiResult};
 
 // ── правила оценки ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleDetectView {
     pub t: String,
     pub sev: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleView {
     pub id: String,
     pub weight: Option<f64>,
@@ -40,14 +41,14 @@ pub struct RuleView {
     pub detects: Vec<RuleDetectView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RuleGroupView {
     pub group: String,
     pub weight: f64,
     pub items: Vec<RuleView>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RulebookView {
     pub profile_version: Option<String>,
     pub project: Option<String>,
@@ -65,154 +66,242 @@ fn yaml_str(v: &serde_yaml::Value) -> Option<String> {
     v.as_str().map(|s| s.to_string())
 }
 
+/// Свод без профиля на диске: пустой, а не выдуманный. Дом без оверлея
+/// судится базой, поэтому «нет файла» — это факт «правил не заявлено».
+fn empty_rulebook() -> RulebookView {
+    RulebookView {
+        profile_version: None,
+        project: None,
+        theta: None,
+        floors: BTreeMap::new(),
+        blocked_max: None,
+        groups: Vec::new(),
+    }
+}
+
+/// Профиль оценки дома как разобранный YAML. Отсутствие файла — `None`
+/// (честное «правил не заявлено»), нечитаемый — отказ с причиной.
+fn read_profile(dir: &Path) -> ApiResult<Option<serde_yaml::Value>> {
+    let file = if dir.join("quality.yaml").exists() {
+        dir.join("quality.yaml")
+    } else {
+        dir.join("base.yaml")
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(crate::ApiError::refused(
+                "bad_request",
+                format!("профиль оценки {} не читается: {e}", file.display()),
+            ));
+        }
+    };
+    let doc = serde_yaml::from_str(&text).map_err(|e| {
+        crate::ApiError::refused(
+            "bad_request",
+            format!("профиль оценки {} нечитаем: {e}", file.display()),
+        )
+    })?;
+    Ok(Some(doc))
+}
+
+/// Ячейки `scoring`: порог, потолок блокировки, полы и веса проверок.
+#[derive(Default)]
+struct Scoring {
+    theta: Option<f64>,
+    blocked_max: Option<f64>,
+    floors: BTreeMap<String, Option<f64>>,
+    weights: BTreeMap<String, f64>,
+}
+
+fn numbers(map: Option<&serde_yaml::Value>) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    if let Some(mapping) = map.and_then(|v| v.as_mapping()) {
+        for (k, v) in mapping {
+            if let (Some(name), Some(num)) = (yaml_str(k), yaml_num(v)) {
+                out.insert(name, num);
+            }
+        }
+    }
+    out
+}
+
+fn scoring_of(doc: &serde_yaml::Value) -> Scoring {
+    let Some(scoring) = doc.get("scoring") else {
+        return Scoring::default();
+    };
+    let mut floors: BTreeMap<String, Option<f64>> = BTreeMap::new();
+    if let Some(mapping) = scoring.get("floors").and_then(|v| v.as_mapping()) {
+        for (k, v) in mapping {
+            if let Some(name) = yaml_str(k) {
+                floors.insert(name, yaml_num(v));
+            }
+        }
+    }
+    Scoring {
+        theta: scoring.get("theta").and_then(yaml_num),
+        blocked_max: scoring
+            .get("blocked_policy")
+            .and_then(|bp| bp.get("max_blocked_weight"))
+            .and_then(yaml_num),
+        floors,
+        weights: numbers(scoring.get("weights")),
+    }
+}
+
+/// Тяжесть каждого типа нарушения из `error_types` (запись правила несёт её
+/// рядом с именем, чтобы окно не пересчитывало словарь само).
+fn severities_of(doc: &serde_yaml::Value) -> BTreeMap<String, Option<String>> {
+    let mut severities = BTreeMap::new();
+    if let Some(map) = doc.get("error_types").and_then(|v| v.as_mapping()) {
+        for (k, v) in map {
+            if let Some(name) = yaml_str(k) {
+                severities.insert(name, v.get("severity").and_then(yaml_str));
+            }
+        }
+    }
+    severities
+}
+
+/// Шкала одной проверки: ключи приходят числом (`0.7`) или строкой (`"1.0"`)
+/// — публикуются оба как строки, потому что окно печатает их дословно.
+fn anchors_of(check: &serde_yaml::Value) -> BTreeMap<String, String> {
+    let mut anchors = BTreeMap::new();
+    if let Some(mapping) = check.get("anchors").and_then(|v| v.as_mapping()) {
+        for (k, v) in mapping {
+            let key = match k {
+                serde_yaml::Value::Number(n) => n.to_string(),
+                serde_yaml::Value::String(s) => s.clone(),
+                _ => continue,
+            };
+            if let Some(text) = yaml_str(v) {
+                anchors.insert(key, text);
+            }
+        }
+    }
+    anchors
+}
+
+/// Одна проверка профиля: её id, вес, пол (максимум полов задетых типов),
+/// способ проверки, утверждение, шкала и задетые типы нарушений.
+fn rule_of(
+    check: &serde_yaml::Value,
+    severities: &BTreeMap<String, Option<String>>,
+    scoring: &Scoring,
+) -> Option<RuleView> {
+    let id = check.get("id").and_then(yaml_str).unwrap_or_default();
+    if id.is_empty() {
+        return None;
+    }
+    let mut detects = Vec::new();
+    let mut floor: Option<f64> = None;
+    if let Some(list) = check.get("detects").and_then(|v| v.as_sequence()) {
+        for t in list {
+            let Some(name) = yaml_str(t) else { continue };
+            let sev = severities.get(&name).cloned().flatten();
+            if let Some(f) = sev
+                .as_ref()
+                .and_then(|s| scoring.floors.get(s))
+                .and_then(|v| *v)
+            {
+                floor = Some(floor.map_or(f, |cur: f64| cur.max(f)));
+            }
+            detects.push(RuleDetectView { t: name, sev });
+        }
+    }
+    Some(RuleView {
+        weight: scoring.weights.get(&id).copied(),
+        id,
+        floor,
+        verify: check.get("verify").and_then(yaml_str),
+        statement: check
+            .get("statement")
+            .and_then(yaml_str)
+            .unwrap_or_default(),
+        anchors: anchors_of(check),
+        detects,
+    })
+}
+
+/// Одна группа профиля: заголовок, суммарный вес и её проверки, тяжёлые
+/// первыми (окно рисует их в этом порядке, ничего не сортируя).
+fn group_of(
+    group: &serde_yaml::Value,
+    severities: &BTreeMap<String, Option<String>>,
+    scoring: &Scoring,
+) -> RuleGroupView {
+    let title = group
+        .get("title")
+        .and_then(yaml_str)
+        .or_else(|| group.get("id").and_then(yaml_str))
+        .unwrap_or_else(|| "без группы".into());
+    let mut items: Vec<RuleView> = group
+        .get("checks")
+        .and_then(|v| v.as_sequence())
+        .map(|checks| {
+            checks
+                .iter()
+                .filter_map(|c| rule_of(c, severities, scoring))
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by(|a, b| {
+        b.weight
+            .unwrap_or(0.0)
+            .partial_cmp(&a.weight.unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let weight: f64 = items.iter().map(|i| i.weight.unwrap_or(0.0)).sum();
+    RuleGroupView {
+        group: title,
+        weight,
+        items,
+    }
+}
+
+/// Версия профиля — число (`version: 20`) или строка; печатается дословно.
+fn version_of(doc: &serde_yaml::Value) -> Option<String> {
+    match doc.get("version")? {
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
 impl Api {
     /// Профиль оценки дома как читаемые правила: группы, веса, шкалы, полы.
     /// Источник — `<home>/config/evaluation/quality.yaml`, при его отсутствии
     /// — `base.yaml` (дом без оверлея судится базой).
     pub fn evaluation_rules(&self) -> ApiResult<RulebookView> {
         let dir = self.home_path().join("config").join("evaluation");
-        let file = if dir.join("quality.yaml").exists() {
-            dir.join("quality.yaml")
-        } else {
-            dir.join("base.yaml")
+        let Some(doc) = read_profile(&dir)? else {
+            return Ok(empty_rulebook());
         };
-        let text = match std::fs::read_to_string(&file) {
-            Ok(t) => t,
-            Err(_) => {
-                return Ok(RulebookView {
-                    profile_version: None,
-                    project: None,
-                    theta: None,
-                    floors: BTreeMap::new(),
-                    blocked_max: None,
-                    groups: Vec::new(),
-                });
-            }
-        };
-        let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| {
-            crate::ApiError::refused("bad_request", format!("профиль оценки нечитаем: {e}"))
-        })?;
-
-        let mut severities: BTreeMap<String, Option<String>> = BTreeMap::new();
-        if let Some(map) = doc.get("error_types").and_then(|v| v.as_mapping()) {
-            for (k, v) in map {
-                let sev = v.get("severity").and_then(yaml_str);
-                if let Some(name) = yaml_str(k) {
-                    severities.insert(name, sev);
-                }
-            }
-        }
-
-        let mut floors: BTreeMap<String, Option<f64>> = BTreeMap::new();
-        let mut weights: BTreeMap<String, f64> = BTreeMap::new();
-        let mut theta = None;
-        let mut blocked_max = None;
-        if let Some(scoring) = doc.get("scoring") {
-            theta = scoring.get("theta").and_then(yaml_num);
-            if let Some(f) = scoring.get("floors").and_then(|v| v.as_mapping()) {
-                for (k, v) in f {
-                    if let Some(name) = yaml_str(k) {
-                        floors.insert(name, yaml_num(v));
-                    }
-                }
-            }
-            if let Some(bp) = scoring.get("blocked_policy") {
-                blocked_max = bp.get("max_blocked_weight").and_then(yaml_num);
-            }
-            if let Some(w) = scoring.get("weights").and_then(|v| v.as_mapping()) {
-                for (k, v) in w {
-                    if let (Some(name), Some(num)) = (yaml_str(k), yaml_num(v)) {
-                        weights.insert(name, num);
-                    }
-                }
-            }
-        }
-
-        let mut groups: Vec<RuleGroupView> = Vec::new();
-        if let Some(evals) = doc.get("evaluations").and_then(|v| v.as_sequence()) {
-            for ev in evals {
-                let title = ev
-                    .get("title")
-                    .and_then(yaml_str)
-                    .or_else(|| ev.get("id").and_then(yaml_str))
-                    .unwrap_or_else(|| "без группы".into());
-                let mut items = Vec::new();
-                if let Some(checks) = ev.get("checks").and_then(|v| v.as_sequence()) {
-                    for c in checks {
-                        let id = c.get("id").and_then(yaml_str).unwrap_or_default();
-                        if id.is_empty() {
-                            continue;
-                        }
-                        let mut anchors = BTreeMap::new();
-                        if let Some(a) = c.get("anchors").and_then(|v| v.as_mapping()) {
-                            for (k, v) in a {
-                                let key = match k {
-                                    serde_yaml::Value::Number(n) => n.to_string(),
-                                    serde_yaml::Value::String(s) => s.clone(),
-                                    _ => continue,
-                                };
-                                if let Some(text) = yaml_str(v) {
-                                    anchors.insert(key, text);
-                                }
-                            }
-                        }
-                        let mut detects = Vec::new();
-                        let mut floor: Option<f64> = None;
-                        if let Some(d) = c.get("detects").and_then(|v| v.as_sequence()) {
-                            for t in d {
-                                if let Some(name) = yaml_str(t) {
-                                    let sev = severities.get(&name).cloned().flatten();
-                                    if let Some(f) =
-                                        sev.as_ref().and_then(|s| floors.get(s)).and_then(|v| *v)
-                                    {
-                                        floor = Some(floor.map_or(f, |cur: f64| cur.max(f)));
-                                    }
-                                    detects.push(RuleDetectView { t: name, sev });
-                                }
-                            }
-                        }
-                        items.push(RuleView {
-                            weight: weights.get(&id).copied(),
-                            id,
-                            floor,
-                            verify: c.get("verify").and_then(yaml_str),
-                            statement: c.get("statement").and_then(yaml_str).unwrap_or_default(),
-                            anchors,
-                            detects,
-                        });
-                    }
-                }
-                items.sort_by(|a, b| {
-                    b.weight
-                        .unwrap_or(0.0)
-                        .partial_cmp(&a.weight.unwrap_or(0.0))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| a.id.cmp(&b.id))
-                });
-                let sum: f64 = items.iter().map(|i| i.weight.unwrap_or(0.0)).sum();
-                groups.push(RuleGroupView {
-                    group: title,
-                    weight: sum,
-                    items,
-                });
-            }
-        }
+        let severities = severities_of(&doc);
+        let scoring = scoring_of(&doc);
+        let mut groups: Vec<RuleGroupView> = doc
+            .get("evaluations")
+            .and_then(|v| v.as_sequence())
+            .map(|evals| {
+                evals
+                    .iter()
+                    .map(|ev| group_of(ev, &severities, &scoring))
+                    .collect()
+            })
+            .unwrap_or_default();
         groups.sort_by(|a, b| {
             b.weight
                 .partial_cmp(&a.weight)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-
         Ok(RulebookView {
-            profile_version: doc.get("version").and_then(|v| match v {
-                serde_yaml::Value::Number(n) => Some(n.to_string()),
-                serde_yaml::Value::String(s) => Some(s.clone()),
-                _ => None,
-            }),
+            profile_version: version_of(&doc),
             project: doc.get("project").and_then(yaml_str),
-            theta,
-            floors,
-            blocked_max,
+            theta: scoring.theta,
+            floors: scoring.floors,
+            blocked_max: scoring.blocked_max,
             groups,
         })
     }
@@ -224,7 +313,7 @@ impl Api {
 /// Улики платформы лежат в `<home>/evidence/<task>/<execution>/role_stdout.txt`;
 /// читаем ХВОСТ с потолком байт, поэтому окно показывает тот же текст, что на
 /// диске, и не пересказывает его.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecTranscriptView {
     pub execution: String,
     pub task: String,
@@ -246,6 +335,23 @@ pub struct ExecTranscriptView {
 /// Потолок чтения одного потока: хвост последних 128 КиБ. Больше в окно не
 /// едет — терминал всё равно не покажет, а память окна конечна.
 const TRANSCRIPT_TAIL_BYTES: u64 = 128 * 1024;
+
+/// Почему поток пуст или обрезан. `None` = поток прочитан целиком и он не
+/// пуст; пустой и обрезанный названы разными фразами, чтобы «ничего не
+/// написала» не путалось с «показан хвост».
+fn transcript_note(stdout_bytes: u64, stderr_bytes: u64, cut: bool) -> Option<String> {
+    if stdout_bytes == 0 && stderr_bytes == 0 {
+        return Some(
+            "роль ничего не написала в свои потоки (или прогон шёл без файла улик)".to_string(),
+        );
+    }
+    cut.then(|| {
+        format!(
+            "показан хвост: потолок {} КиБ на поток",
+            TRANSCRIPT_TAIL_BYTES / 1024
+        )
+    })
+}
 
 /// Хвост текстового потока: (текст, полный размер файла, обрезано ли).
 fn tail_text(p: &std::path::Path) -> (String, u64, bool) {
@@ -278,7 +384,7 @@ fn tail_text(p: &std::path::Path) -> (String, u64, bool) {
 }
 
 /// Один файл рабочего дерева прогона: как git его видит ПРЯМО СЕЙЧАС.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveFileView {
     pub path: String,
     /// Буква состояния из `git status --porcelain` (M/A/D/R/??).
@@ -290,7 +396,7 @@ pub struct LiveFileView {
 /// Что происходит в рабочем дереве задачи во время прогона. Отчёты и диффы
 /// показывают КОММИТНУТОЕ (baseline..tip), а пока роль работает, её правки ещё
 /// не закоммичены — и окно их не видело вовсе.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveWorktreeView {
     pub task: String,
     pub worktree: Option<String>,
@@ -304,11 +410,104 @@ pub struct LiveWorktreeView {
 }
 
 /// Дифф одного файла живого дерева (незакоммиченные правки).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct LiveDiffView {
     pub path: String,
     pub diff: String,
     pub note: Option<String>,
+}
+
+/// Сколько файлов живого дерева показывается: список — обзор, а не выгрузка
+/// всего дерева (окно всё равно рисует первые сотни). Полный счётчик остаётся
+/// в `dirty`, поэтому обрезка не прячет факт «файлов больше».
+const WORKTREE_FILE_CAP: usize = 200;
+
+/// Почему у дерева нет правок: показывается ровно этой фразой (окно её
+/// печатает, тест держит текст), поэтому она — одно место.
+const CLEAN_WORKTREE_NOTE: &str =
+    "в рабочем дереве чисто: роль ещё ничего не поменяла (или уже закоммитила)";
+
+/// У задачи нет изолированного дерева: это факт с причиной, а не пустой
+/// список без объяснения (роль в этом случае правила выложенное дерево).
+fn absent_worktree(task: &str, dir: &Path, running: bool) -> LiveWorktreeView {
+    LiveWorktreeView {
+        task: task.to_string(),
+        worktree: None,
+        branch: None,
+        head: None,
+        files: vec![],
+        dirty: 0,
+        truncated: false,
+        running,
+        note: Some(format!(
+            "изолированного дерева у задачи нет ({} не существует) — роль правила выложенное",
+            dir.display()
+        )),
+    }
+}
+
+/// Вывод git как строка, если команда удалась; иначе `None` (нет вывода =
+/// нет факта, решение о «нет данных» принимает вызывающий).
+fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// Правки по файлам (добавлено, удалено): незакоммиченные и проиндексированные
+/// складываются в одну строку на путь — окно показывает их одной парой.
+fn change_counts(dir: &Path) -> std::collections::BTreeMap<String, (u32, u32)> {
+    let mut counts: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    for args in [
+        vec!["diff", "--numstat", "HEAD"],
+        vec!["diff", "--cached", "--numstat"],
+    ] {
+        let Some(out) = git_stdout(dir, &args) else {
+            continue;
+        };
+        for line in out.lines() {
+            let mut it = line.split('\t');
+            let (Some(a), Some(r), Some(p)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let entry = counts.entry(p.to_string()).or_default();
+            entry.0 += a.parse::<u32>().unwrap_or(0);
+            entry.1 += r.parse::<u32>().unwrap_or(0);
+        }
+    }
+    counts
+}
+
+/// Что дерево поменяло: строки `git status --porcelain` с посчитанными
+/// правками по каждому пути (неотслеживаемый файл остаётся `??`).
+fn status_files(
+    dir: &Path,
+    counts: &std::collections::BTreeMap<String, (u32, u32)>,
+) -> Vec<LiveFileView> {
+    let mut files = Vec::new();
+    let Some(out) = git_stdout(dir, &["status", "--porcelain"]) else {
+        return files;
+    };
+    for line in out.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = line[..2].trim().to_string();
+        let path = line[3..].trim().to_string();
+        let (added, removed) = counts.get(&path).copied().unwrap_or((0, 0));
+        files.push(LiveFileView {
+            status: if code == "??" { "??".to_string() } else { code },
+            path,
+            added,
+            removed,
+        });
+    }
+    files
 }
 
 impl Api {
@@ -319,71 +518,17 @@ impl Api {
         let runs = self.store.list_executions(Some(task.id))?;
         let running = runs.iter().any(|e| e.finished_at.is_none());
         if !dir.is_dir() {
-            return Ok(LiveWorktreeView {
-                task: task.id.to_string(),
-                worktree: None,
-                branch: None,
-                head: None,
-                files: vec![],
-                dirty: 0,
-                truncated: false,
-                running,
-                note: Some(format!(
-                    "изолированного дерева у задачи нет ({} не существует) — роль правила выложенное",
-                    dir.display()
-                )),
-            });
+            return Ok(absent_worktree(&task.id.to_string(), &dir, running));
         }
-        let git = |args: &[&str]| -> Option<String> {
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(args)
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        };
+        let git = |args: &[&str]| git_stdout(&dir, args);
         let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).map(|s| s.trim().to_string());
         let head = git(&["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
-        let mut counts: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
-        for args in [
-            vec!["diff", "--numstat", "HEAD"],
-            vec!["diff", "--cached", "--numstat"],
-        ] {
-            if let Some(out) = git(&args) {
-                for line in out.lines() {
-                    let mut it = line.split('\t');
-                    let (Some(a), Some(r), Some(p)) = (it.next(), it.next(), it.next()) else {
-                        continue;
-                    };
-                    let entry = counts.entry(p.to_string()).or_default();
-                    entry.0 += a.parse::<u32>().unwrap_or(0);
-                    entry.1 += r.parse::<u32>().unwrap_or(0);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        if let Some(out) = git(&["status", "--porcelain"]) {
-            for line in out.lines() {
-                if line.len() < 4 {
-                    continue;
-                }
-                let code = line[..2].trim().to_string();
-                let path = line[3..].trim().to_string();
-                let (added, removed) = counts.get(&path).copied().unwrap_or((0, 0));
-                files.push(LiveFileView {
-                    status: if code == "??" { "??".to_string() } else { code },
-                    path,
-                    added,
-                    removed,
-                });
-            }
-        }
+        let counts = change_counts(&dir);
+        let mut files = status_files(&dir, &counts);
         let dirty = files.len();
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        let truncated = dirty > 200;
-        files.truncate(200);
+        let truncated = dirty > WORKTREE_FILE_CAP;
+        files.truncate(WORKTREE_FILE_CAP);
         Ok(LiveWorktreeView {
             task: task.id.to_string(),
             worktree: Some(dir.display().to_string()),
@@ -393,14 +538,7 @@ impl Api {
             dirty,
             truncated,
             running,
-            note: if dirty == 0 {
-                Some(
-                    "в рабочем дереве чисто: роль ещё ничего не поменяла (или уже закоммитила)"
-                        .to_string(),
-                )
-            } else {
-                None
-            },
+            note: (dirty == 0).then(|| CLEAN_WORKTREE_NOTE.to_string()),
         })
     }
 
@@ -460,18 +598,7 @@ impl Api {
             .join(e.id.to_string());
         let (stdout, stdout_bytes, so_cut) = tail_text(&dir.join("role_stdout.txt"));
         let (stderr, stderr_bytes, se_cut) = tail_text(&dir.join("role_stderr.txt"));
-        let note = if stdout_bytes == 0 && stderr_bytes == 0 {
-            Some(
-                "роль ничего не написала в свои потоки (или прогон шёл без файла улик)".to_string(),
-            )
-        } else if so_cut || se_cut {
-            Some(format!(
-                "показан хвост: потолок {} КиБ на поток",
-                TRANSCRIPT_TAIL_BYTES / 1024
-            ))
-        } else {
-            None
-        };
+        let note = transcript_note(stdout_bytes, stderr_bytes, so_cut || se_cut);
         Ok(ExecTranscriptView {
             execution: e.id.to_string(),
             task: task.id.to_string(),
@@ -492,7 +619,7 @@ impl Api {
 
 // ── кусок исходника по ссылке «путь:строки» ───────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SourceSliceView {
     pub path: String,
     pub rev: String,
@@ -606,27 +733,16 @@ impl Api {
         let repo = repo_of(f.repo).ok_or_else(|| {
             crate::ApiError::refused("no_workspace", "у задачи нет известного репозитория")
         })?;
-        // Отчёты ссылаются на файлы сокращённо («signature/types.rs» вместо
-        // «crates/devai-api/src/signature/types.rs»). Путь разрешаем по дереву
-        // коммита: точное совпадение, иначе единственное совпадение по хвосту.
-        // Неоднозначность — отказ со списком, а не догадка.
         // Ссылка из отчёта может называть коммит, которого уже нет: читаем
         // ближайшую доступную ревизию и говорим, какую именно.
-        let (rev_owned, rev_note) = resolve_rev(&repo, rev);
-        let rev = rev_owned.as_str();
-        let path = match resolve_path(&repo, rev, path)? {
+        let (rev, rev_note) = resolve_rev(&repo, rev);
+        // Отчёты ссылаются на файлы сокращённо («signature/types.rs»): путь
+        // разрешаем по дереву коммита — точное совпадение, иначе единственный
+        // хвост. Неоднозначность — ответ со списком вариантов, а не догадка.
+        let path = match resolve_path(&repo, &rev, path)? {
             Resolved::Hit(p) => p,
             Resolved::Ambiguous(candidates) => {
-                return Ok(SourceSliceView {
-                    path: path.to_string(),
-                    rev: rev.to_string(),
-                    from,
-                    to,
-                    total_lines: 0,
-                    text: String::new(),
-                    candidates,
-                    rev_note,
-                });
+                return Ok(ambiguous_slice(path, &rev, from, to, candidates, rev_note));
             }
             Resolved::Missing => {
                 return Err(crate::ApiError::refused(
@@ -635,48 +751,92 @@ impl Api {
                 ));
             }
         };
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["show", &format!("{rev}:{}", path)])
-            .output();
-        let text = match out {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-            _ => {
-                return Err(crate::ApiError::refused(
-                    "no_source",
-                    format!("в коммите {rev} нет файла {path}"),
-                ));
-            }
-        };
-        let lines: Vec<&str> = text.split('\n').collect();
-        let start = (from.max(1) - 1) as usize;
-        let end = if to >= from { to as usize } else { start + 12 };
-        let end = end.min(lines.len());
-        if start >= lines.len() {
-            return Err(crate::ApiError::refused(
-                "no_source",
-                format!("в {path} меньше {from} строк"),
-            ));
-        }
-        // Разбор по переводу строки даёт пустой хвост у файла, который
-        // заканчивается переводом строки: строкой он не считается.
-        let total = if text.ends_with('\n') {
-            lines.len().saturating_sub(1)
-        } else {
-            lines.len()
-        };
-        Ok(SourceSliceView {
-            path: path.to_string(),
-            rev: rev.to_string(),
-            from: (start + 1) as u32,
-            to: end as u32,
-            total_lines: total as u32,
-            text: lines[start..end].join("\n"),
-            candidates: Vec::new(),
-            rev_note,
-        })
+        let text = git_show(&repo, &rev, &path)?;
+        slice_of(&path, &rev, from, to, &text, rev_note)
     }
+}
+
+/// Неоднозначный путь: отдаём варианты вместо догадки — выбирает человек, а
+/// не платформа (текста в ответе нет намеренно).
+fn ambiguous_slice(
+    path: &str,
+    rev: &str,
+    from: u32,
+    to: u32,
+    candidates: Vec<String>,
+    rev_note: Option<String>,
+) -> SourceSliceView {
+    SourceSliceView {
+        path: path.to_string(),
+        rev: rev.to_string(),
+        from,
+        to,
+        total_lines: 0,
+        text: String::new(),
+        candidates,
+        rev_note,
+    }
+}
+
+/// Тело файла ровно на названном коммите; недоступность — отказ с фактом.
+fn git_show(repo: &Path, rev: &str, path: &str) -> ApiResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["show", &format!("{rev}:{path}")])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
+        _ => Err(crate::ApiError::refused(
+            "no_source",
+            format!("в коммите {rev} нет файла {path}"),
+        )),
+    }
+}
+
+/// Срез файла по номерам строк: текст, реальные границы и общее число строк
+/// (чтобы окно могло развернуть остальное, не угадывая конец файла).
+fn slice_of(
+    path: &str,
+    rev: &str,
+    from: u32,
+    to: u32,
+    text: &str,
+    rev_note: Option<String>,
+) -> ApiResult<SourceSliceView> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let (start, end) = slice_bounds(from, to, lines.len())?;
+    // Разбор по переводу строки даёт пустой хвост у файла, который
+    // заканчивается переводом строки: строкой он не считается.
+    let total = if text.ends_with('\n') {
+        lines.len().saturating_sub(1)
+    } else {
+        lines.len()
+    };
+    Ok(SourceSliceView {
+        path: path.to_string(),
+        rev: rev.to_string(),
+        from: (start + 1) as u32,
+        to: end as u32,
+        total_lines: total as u32,
+        text: lines[start..end].join("\n"),
+        candidates: Vec::new(),
+        rev_note,
+    })
+}
+
+/// Границы среза по номерам строк (1-based, включительно): конец не выходит за
+/// файл, а запрос за последней строкой — отказ с фактом, а не пустой текст.
+fn slice_bounds(from: u32, to: u32, lines: usize) -> ApiResult<(usize, usize)> {
+    let start = (from.max(1) - 1) as usize;
+    if start >= lines {
+        return Err(crate::ApiError::refused(
+            "no_source",
+            format!("в файле меньше {from} строк"),
+        ));
+    }
+    let end = if to >= from { to as usize } else { start + 12 };
+    Ok((start, end.min(lines)))
 }
 
 /// Путь дома — нужен чтениям выше; держим тут, чтобы API не отдавал наружу

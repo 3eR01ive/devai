@@ -91,14 +91,9 @@ impl Api {
             self.refuse_launch(req, &reason);
             return Ok(None);
         }
-        // REQ-AR-05: prove-dead rows are closed before the guard asks.
-        reclaim::reclaim(&self.store, Some(task.id))?;
-        let task = self.store.resolve_task(&req.task_id)?;
-        if let Some(owner) = self.live_owner(&task)? {
-            // REQ-AR-06: the refusal NAMES the execution that holds the task.
-            let _ = launch::write_ack(&req.ack, &format!("busy {} {owner}", req.run_id));
+        let Some(task) = self.admit_owner(req, task)? else {
             return Ok(None);
-        }
+        };
         // Свежий отчёт приёмки ждёт РЕШЕНИЯ человека, а не нового прогона:
         // предел попыток роли здесь не при чём и не должен запирать приёмку
         // вопросом «продолжить/остановить». Живой прецедент 16.11: человек
@@ -113,11 +108,8 @@ impl Api {
         // and never reaches into a live chain (the owner check above already
         // refused a busy task). At the limit the task is stopped with ONE
         // human question, and the refusal says the same numbers.
-        if let Some(view) = self.attempt_limit_view(&task, policy)? {
-            if !awaiting_human_decision
-                && crate::attempt_limit::limit_reached(view.attempts, view.limit)
-            {
-                let reason = self.stop_on_attempt_limit(&task, &view)?;
+        if !awaiting_human_decision {
+            if let Some(reason) = self.attempt_limit_refusal(&task, policy)? {
                 self.refuse_launch(req, &reason);
                 return Ok(None);
             }
@@ -133,6 +125,35 @@ impl Api {
             return Ok(None);
         }
         Ok(Some(role))
+    }
+
+    /// REQ-AR-05/06: prove-dead rows are closed BEFORE the guard asks, and a
+    /// live owner refuses the launch with the execution that holds the task.
+    /// `None` means the launch is refused (the ack already carries the owner).
+    fn admit_owner(&self, req: &SupervisedRunReq, task: &Task) -> ApiResult<Option<Task>> {
+        reclaim::reclaim(&self.store, Some(task.id))?;
+        let task = self.store.resolve_task(&req.task_id)?;
+        if let Some(owner) = self.live_owner(&task)? {
+            let _ = launch::write_ack(&req.ack, &format!("busy {} {owner}", req.run_id));
+            return Ok(None);
+        }
+        Ok(Some(task))
+    }
+
+    /// The refusal a reached attempt limit produces, if it is reached: the
+    /// task is stopped with ONE question and the answer names the numbers.
+    fn attempt_limit_refusal(
+        &self,
+        task: &Task,
+        policy: &ProcessPolicy,
+    ) -> ApiResult<Option<String>> {
+        let Some(view) = self.attempt_limit_view(task, policy)? else {
+            return Ok(None);
+        };
+        if !crate::attempt_limit::limit_reached(view.attempts, view.limit) {
+            return Ok(None);
+        }
+        Ok(Some(self.stop_on_attempt_limit(task, &view)?))
     }
 
     /// Hand a refusal back through the handshake (best effort: the caller may

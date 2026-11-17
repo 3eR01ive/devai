@@ -12,7 +12,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::commands::UiError;
-use crate::lan::commands::dispatch_rpc;
 use crate::lan::pair::{PairRefusal, STATE_CLOSED, STATE_INVALID, STATE_INVITE, STATE_PAIRED};
 use crate::lan::state::{
     CODE_LAN_OFF, CODE_TOKEN_INVALID, CODE_TOKEN_REQUIRED, DeviceClaim, LanAccess, PageAuth,
@@ -41,12 +40,40 @@ pub struct Asset {
 /// runs without a display or a real socket.
 pub trait Surface: Send + Sync + 'static {
     fn asset(&self, path: &str) -> Option<Asset>;
-    fn dispatch(
+    /// One published operation, by NAME, forwarded to the server. The phone
+    /// has no command table of its own (REQ-SRV-05 AC3): the name goes to
+    /// `devai demon`, which answers or refuses exactly as it would for the
+    /// window.
+    fn call(
         &self,
         device: &DeviceClaim,
-        command: &str,
-        params: &serde_json::Value,
+        operation: &str,
+        args: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError>;
+    /// The machine's own session facts (home, actor, registry) for the page's
+    /// status bar. Not a domain read and not an operation of the platform.
+    fn session(&self) -> crate::session::SessionInfo;
+    /// The SERVER's own subscription (REQ-SRV-06), or `None` when no server is
+    /// running. The phone does not poll files and does not keep its own idea of
+    /// progress: it subscribes here and draws what arrives. `None` is answered
+    /// as an honest 503 naming `devai demon` — the phone is a client of the
+    /// server, not a second platform. The subscription is the CLIENT's (the
+    /// local IPC door), so the machine forwards the server's own typed events
+    /// instead of speaking to a second protocol.
+    fn subscribe(&self, task: Option<&str>) -> Option<Box<dyn EventSource>>;
+}
+
+/// The events the phone draws. Implemented by the SERVER's own subscription and,
+/// in tests, by a scripted source — which is what lets the positive forwarding
+/// path be tested without a live server.
+pub trait EventSource: Send + 'static {
+    fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>>;
+}
+
+impl EventSource for devai_client::Subscription {
+    fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>> {
+        devai_client::Subscription::next_event(self)
+    }
 }
 
 pub struct AppSurface {
@@ -68,13 +95,29 @@ impl Surface for AppSurface {
         })
     }
 
-    fn dispatch(
+    fn call(
         &self,
         device: &DeviceClaim,
-        command: &str,
-        params: &serde_json::Value,
+        operation: &str,
+        args: &serde_json::Value,
     ) -> Result<serde_json::Value, UiError> {
-        dispatch_rpc(&self.app, device, command, params)
+        crate::lan::commands::call_as_phone(&self.app, device, operation, args)
+    }
+
+    fn session(&self) -> crate::session::SessionInfo {
+        crate::lan::commands::session_facts(&self.app)
+    }
+
+    fn subscribe(&self, task: Option<&str>) -> Option<Box<dyn EventSource>> {
+        use tauri::Manager;
+        let state = self.app.state::<crate::commands::AppState>();
+        let info = state.session();
+        let client =
+            devai_client::Platform::new(std::path::PathBuf::from(&info.home), info.actor.clone());
+        client
+            .subscribe(task)
+            .ok()
+            .map(|sub| Box::new(sub) as Box<dyn EventSource>)
     }
 }
 
@@ -84,11 +127,14 @@ struct ServerCtx {
     surface: Arc<dyn Surface>,
 }
 
+/// The one request shape of the phones's data door: the OPERATION name and
+/// its declared args. There is no `command` field, because there is no command
+/// table: the phone names what the registry publishes (REQ-SRV-05 AC3).
 #[derive(serde::Deserialize)]
 struct RpcRequest {
-    command: String,
+    op: String,
     #[serde(default)]
-    params: serde_json::Value,
+    args: serde_json::Value,
 }
 
 /// The routes the phone may reach. Kept beside the handlers so a route
@@ -99,7 +145,9 @@ pub fn routes(lan: Arc<LanAccess>, surface: Arc<dyn Surface>) -> axum::Router {
     axum::Router::new()
         .route("/", axum::routing::get(page))
         .route("/pair", axum::routing::get(pair_probe))
+        .route("/session", axum::routing::get(session))
         .route("/rpc", axum::routing::post(rpc))
+        .route("/events", axum::routing::get(events))
         .route("/*path", axum::routing::get(asset))
         .with_state(ctx)
 }
@@ -200,8 +248,31 @@ async fn page(
     }
 }
 
-/// `POST /rpc` — the phone's door to the SAME command plane. The session
-/// cookie is the only key; without it nothing is answered (REQ-LAN-04).
+/// `GET /session` — the machine's own status facts for the page it serves.
+/// Behind the same session cookie: a paired phone learns which home this
+/// machine watches; an unpaired one learns nothing.
+async fn session(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let claim = DeviceClaim::new(header_str(&headers, "user-agent").unwrap_or(""), peer);
+    let cookie = cookie_value(&headers, SESSION_COOKIE);
+    if ctx.lan.touch_session(cookie.as_deref(), &claim).is_none() {
+        return plain(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "нужен код приглашения",
+        );
+    }
+    json(
+        axum::http::StatusCode::OK,
+        serde_json::json!(ctx.surface.session()),
+    )
+}
+
+/// `POST /rpc` — the phone's door to the SERVER: `{op, args}` is forwarded to
+/// `devai demon` by name. The session cookie is the only key; without it
+/// nothing is answered (REQ-LAN-04).
 async fn rpc(
     axum::extract::State(ctx): axum::extract::State<ServerCtx>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
@@ -213,10 +284,7 @@ async fn rpc(
     let Some(device) = ctx.lan.touch_session(cookie.as_deref(), &claim) else {
         return unauthorized_rpc();
     };
-    match ctx
-        .surface
-        .dispatch(&device, &request.command, &request.params)
-    {
+    match ctx.surface.call(&device, &request.op, &request.args) {
         Ok(data) => json(
             axum::http::StatusCode::OK,
             serde_json::json!({ "ok": true, "data": data }),
@@ -225,6 +293,88 @@ async fn rpc(
             axum::http::StatusCode::OK,
             serde_json::json!({ "ok": false, "error": { "code": e.code, "message": e.message } }),
         ),
+    }
+}
+
+/// `GET /events[?task=…]` — the phone's door to the SERVER's stream
+/// (REQ-SRV-06 AC2). The machine is a transparent pipe: it forwards the same
+/// bytes the window receives, adds no data of its own and keeps no second
+/// picture, so window and phone cannot show different runs. No server — an
+/// honest 503 naming the command, exactly like every other data door.
+async fn events(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> axum::response::Response {
+    let claim = DeviceClaim::new(header_str(&headers, "user-agent").unwrap_or(""), peer);
+    let cookie = cookie_value(&headers, SESSION_COOKIE);
+    if ctx.lan.touch_session(cookie.as_deref(), &claim).is_none() {
+        return plain(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "нужен код приглашения",
+        );
+    }
+    let Some(subscription) = ctx.surface.subscribe(query.get("task").map(String::as_str)) else {
+        return plain(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            &devai_api::codes::no_server_message(None),
+        );
+    };
+    sse_from(subscription)
+}
+
+/// The browser-facing SSE response over an already-opened subscription: one
+/// thread reads the server's events, the stream hands them to the connection.
+fn sse_from(subscription: Box<dyn EventSource>) -> axum::response::Response {
+    let (tx, rx) =
+        tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(STREAM_QUEUE);
+    std::thread::spawn(move || pipe_stream(subscription, tx));
+    let body =
+        axum::body::Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }));
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+        .header(axum::http::header::CACHE_CONTROL, "no-cache")
+        .body(body)
+        .unwrap_or_else(|_| {
+            plain(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "поток не собрался",
+            )
+        })
+}
+
+/// How many frames may queue between the reader thread and the connection
+/// before the reader waits (a slow phone must not grow memory without bound).
+const STREAM_QUEUE: usize = 64;
+
+/// Forward the SERVER's events to the phone as Server-Sent Events. The events
+/// are the server's own (same names, same payloads the window receives); this
+/// hop only re-frames them for a browser, it never invents one and keeps no
+/// second picture — that is what makes window and phone show the same run.
+fn pipe_stream(
+    mut subscription: Box<dyn EventSource>,
+    tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+) {
+    loop {
+        let event = match subscription.next_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => break,
+            Err(_) => break,
+        };
+        let frame = format!("event: {}\ndata: {}\n\n", event.event, event.data);
+        if tx
+            .blocking_send(Ok(axum::body::Bytes::from(frame)))
+            .is_err()
+        {
+            break;
+        }
+        if event.event == "bye" {
+            break;
+        }
     }
 }
 
@@ -412,7 +562,27 @@ mod tests {
     use axum::http::{HeaderMap, Request, StatusCode};
     use tower::ServiceExt;
 
-    struct FakeSurface;
+    struct FakeSurface {
+        /// Whether this fake MACHINE has a server to forward the stream to.
+        has_server: bool,
+    }
+
+    /// A scripted source: the phone's forwarding path, without a live server.
+    struct ScriptedSource {
+        events: std::vec::IntoIter<(&'static str, &'static str)>,
+    }
+
+    impl EventSource for ScriptedSource {
+        fn next_event(&mut self) -> std::io::Result<Option<devai_client::ServerEvent>> {
+            Ok(self
+                .events
+                .next()
+                .map(|(event, data)| devai_client::ServerEvent {
+                    event: event.to_string(),
+                    data: data.to_string(),
+                }))
+        }
+    }
 
     impl Surface for FakeSurface {
         fn asset(&self, path: &str) -> Option<Asset> {
@@ -429,16 +599,40 @@ mod tests {
             }
         }
 
-        fn dispatch(
+        fn call(
             &self,
             device: &DeviceClaim,
-            command: &str,
-            params: &serde_json::Value,
+            operation: &str,
+            args: &serde_json::Value,
         ) -> Result<serde_json::Value, UiError> {
             Ok(serde_json::json!({
-                "command": command,
+                "operation": operation,
                 "device": device.name,
-                "params": params,
+                "args": args,
+            }))
+        }
+
+        fn session(&self) -> crate::session::SessionInfo {
+            crate::session::SessionInfo {
+                home: "/tmp/home".into(),
+                actor: "tester".into(),
+                opened_at: chrono::Utc::now(),
+                control_home: "/tmp/control".into(),
+                degraded_from: None,
+            }
+        }
+
+        fn subscribe(&self, _task: Option<&str>) -> Option<Box<dyn EventSource>> {
+            if !self.has_server {
+                return None;
+            }
+            Some(Box::new(ScriptedSource {
+                events: vec![
+                    ("hello", r#"{"home":"/tmp/home"}"#),
+                    ("snapshot", r#"{"at":1,"task":null,"active":null}"#),
+                    ("bye", r#"{"code":"no_server","reason":"stop"}"#),
+                ]
+                .into_iter(),
             }))
         }
     }
@@ -461,7 +655,52 @@ mod tests {
     }
 
     fn router(lan: Arc<LanAccess>) -> axum::Router {
-        routes(lan, Arc::new(FakeSurface))
+        routes(lan, Arc::new(FakeSurface { has_server: false }))
+    }
+
+    /// `GET /events` is the phone's door to the SERVER's stream: without a
+    /// paired session it reveals nothing, and with one but no server it says
+    /// so honestly instead of serving a machine-made picture (REQ-SRV-06).
+    #[test]
+    fn the_phone_stream_requires_a_session_and_names_the_missing_server() {
+        let (lan, _dir) = context();
+        let router = router(lan.clone());
+        let (status, _, _) = call(&router, "GET", "/events", None, "");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let invite = lan.new_invite().expect("access is on");
+        let (_, cookie) = pair(&router, &invite);
+        let (status, _, body) = call(&router, "GET", "/events?task=01a1", Some(&cookie), "");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body.contains("devai demon"),
+            "the refusal names the command that starts the server: {body}"
+        );
+    }
+
+    /// The POSITIVE path: a paired phone with a live source receives the
+    /// SERVER's own events, re-framed as SSE — same names, same payloads, so
+    /// the phone and the window cannot show different runs (REQ-SRV-06 AC2).
+    #[test]
+    fn the_phone_stream_forwards_the_servers_events() {
+        let (lan, _dir) = context();
+        let router = routes(lan.clone(), Arc::new(FakeSurface { has_server: true }));
+        let invite = lan.new_invite().expect("access is on");
+        let (_, cookie) = pair(&router, &invite);
+        let (status, headers, body) = call(&router, "GET", "/events?task=01a1", Some(&cookie), "");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        assert!(body.contains("event: hello"), "the opening event: {body}");
+        assert!(
+            body.contains("event: snapshot") && body.contains(r#""at":1"#),
+            "the snapshot is the server's own payload: {body}"
+        );
+        assert!(body.contains("event: bye"), "the stop is announced: {body}");
     }
 
     fn call(
@@ -522,13 +761,7 @@ mod tests {
         let router = router(lan);
         let (status, _, _) = call(&router, "GET", "/", None, "");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _, _) = call(
-            &router,
-            "POST",
-            "/rpc",
-            None,
-            "{\"command\":\"tasks_list\"}",
-        );
+        let (status, _, _) = call(&router, "POST", "/rpc", None, "{\"op\":\"task.list\"}");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
@@ -562,11 +795,11 @@ mod tests {
             "POST",
             "/rpc",
             Some(&cookie),
-            "{\"command\":\"tasks_list\",\"params\":{}}",
+            "{\"op\":\"task.list\",\"args\":{}}",
         );
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("\"ok\":true"));
-        assert!(body.contains("tasks_list"));
+        assert!(body.contains("task.list"));
         assert!(
             body.contains("Pixel 7"),
             "the RPC door sees the claimed device name: {body}"
@@ -587,7 +820,7 @@ mod tests {
             "POST",
             "/rpc",
             Some(&cookie),
-            "{\"command\":\"tasks_list\"}",
+            "{\"op\":\"task.list\"}",
         );
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _, _) = call(&router, "GET", "/", Some(&cookie), "");

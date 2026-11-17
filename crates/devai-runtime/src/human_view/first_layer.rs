@@ -20,6 +20,7 @@
 //! The rule is domain-free: the sentences speak of «работа», «замечание»,
 //! «проверка» — never of a technology, a check id or a project.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use devai_core::vocab::ItemKind;
@@ -97,7 +98,7 @@ pub const SCORE_LEAD: &str = "сохранённый балл работы";
 /// One finding the human decides about — a defect of the work. Its human
 /// phrase, where it was found, and what accepting it costs; the machine id and
 /// the stored row ride along for the collapsed detail of the row.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FirstLayerFinding {
     /// The stored check id — the collapsed detail of this row, never its
     /// headline.
@@ -120,7 +121,7 @@ pub struct FirstLayerFinding {
 
 /// One point that was NOT checked — a hole in the data, NOT a defect (the two
 /// never share a list, so a point says its own thing in its own field names).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FirstLayerUnchecked {
     /// The stored check id — the collapsed detail of this row.
     pub id: String,
@@ -144,7 +145,7 @@ pub struct FirstLayerUnchecked {
 }
 
 /// The first layer of one stored form.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FirstLayerView {
     /// What the audit found, in one or two plain sentences.
     pub found: String,

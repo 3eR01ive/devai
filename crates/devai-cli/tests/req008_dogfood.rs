@@ -27,6 +27,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -465,3 +466,5 @@ fn dogfood_full_cycle_fresh_then_forced_reaudit() {
         "and attributed to the human who decided"
     );
 }
+
+mod common;

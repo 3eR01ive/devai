@@ -14,6 +14,7 @@
 //! declared edges against [`crate::workflow::emitted_edges`] and refuses
 //! loudly. Nothing here reads or writes IO beyond the embedded factory bytes.
 
+use schemars::JsonSchema;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -187,7 +188,7 @@ impl HoldKind {
 }
 
 /// One state of the declared process.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessState {
     /// The `TaskState` wire name (e.g. `IMPLEMENTATION`).
@@ -204,7 +205,7 @@ pub struct ProcessState {
 }
 
 /// One declared transition: `from` + condition name `on` → `to`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessTransition {
     pub from: String,
@@ -215,7 +216,7 @@ pub struct ProcessTransition {
 /// The declared brakes (REQ-AR-09/13). A tripped brake parks the task in
 /// `park_state` with the reason and the counter; nothing auto-continues from
 /// a park.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessBrakes {
     /// The attempt limit: how many COMPLETED executions of ONE role may pass
@@ -245,7 +246,7 @@ pub struct ProcessBrakes {
 /// work that series compares. A third series is a declaration edit, not a code
 /// catalog; a state judged by two series is refused at init, so the reading is
 /// unambiguous.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessSeries {
     /// The stage token the convergence slice publishes (`spec_review`, ...).
@@ -255,7 +256,7 @@ pub struct ProcessSeries {
 }
 
 /// The declared address of every custody hold.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessHolds {
     pub pause: String,
@@ -339,7 +340,7 @@ pub enum Target {
 }
 
 /// The whole process declaration.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
     pub version: u32,

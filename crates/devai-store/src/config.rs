@@ -18,6 +18,7 @@
 //!   roles/<slug>.yaml          # role definitions
 //! ```
 
+use schemars::JsonSchema;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -121,7 +122,7 @@ fn cfg_err(msg: impl Into<String>) -> StoreError {
     StoreError::Config(msg.into())
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Check {
     pub id: String,
     pub text: String,
@@ -133,7 +134,7 @@ fn default_severity() -> String {
     "major".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Criteria {
     pub title: String,
     /// Role slug these checks are compiled into.
@@ -157,14 +158,14 @@ fn either() -> String {
 /// PASS (empty == only 0). Shell-level errors (126/127: not runnable/missing
 /// binary) are BLOCKED, not FAIL — an unperformed check never pretends to
 /// pass. Any other code is FAIL.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Probe {
     pub cmd: String,
     #[serde(default)]
     pub pass_exit: Vec<i64>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GateDef {
     pub id: String,
     #[serde(default)]
@@ -172,7 +173,7 @@ pub struct GateDef {
     pub probes: Vec<Probe>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ErrorTypeDef {
     pub desc: String,
     pub severity: String,
@@ -180,7 +181,7 @@ pub struct ErrorTypeDef {
     pub default_fix_hint: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct CheckDef {
     pub id: String,
     pub statement: String,
@@ -200,13 +201,13 @@ pub struct CheckDef {
     pub suppression: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AppliesTo {
     #[serde(default)]
     pub paths: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct EvaluationDef {
     pub id: String,
     pub title: String,
@@ -215,12 +216,12 @@ pub struct EvaluationDef {
     pub checks: Vec<CheckDef>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct BlockedPolicy {
     pub max_blocked_weight: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Scoring {
     #[serde(default = "per_check")]
     pub aggregation: String,
@@ -236,7 +237,7 @@ fn per_check() -> String {
     "per-check".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Profile {
     pub version: u32,
     pub project: String,
@@ -414,7 +415,7 @@ impl Profile {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleFile {
     pub slug: String,
     pub name: String,
@@ -435,7 +436,7 @@ fn default_version() -> u32 {
     1
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Common {
     #[serde(default)]
     pub title: String,
@@ -709,7 +710,7 @@ type OverlayResult<T> = Result<T, OverlayError>;
 /// One item of the delta file: `add` contributes a new project check with
 /// a declared weight. `ratified_by` is the data-field link to the human
 /// decision that gives the item force (REQ-SP-106, A-5).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct OverlayAddPayload {
     pub statement: String,
     #[serde(default)]
@@ -745,13 +746,13 @@ pub struct OverlayAddPayload {
 /// `rename_all = "lowercase"` keeps the stored dictionary exactly `add`;
 /// the overlay can only ADD rules — a retired `bind` value is an unknown
 /// variant and fails at parse time.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayKind {
     Add,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct OverlayItem {
     pub kind: OverlayKind,
     /// add: a NEW id (never an existing base id).
@@ -772,7 +773,7 @@ pub struct OverlayItem {
 /// The delta file: NOT a Profile — parsing it as one must fail, and the
 /// composition loader reads it with THIS type only (REQ-SP-106, closing RV2:
 /// `evaluation/*.yaml` keeps its "full Profile" semantics untouched).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ProfileOverlay {
     /// projects.id the overlay is keyed by (stable PK, not display name).
     pub project_id: String,
@@ -1587,7 +1588,7 @@ pub fn resolve_effective_profile(
 /// on a blocking question (OQ-FG-01/08, ratified). Lives in
 /// `config/workflow/response-form-loop.yaml` — protocol of the platform, not
 /// a role property; `0` turns the loop off (= pre-feature behavior).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ResponseFormPolicy {
     #[serde(default = "default_max_repair_attempts")]
     pub max_repair_attempts: u32,
@@ -1654,7 +1655,7 @@ pub fn load_response_form_policy(dir: &Path) -> StoreResult<ResponseFormPolicy> 
 /// factory `Default` is that file's meaning verbatim, so a home without the
 /// file behaves like one that has it at defaults (the `ResponseFormPolicy`
 /// idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct AgentFailurePolicy {
     /// N consecutive failures of one agent on one task park the task
@@ -1740,7 +1741,7 @@ pub fn load_agent_failure_policy(dir: &Path) -> StoreResult<AgentFailurePolicy> 
 /// or none at all (a question hold and every manual stop). Declared PER KIND,
 /// so the reader never matches on kind names to find the numbers — a new kind
 /// is a declaration row, not an extra match arm.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CounterSource {
     /// The `counter`/`limit` pair a `process.parked` event recorded.
@@ -1758,7 +1759,7 @@ pub enum CounterSource {
 /// empty phrase would print a blank instruction where the operator expects the
 /// way out); `counter` is REQUIRED by the parse, so a row that forgets it is a
 /// loud declaration error, never a silent «no counter».
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkWords {
     pub why: String,
@@ -1773,7 +1774,7 @@ pub struct ParkWords {
 /// One declared failure-class pair: WHY it failed and WHAT to do next. A class
 /// has no counter of its own, so it is not a [`ParkWords`] — the absence
 /// sentences and the pair source belong to kinds only.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassWords {
     pub why: String,
@@ -1785,7 +1786,7 @@ pub struct ClassWords {
 /// recorded no reason. Every one is required and non-empty, so the operator
 /// can reword the absence sentence without touching code — and a blank one is
 /// a loud declaration error instead of an empty line in the report.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkAbsence {
     pub counter: String,
@@ -1797,7 +1798,7 @@ pub struct ParkAbsence {
 /// (REQ-PK-02 AC3). The underlying facts (`parked` / `continues` / `finished`)
 /// stay separate fields of the answer — only their wording is data, so a held
 /// or finished task is never described as running by a hard-coded phrase.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchAftermathWords {
     /// This failure parked the task; it stands.
@@ -1818,7 +1819,7 @@ pub struct LaunchAftermathWords {
 /// writing on its own (`automatic`). The reader must not mistake the
 /// platform's own stops for a human's act — and WHICH token means «the
 /// platform» is declaration data, never a literal in code.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActorWords {
     pub word: String,
@@ -1835,7 +1836,7 @@ pub struct ActorWords {
 /// `task status` without a rebuild. The status read resolves every token
 /// through these accessors, and a token missing from the declaration is a
 /// loud config error naming it, never a machine name printed in its place.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkReasons {
     /// The words of an absent fact (no counter, no reason).
@@ -2157,7 +2158,7 @@ pub fn load_park_reasons(dir: &Path) -> StoreResult<ParkReasons> {
 /// paragraph is not «empty chatter» only when every slot is filled — a slot
 /// is filled when ANY of its marker phrases appears in the paragraph,
 /// case-insensitive substring, deterministic).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HumanizeSlot {
     pub name: String,
@@ -2172,7 +2173,7 @@ pub struct HumanizeSlot {
 /// every publication path; the factory `Default` is the embedded file's
 /// meaning verbatim, so a home without the file behaves exactly like one
 /// that has it at defaults (the `ResponseFormPolicy` idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HumanizePolicy {
     /// Ratified OQ-HP-6: the field name fixed by the spec — declared as a
@@ -2379,7 +2380,7 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
 /// applies the SAME window; the factory `Default` is the embedded file's
 /// meaning verbatim, so a home without the file behaves exactly like one
 /// that has it at defaults (the `HumanizePolicy` idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TaskNamePolicy {
     /// The field of the spec artifact that carries the name — fixed by the
@@ -2648,7 +2649,7 @@ pub fn load_task_name_policy(dir: &Path) -> StoreResult<TaskNamePolicy> {
 /// price lives in the platform CONFIG, not in code and not in the report, so
 /// changing it needs no rebuild. `input_per_million` / `output_per_million`
 /// are USD per one million tokens.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ModelPrice {
     pub model: String,
@@ -2669,7 +2670,7 @@ impl Default for ModelPrice {
 /// The three DECLARATIVE token budgets (REQ-USG-04): per run, per task, per
 /// calendar day. `None` = «без лимита» — the config's zero or an empty value
 /// means exactly that (REQ-USG-04 AC3), never «stop at once».
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TokenBudgets {
     /// Tokens one run may spend.
@@ -2701,7 +2702,7 @@ fn budget_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>,
 /// malformed one is a LOUD error naming the file and the key, and a home
 /// without the file behaves exactly like the factory bytes
 /// (`UsagePolicy::default()`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct UsagePolicy {
     pub budgets: TokenBudgets,
@@ -3074,7 +3075,7 @@ fn default_verdict_field() -> String {
 /// `json_field::ALL`, the `Verdict` vocabulary): a typo is an explicit config
 /// error naming the file and field — never a delivery that silently matches
 /// nothing or reads nothing (2026-11-02 QA return, block 2).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ReworkTrigger {
     /// The `workflow_events.kind` that feeds delivery for this role.
     pub event: String,
@@ -3095,7 +3096,7 @@ pub struct ReworkTrigger {
 }
 
 /// One row of the delivery table: which triggers feed which role.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ReworkPolicy {
     pub role: String,
     pub triggers: Vec<ReworkTrigger>,

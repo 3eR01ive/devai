@@ -1,0 +1,502 @@
+[
+ {
+  "name": "api.registry",
+  "op_class": "read",
+  "description": "The published operation registry itself — every operation with typed input/output names and textual semantics. Backs `devai api registry`."
+ },
+ {
+  "name": "project.add",
+  "op_class": "mutation",
+  "description": "Register a project with optional local repository paths; inserts one projects row. No workflow state involved."
+ },
+ {
+  "name": "project.list",
+  "op_class": "read",
+  "description": "List all registered projects ordered by name."
+ },
+ {
+  "name": "project.get",
+  "op_class": "read",
+  "description": "Look up one project by full id or name; None when absent."
+ },
+ {
+  "name": "home.list",
+  "op_class": "read",
+  "description": "Enumerate the stored homes registry with attributes: path, project, project_source and project_error (how the project label was derived — store / path / unreadable — plus the read cause when the store could not be read), added_at, enabled, the single stored active marker, plus live-probed available, the home's schema_version and a version_note; read_error carries the typed cause of an unreadable home. The stored document is re-read at each enumeration (a registration committed by another session is visible without a restart); availability is the only read-time probe; activity is a saved fact, never process memory. An absent home renders with its path and cause and stays registered (REQ-HOME-07)."
+ },
+ {
+  "name": "home.projects_all",
+  "op_class": "read",
+  "description": "Merged projects plane of all enabled homes (or one home when a path filter is given): one attributed block per home — home_path, home_project, active marker, schema version note — with the projects read LIVE from that home's store at snapshot_at. A home that cannot be read localizes its error in its own block and keeps an honestly empty records list; other homes keep rendering. No copies are stored in the control plane (REQ-HOME-08)."
+ },
+ {
+  "name": "home.tasks_all",
+  "op_class": "read",
+  "description": "Merged tasks plane across enabled homes with the same per-home attribution, live resolution and localized-error semantics as home.projects_all; same-named tasks from different homes are distinct rows because blocks never collapse (per-home identity is the block, task ids stay inside it)."
+ },
+ {
+  "name": "home.add",
+  "op_class": "registry",
+  "description": "Register an existing devai home in the registry: writes the home descriptor into homes.json of the control home ONLY. A missing directory refuses typed invalid_input, a directory without devai.db refuses typed home_no_store — the managed home's content is never copied or migrated by adding it. Re-adding a known path re-enables the record and keeps its original added_at (recent-homes)."
+ },
+ {
+  "name": "home.set_enabled",
+  "op_class": "registry",
+  "description": "Include/exclude a registered home from the merged observation without restarting the process; the registry row itself survives (removal from the registry IS disabling — ratified OQ-HOME-3, physical deletion is out of scope) and the home's data on disk is untouched. Switching the ACTIVE home off is a normal action with a defined outcome (ratified OQ-HOME-8): the next ENABLED record in registry order becomes active (wrapping to the first enabled record when the tail holds none), and when no enabled record remains the registry holds the honest no-active-home state — `home.list` then reports every record with active=false and domain records stay unavailable until the operator enables or adds a home. No home is chosen silently. Returns the fresh records."
+ },
+ {
+  "name": "home.activate",
+  "op_class": "registry",
+  "description": "Store the selected enabled home as the single active home (exactly-one-active flip in homes.json of the control home — the only registry write) and RETURN the home the SERVER now serves. The act is the server's own session switch, not a client reload: the whole transaction — validate the record, re-probe the store on disk, open the chosen home for OBSERVATION (the rank gate: a home of another schema rank keeps its rank and is refused with its version note, never migrated by the act of activating it), commit the flip — runs inside this one call, and a failed reopen returns before the commit, so the registry can never point at a home the server does not hold. The server then adopts that same home as its ONE write handle (REQ-SRV-01: the process that serves a home is the process that writes it) and takes its single-instance guard, so a second server on that home is refused from then on. No domain data of any other home is mutated here; activation of a missing/disabled home refuses typed home_unavailable/home_disabled."
+ },
+ {
+  "name": "agent.add",
+  "op_class": "mutation",
+  "description": "Register a local agent instance; credentials stay outside the store. Mirrors `agent add`."
+ },
+ {
+  "name": "agent.list",
+  "op_class": "read",
+  "description": "List registered agents."
+ },
+ {
+  "name": "agent.status",
+  "op_class": "read",
+  "description": "The derived agent status row (task 01a1b60c, REQ-AF-07): availability from the latest executed outcome (available / unavailable / unknown), the last failure class in human words and the ONE rendered line, the failure counters and the time. No stored status exists — the row folds stored executions and failure windows at read time. Mirrors `devai agent list`."
+ },
+ {
+  "name": "artifact.advance",
+  "op_class": "mutation",
+  "description": "The second phase of `artifact.publish`: the workflow advance certain kinds carry (requirements → REVIEW, review report → gate, implementation report → QA through the empty-rework gate). Same core commands as the compound and the engine."
+ },
+ {
+  "name": "artifact.cat",
+  "op_class": "read",
+  "description": "Fetch the stored content bytes of one artifact. Mirrors `artifact cat`."
+ },
+ {
+  "name": "artifact.cat_text",
+  "op_class": "read",
+  "description": "Text presentation of artifact content; NotUtf8 error when the bytes are not text."
+ },
+ {
+  "name": "artifact.list",
+  "op_class": "read",
+  "description": "All artifact rows of the task with versions and statuses, each carrying its finished human label («название вида · vN» from the declarative table) so a consumer never builds a second heading. Mirrors `artifact list`."
+ },
+ {
+  "name": "artifact.publish",
+  "op_class": "mutation",
+  "description": "Publish a versioned artifact through the contract gate; certain kinds advance the workflow through the SAME core commands. Requires a RUNNING execution row when execution is given. Mirrors `artifact publish`."
+ },
+ {
+  "name": "artifact.publish_row",
+  "op_class": "mutation",
+  "description": "The first phase of `artifact.publish` alone: the row through the contract gate, no workflow advance. Exists beside the compound so a consumer that renders between the phases (the CLI, printing the artifact row before the advance) keeps output parity even when the advance fails."
+ },
+ {
+  "name": "contract.add",
+  "op_class": "mutation",
+  "description": "Register a versioned contract schema. Mirrors `contract add`."
+ },
+ {
+  "name": "contract.get",
+  "op_class": "read",
+  "description": "Fetch a stored contract schema. Mirrors `contract get`."
+ },
+ {
+  "name": "eval.rules",
+  "op_class": "read",
+  "description": "Правила оценки дома как данные: группы, вес каждого пункта, шкала 1.0/0.7/0.4/0.0, полы и типы ошибок — из профиля оценки (config/evaluation). Это то, чем судит качество-аудитор; окно показывает правила рядом с результатом, ничего не пересчитывая."
+ },
+ {
+  "name": "exec.cancel",
+  "op_class": "mutation",
+  "description": "Close a RUNNING row as CANCELLED (cooperative; the process is never touched, REQ-SW-06). Mirrors `exec cancel`."
+ },
+ {
+  "name": "exec.continue",
+  "op_class": "mutation",
+  "description": "«Продолжить» упавший прогон: платформа открывает СОХРАНЁННУЮ сессию драйвера (`--resume`) и просит роль довести работу, а не выяснять сделанное с нуля. Отказ `no_session`, когда сессии нет ни у выбранного прогона, ни по цепочке. Mirrors `exec continue`."
+ },
+ {
+  "name": "exec.fail",
+  "op_class": "mutation",
+  "description": "Close a RUNNING row as FAILED with the error text. Mirrors `exec fail`."
+ },
+ {
+  "name": "exec.finish",
+  "op_class": "mutation",
+  "description": "Close a RUNNING row as COMPLETED. Mirrors `exec finish`."
+ },
+ {
+  "name": "exec.get",
+  "op_class": "read",
+  "description": "One execution row by full id or unique prefix — machine observation of a running process's state without the launching terminal (REQ-API-07). Backs `exec get`."
+ },
+ {
+  "name": "exec.list",
+  "op_class": "read",
+  "description": "Execution rows, optionally for one task; attempt/failure_class lineage ships in the rows, each row carries «имя роли · vN» as the human signboard beside the slug, and every UNFINISHED row carries the liveness verdict of its recorded owner plus the platform's sentence for it (a finished row is not checked and carries no mark). Mirrors `exec list`."
+ },
+ {
+  "name": "exec.liveness",
+  "op_class": "read",
+  "description": "Liveness verdict (alive/dead/unknown) for the recorded owner of one execution, plus the platform's ONE sentence for it — orphans distinguishable by data, not pgrep. Backs `exec liveness`."
+ },
+ {
+  "name": "exec.reap",
+  "op_class": "mutation",
+  "description": "Close every RUNNING execution whose owner process is PROVABLY gone (host-restarted, process_vanished, or lost_before_ownership for pre-owner rows) with its failure class and an `execution.lost` event; unprovable rows stay untouched and the slot stays held (REQ-AR-05). Never signals a process. Backs `exec reap`."
+ },
+ {
+  "name": "exec.start",
+  "op_class": "mutation",
+  "description": "Start a role execution: role/stage matrix validated, workspace revision and owner columns captured platform-side, single-writer guard enforced. Mirrors `exec start`."
+ },
+ {
+  "name": "exec.transcript",
+  "op_class": "read",
+  "description": "Консоль прогона: что роль пишет в свои потоки прямо сейчас. Читаются те же улики, что пишет исполнение (`role_stdout.txt`/`role_stderr.txt` в каталоге прогона), поэтому живой прогон виден по мере записи. Хвост с потолком 128 КиБ на поток; обрезка и отсутствие потока названы (truncated/note), а не выданы за пустоту."
+ },
+ {
+  "name": "export.bundle",
+  "op_class": "read",
+  "description": "Export the task bundle (domain data + artifacts, no caches/credentials) — identity and versions identical to the CLI path (REQ-API-02 AC3). Mirrors `export`."
+ },
+ {
+  "name": "import.bundle",
+  "op_class": "mutation",
+  "description": "Import a bundle, respecting single-CURRENT and single-writer invariants. Mirrors `import`."
+ },
+ {
+  "name": "inbox.snapshot",
+  "op_class": "read",
+  "description": "The human-wait section in ONE batch read: the declarative demand table of the home (config/workflow/inbox-waits.yaml) plus every task's stored questions and its gate presentation (CURRENT/LAST REQUIREMENTS_SPEC body for APPROVAL, CURRENT quality report for QA — each headed by its finished «название вида · vN» label) and the task's convergence slice — the SAME object task.progress answers, null on terminal tasks and on rows outside the wait section. One snapshot per data type instead of a per-task fan-out; membership is decided by the caller on exact stored tokens."
+ },
+ {
+  "name": "model.bundle_check",
+  "op_class": "mutation",
+  "description": "The form's «Проверить»: ONE real probe of the CURRENT form values, one `model.probe` event, and NOTHING written to config/models.yaml. A create draft does not need a declared record; an edit draft is addressed by its id. The save probes again — a passed check never authorizes a save (REQ-MC-02)."
+ },
+ {
+  "name": "model.bundle_create",
+  "op_class": "mutation",
+  "description": "Create a declared bundle from the window (REQ-MC-01): validate the fields (model and reasoning level required, `mock` refused, no provider for a self-providing driver, positive probe policy), derive the handle from the name once (ASM-9), refuse a taken handle or a duplicate identity NAMING both records, PROBE the exact values and only on `ok` write config/models.yaml atomically (comments preserved). The bundle does not become active. Every attempt is a `model.bundle_created` fact."
+ },
+ {
+  "name": "model.bundle_delete",
+  "op_class": "mutation",
+  "description": "Delete one DECLARED bundle from config/models.yaml (REQ-MC-05): atomic and comment-preserving; agent records are untouched and runs in flight are not stopped. The bundle in force refuses with «сначала переключитесь». Every attempt is a `model.bundle_deleted` fact."
+ },
+ {
+  "name": "model.bundle_handle",
+  "op_class": "read",
+  "description": "The handle a NEW bundle will carry, derived from the label by the store's ONE rule (ASM-9). A pure read: no file read, no event, no write. The window prints this value verbatim instead of mirroring the rule, so the id shown in the form is by construction the id a save writes."
+ },
+ {
+  "name": "model.bundle_update",
+  "op_class": "mutation",
+  "description": "Edit a declared bundle (REQ-MC-03): the same probe-before-write path; the handle never changes. Editing the record IN FORCE applies the new identity to the marked agent record after the successful probe (marker stays; a name change marks the new record and leaves the old one unmarked). A stale `file_revision` refuses without touching the file. Every attempt is a `model.bundle_updated` fact."
+ },
+ {
+  "name": "model.probe",
+  "op_class": "mutation",
+  "description": "One real non-interactive driver call of a DECLARED bundle (claude -p / hermes -z) with the bundle's reasoning level and a hard timeout; records exactly one `model.probe` event. Changes no agent record and no marker; `mock` is not_probeable without starting a process. Mirrors `devai model probe`."
+ },
+ {
+  "name": "model.snapshot",
+  "op_class": "read",
+  "description": "The whole model-bundle section in ONE read: the marked agent record (driver, LLM-provider, model, reasoning level), the SINGLE computed status, the bundles declared in config/models.yaml, the probe/switch history, the refusal banner with a live suggestion, and the runs in flight. No network call; no store access outside this operation. Mirrors `devai model list`."
+ },
+ {
+  "name": "model.switch",
+  "op_class": "mutation",
+  "description": "ONE platform operation: probe the declared target, and only on `ok` upsert the agent record by name (driver, LLM-provider, model AND reasoning level), move the single active marker, and append `model.switched` — all in one verified transaction (a failure rolls the whole switch back). A dead verdict writes `refused_probe` and changes nothing; unknown id / no_op / not_probeable refuse before any event. Mirrors `devai model switch`."
+ },
+ {
+  "name": "profile.ratify",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY: records the `profile_ratification`/APPROVED decision covering the named items of the CURRENT rules edition (the fingerprint is computed platform-side, never typed), then writes the ratification pointers into the file. Rationale is mandatory; an unknown item refuses; the same edition + item set reuses the stored decision instead of writing a second one. Enforced by the API against the CALLING SESSION (a role/engine run is refused typed `human_only`), not by the transport; no role tool grants it. Mirrors `profile ratify`."
+ },
+ {
+  "name": "profile.revoke",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY: takes an APPROVED profile_ratification out of force with a separate decision row citing it. The rules file is not rewritten or deleted; a second revocation of the same row refuses. Same session gate as `profile.ratify` (a role/engine run is refused typed `human_only`). Mirrors `profile revoke`."
+ },
+ {
+  "name": "profile.state",
+  "op_class": "read",
+  "description": "READ-ONLY state of a project's rules file: the current EDITION fingerprint and every item's force state (in force with the decision + actor, or out with the RV8 reason). Computes nothing the loader would compute differently: same fingerprint, same force rule. Mirrors `profile status`; needs no role run."
+ },
+ {
+  "name": "question.answer",
+  "op_class": "mutation",
+  "description": "Answer an OPEN question and run the answer-driven transition. Mirrors `question answer`."
+ },
+ {
+  "name": "question.ask",
+  "op_class": "mutation",
+  "description": "Raise a question; a blocking one parks the task in WAITING_FOR_INPUT through workflow::raise_question. Mirrors `question ask`."
+ },
+ {
+  "name": "question.list",
+  "op_class": "read",
+  "description": "All questions of the task. Mirrors `question list`."
+ },
+ {
+  "name": "role.add",
+  "op_class": "mutation",
+  "description": "Register a versioned RoleDefinition; version 0 in the file means latest+1 for the slug. Mirrors `role add`."
+ },
+ {
+  "name": "role.get",
+  "op_class": "read",
+  "description": "Latest definition for a role slug."
+ },
+ {
+  "name": "role.list",
+  "op_class": "read",
+  "description": "List all registered role versions."
+ },
+ {
+  "name": "source.slice",
+  "op_class": "read",
+  "description": "Кусок исходника на зафиксированном коммите (git show <rev>:<path>) по ссылке «путь:строки» из отчёта: окно показывает ровно тот код, о котором говорит проверка."
+ },
+ {
+  "name": "task.accept",
+  "op_class": "mutation",
+  "description": "QA → ACCEPTED; refuses while open 'blocks' dependencies stand unless a dependency_override decision covers every blocker. Mirrors `task accept`."
+ },
+ {
+  "name": "task.active",
+  "op_class": "read",
+  "description": "Cross-task read-only snapshot of every RUNNING execution with liveness triage (alive/dead/unknown), worktree link only where the platform recorded worktree.prepared, and the platform's note for a live quality audit («идёт аудит»). Mirrors `task active`."
+ },
+ {
+  "name": "task.approve",
+  "op_class": "mutation",
+  "description": "APPROVAL → IMPLEMENTATION: requires a CURRENT REQUIREMENTS_SPEC; persists the workflow event AND a requirements_approval decision row. Mirrors `task approve`."
+ },
+ {
+  "name": "task.block",
+  "op_class": "mutation",
+  "description": "Move the task to BLOCKED. Mirrors `task block`."
+ },
+ {
+  "name": "task.cancel",
+  "op_class": "mutation",
+  "description": "Terminal CANCELLED. Mirrors `task cancel`."
+ },
+ {
+  "name": "task.create",
+  "op_class": "mutation",
+  "description": "Create a task in DRAFT and register 'parent'/'blocks' dependency edges at the moment of creation (REQ-DEP-07); dangling references fail loudly. The project name resolves through the `project.get` read, so its not-found refusal keeps the exact position the command had. A NULL `project_id` means unbound: the CLI applies the ratified OQ-BIND-1 default BEFORE this operation (working directory matched against the projects' repos — explicit `--project` always wins), the operation itself stays neutral."
+ },
+ {
+  "name": "task.decisions",
+  "op_class": "read",
+  "description": "Decision rows recorded for the task (approvals, overrides, ratifications). Backs APPROVED_DECISIONS delivery to roles; the CLI exposes it as `task decisions`."
+ },
+ {
+  "name": "task.depend",
+  "op_class": "mutation",
+  "description": "Register a typed ACTIVE dependency edge, loud at write on self-reference, duplicate, dangling or intra-kind cycles. Mirrors `task depend`."
+ },
+ {
+  "name": "task.dependencies",
+  "op_class": "read",
+  "description": "Typed dependency view of one task (outgoing/incoming ACTIVE edges); the epic vertex role reads out of the same data. Mirrors `task dependencies`."
+ },
+ {
+  "name": "task.epics",
+  "op_class": "read",
+  "description": "Epic registry as a VIEW over the dependency graph (no epic entity exists). Mirrors `task epics`."
+ },
+ {
+  "name": "task.events",
+  "op_class": "read",
+  "description": "Immutable event history of the task, newest tail limited. Mirrors `task events`."
+ },
+ {
+  "name": "task.fail",
+  "op_class": "mutation",
+  "description": "Record a runtime failure; the task parks in FAILED for `resume`. Mirrors `task fail`."
+ },
+ {
+  "name": "task.get",
+  "op_class": "read",
+  "description": "Resolve one task by full id or unique id prefix; fails with not_found/ambiguous. Mirrors `task get`."
+ },
+ {
+  "name": "task.graph",
+  "op_class": "read",
+  "description": "The task dependency graph with states and the ready set (no open blockers, non-terminal), built purely from stored data. Mirrors `task graph`."
+ },
+ {
+  "name": "task.list",
+  "op_class": "read",
+  "description": "List all tasks ordered by most recently updated."
+ },
+ {
+  "name": "task.merge",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY (OQ-13): merges the task's `rework/<task-id>` branch into the checkout the caller names (the server's own working directory when none is named) and records the `rework_merge` decision plus the `rework.merged` event — ONE act, performed by the server. REQ-WT-07 keeps the single merge path behind a human-invoked command and never a workflow transition; REQ-SRV-05 AC4 keeps the repository act OFF the client, so the window, the phone and the console all name this operation. A conflict leaves the merge to the human and records nothing; task state is untouched."
+ },
+ {
+  "name": "task.override",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY (OQ-13): record a dependency_override ratification to continue despite open blockers; refs bound to exactly the covered ids. Mirrors `task override`."
+ },
+ {
+  "name": "task.pause",
+  "op_class": "mutation",
+  "description": "Park the task in PAUSED. Mirrors `task pause`."
+ },
+ {
+  "name": "task.progress",
+  "op_class": "read",
+  "description": "Pipeline position, re-entry note, the whole task PATH folded once from stored facts (`graph`: declared stage axis with positional statuses, role nodes only for executed roles, human gates born from the declaration, edges carrying one artifact/decision/event, the ONE position, the rework loop with round count, running roles, human waits with requirement/hint/presentation, open blocking-question count and notes), the snapshot of RUNNING executions (each with its owner, liveness fact and the platform's sentence) and the convergence slice of the task (per repeatable stage the rounds read out of stored carriers, their computed modes and honest gaps; null on terminal tasks). Drawn purely from engine data. Mirrors `task progress`."
+ },
+ {
+  "name": "task.project.backfill",
+  "op_class": "mutation",
+  "description": "REQ-BIND-03 under the ratified OQ-BIND-2 rule: bind the given project to every task that lives UNBOUND and NON-TERMINAL, each through `task.project.set` (one event, one lock bump per task). Terminal history keeps the address it lived and judged at; tasks owned by another project are never re-bound. Re-application finds no candidates and changes nothing (idempotent). Mirrors `task backfill-project`."
+ },
+ {
+  "name": "task.project.set",
+  "op_class": "mutation",
+  "description": "Assign or replace the OWNING project of an existing task: refs resolve first (unknown task or project refuses typed `not_found`), a stale `expected_lock` refuses typed `conflict`, re-applying the already-bound project is a side-effect-free NO-OP (`changed=false`, no lock bump, no event), an effective change bumps lock_version and appends one `task.project.set` event in the SAME transaction. Touches no workflow state. Mirrors `task set-project`."
+ },
+ {
+  "name": "task.ratify_empty_rework",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY (OQ-13): the EMPTY-REWORK GATE escape — records rework_noop_ratified for the exact report pair, releases the gate question, runs the withheld REWORK → QA transition. Mirrors `task ratify-empty-rework`."
+ },
+ {
+  "name": "task.reject",
+  "op_class": "mutation",
+  "description": "APPROVAL → ANALYSIS: persists the workflow event AND a requirements_rejection decision row (REJECTED, actor, rationale, refs to the CURRENT REQUIREMENTS_SPEC when one exists; refs empty otherwise). Rights are the state alone — a missing or non-CURRENT spec does not narrow reject. Mirrors `task reject`; the window's `task_reject` calls this same operation."
+ },
+ {
+  "name": "task.rename",
+  "op_class": "mutation",
+  "description": "HUMAN door to the signboard (ratified OQ-TN-1): set or replace the task's human name directly — no rework cycle, the workflow state is never touched. The name is validated against the SAME declarative window as spec publication (config/workflow/task-name.yaml: blank / too-short / too-long / multi-line values refuse typed `contract_violation`); refs resolve first, a stale `expected_lock` refuses typed `conflict`, re-applying the name the task already carries is a side-effect-free NO-OP (`changed=false`), an effective change bumps lock_version and appends one `task.human_name.set` event in the SAME transaction. The formal title is never rewritten (REQ-TN-01). Mirrors `task rename`."
+ },
+ {
+  "name": "task.report",
+  "op_class": "read",
+  "description": "The quality report shown at the QA gate: the CURRENT report, or — when the task was returned to rework and no re-audit has published yet — the STALE predecessor under an explicit freshness marker (never passed off as the decision). Artifact identity, the finished «название вида · vN» heading, contract, machine body and the stored human rendering. Mirrors `task report`."
+ },
+ {
+  "name": "task.restate",
+  "op_class": "mutation",
+  "description": "Человек переписывает изначальную постановку задачи. В DRAFT/STATEMENT меняются только поля; на начатом пути это rewind в STATEMENT (результаты ниже → STALE), чтобы постановщик проверил новую постановку. Причина обязательна. Mirrors `task restate`."
+ },
+ {
+  "name": "task.resume",
+  "op_class": "mutation",
+  "description": "Resume a PAUSED/BLOCKED/FAILED task or answer-driven restore, subject to the dependency gate. Mirrors `task resume`."
+ },
+ {
+  "name": "task.return",
+  "op_class": "mutation",
+  "description": "QA → REWORK. Mirrors `task return`."
+ },
+ {
+  "name": "task.review",
+  "op_class": "mutation",
+  "description": "Record the reviewer verdict in REVIEW. Mirrors `task review`."
+ },
+ {
+  "name": "task.revise",
+  "op_class": "mutation",
+  "description": "Publish/replace the REQUIREMENTS_SPEC and move to REVIEW through the contract gate. Mirrors `task revise`."
+ },
+ {
+  "name": "task.rewind",
+  "op_class": "mutation",
+  "description": "Человек проходит путь заново с названной стадии: адрес перехода берётся из объявления процесса (rewind_to_*), результаты этой стадии и всех следующих помечаются STALE (ничего не удаляется), причина обязательна и ложится в журнал. Только человек; принятую задачу перепройти нельзя. Mirrors `task rewind`."
+ },
+ {
+  "name": "task.run",
+  "op_class": "mutation",
+  "description": "ASYNC launch (REQ-AR-04): starts a detached platform runner in its own session, returns the run number and the execution handle as soon as the runner opened the row — never waits for a role, never leaves the role in the caller's process group. A second launch is the typed `already_running` outcome naming the execution that owns the task (REQ-AR-06); a human-executed state is `refused` with a reason. `line` is the platform's one sentence for the outcome (a window prints it verbatim). force_reaudit carries the --force-reaudit gate semantics. Mirrors `devai task run`."
+ },
+ {
+  "name": "task.signature",
+  "op_class": "read",
+  "description": "The APPROVAL card's signable surface, from stored facts only: the presented REQUIREMENTS_SPEC (CURRENT, else the last one with current=false) with its human paragraph, requirements (id/statement/acceptance_criteria/constraints) and document open_questions; the reviewer block (verdict as stored, human paragraph or its summary, honest note per missing/unreadable branch); the previous spec version with a human field diff that also states, per side, whether that side carries its own paragraph at all (a readable pre-protocol version has none — the business-description fallback is never diffed as one); the two independent signature rights may_approve/may_reject with the first denial code; and the newest stored signature fact (decision row preferred over event, spec_seq only from resolvable refs). One read for the whole card — no per-item artifact reads, no writes, no re-derivation. Mirrors `task signature`."
+ },
+ {
+  "name": "task.start",
+  "op_class": "mutation",
+  "description": "DRAFT → ANALYSIS through workflow::start. Mirrors `task start`."
+ },
+ {
+  "name": "task.status",
+  "op_class": "read",
+  "description": "Current state plus the operations the platform permits next, the CURRENT artifacts, open questions, the RUNNING executions with their liveness fact and the platform's sentence for it (checked at every read), and — at the QA gate — each action's public availability and platform refusal. Mirrors `task status`."
+ },
+ {
+  "name": "task.unlink",
+  "op_class": "mutation",
+  "description": "Supersede an ACTIVE edge; the row stays as history immutable (OQ7) and the edge is returned AS IT WAS while ACTIVE — the row's own actor is the original author, the superseder is `superseded_by`. Mirrors `task unlink`."
+ },
+ {
+  "name": "task.unreturn",
+  "op_class": "mutation",
+  "description": "REWORK → QA: человек взял назад СВОЙ возврат на доработку. Отчёт приёмки, потушенный именно этим возвратом, снова становится CURRENT; отказ, если после возврата уже опубликован новый отчёт (историю не переписываем). Mirrors `task unreturn`."
+ },
+ {
+  "name": "task.usage",
+  "op_class": "read",
+  "description": "Расход токенов задачи из СТОРА (execution_usage), без разбора логов: «израсходовано X из Y» одной строкой, эффективный лимит задачи (объявленный в конфиге плюс поднятый решением человека), модели прогонов, число прогонов, число прогонов с НЕИЗВЕСТНЫМ расходом (не ноль) и стоимость с числом прогонов без цены. Без лимита отдаёт «без лимита». Прогоны, закрытые без отчёта, присутствуют с measured=false и причиной."
+ },
+ {
+  "name": "task.workspace_changes",
+  "op_class": "read",
+  "description": "The committed changeset of the task's isolated workspace: file list with A/M/D status markers between the stored bound baseline (the bound_head of the first worktree.prepared) and the branch tip — or, once the branch is gone, between the baseline and the last stored worktree.committed stamp when those shas still resolve (state 'historical', partial marker). Verdicts in data: no_isolation / live / historical / unavailable; a zero-change run is an empty list with the zero_changes marker, never an error. Read-only git plumbing over stored facts; nothing is written. Mirrors `task workspace`."
+ },
+ {
+  "name": "task.workspace_diff",
+  "op_class": "read",
+  "description": "Readable unified diff of ONE changeset-listed file of the task's rework branch between exactly the baseline and tip task.workspace_changes used (same resolution, so list and diff are consistent by construction). A path outside the changeset is a typed not_found the consumer branches on by code; binary content is a binary fact with the stored size — raw bytes are never rendered. Mirrors `task workspace-diff`."
+ },
+ {
+  "name": "task.workspace_diff_full",
+  "op_class": "read",
+  "description": "The same single-file diff as task.workspace_diff over the same baseline..tip range and changeset check, printed with the WHOLE file as unchanged context (`git diff -U<whole>`). Exists so a reader can unfold the lines the compact diff hides without a second resolution and without recomputing git: range, verdicts and binary handling are identical by construction. Mirrors `task workspace-diff --full`."
+ },
+ {
+  "name": "task.workspace_live",
+  "op_class": "read",
+  "description": "Живое рабочее дерево задачи: ветка, HEAD и изменённые файлы с числом строк, как их видит git ПРЯМО СЕЙЧАС (рабочее + индекс). `task.workspace_changes` показывает закоммиченный changeset, а у идущего прогона он ещё пуст, хотя роль уже правит файлы. Ничего не пишет; отсутствие дерева и чистое дерево названы (note)."
+ },
+ {
+  "name": "task.workspace_live_diff",
+  "op_class": "read",
+  "description": "Дифф одного файла ЖИВОГО рабочего дерева задачи: правки, которых ещё нет в коммите. Существует потому, что `task.workspace_diff` читает baseline..tip, а у идущего прогона там пусто, хотя файл уже меняется. Пустой дифф назван (note), отсутствие дерева — типизированный отказ."
+ },
+ {
+  "name": "usage.overview",
+  "op_class": "read",
+  "description": "Один снимок экрана расхода: сутки и месяц, топ-задачи по расходу за месяц, прогноз «на сколько хватит» по суточному бюджету (с честной пометкой оценки и «данных мало», когда прогонов с известным расходом меньше объявленного порога) и строка суточного гейта с цифрами, когда суточный бюджет исчерпан. Только чтение."
+ },
+ {
+  "name": "usage.budget",
+  "op_class": "read",
+  "description": "Объявленные бюджеты дома: прогон, задача, сутки — чистым чтением объявления (`config/workflow/usage.yaml`), без домыслов. Mirrors `budget` без флагов."
+ },
+ {
+  "name": "usage.budget_set",
+  "op_class": "mutation",
+  "description": "Правка ОБЪЯВЛЕННЫХ бюджетов дома актом человека: пишет `config/workflow/usage.yaml` на месте (комментарии и цены сохраняются) и одно событие `usage.budgets_set` с прошлыми и новыми числами и причиною. `null` — не менять уровень, `0` — снять лимит, пустая причина отвергается. Mirrors `budget`."
+ },
+ {
+  "name": "usage.summary",
+  "op_class": "read",
+  "description": "Расход токенов по задаче / роли / модели за сутки, неделю, месяц или всё время: суммы входных и выходных токенов, стоимость известных прогонов, число прогонов, число прогонов с неизвестным расходом и число прогонов без цены, плюс та же выборка одной строкой totals. Только чтение: операция ничего не запускает, не меняет бюджеты и не пишет строк — суммы считаются из строк расхода стора, число прогонов из role_executions, поэтому сумма всегда сходится с числом прогонов."
+ }
+]

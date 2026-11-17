@@ -10,9 +10,10 @@
 // и предлагает активацию в один клик; скрытого переключения нет — оператор
 // нажимает кнопку. После активации контекст сбрасывается на список
 // проектов (без фантомных id между домами).
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, toUiError } from "../api";
+import { openStream, streamProgress, streamTask } from "../stream";
 import { activateHome } from "../activation";
 import { foreignHome as foreignHomeOf } from "../homes-view";
 import { fmtTime, pollMs, shortId } from "../settings";
@@ -375,6 +376,11 @@ async function refreshLiveness() {
 
 onMounted(async () => {
   await gateAndLoad();
+  // Подписка на ЭТУ задачу: сервер сам присылает снимок прогресса, карточка
+  // ничего не перечитывает и не выходит из себя, чтобы увидеть движение
+  // (REQ-SRV-06 AC2). Прогресс из потока — тот же типизированный вид, что
+  // ответ `task.progress`.
+  void openStream(props.id);
   // Таймер заводится при монтировании и снимается onUnmounted: компонентные
   // тесты идут в jsdom, где `window` есть, поэтому интервал там действительно
   // ставится — его снимает размонтирование, а не окружение.
@@ -382,8 +388,15 @@ onMounted(async () => {
     livenessTimer = window.setInterval(refreshLiveness, pollMs());
   }
 });
+// Пришедший снимок принадлежит этой карточке — и только тогда он двигает её
+// прогресс: чужой снимок не подменяет текущий экран.
+watch(streamProgress, (snapshot) => {
+  if (snapshot && streamTask.value === props.id) progress.value = snapshot;
+});
 onUnmounted(() => {
   if (livenessTimer && typeof window !== "undefined") window.clearInterval(livenessTimer);
+  // Без карточки поток возвращается к общему снимку активных работ.
+  void openStream(null);
 });
 
 async function activateForeignHome() {

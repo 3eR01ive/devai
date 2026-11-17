@@ -14,7 +14,18 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_devai"))
+    common::ensure_server(home);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_devai"));
+    // The binary under test IS the runner this test drives: an ambient
+    // `DEVAI_RUNNER` (the installed `devai` of another build, exported by the
+    // machine or by the platform that runs the gate) would hand the role to a
+    // different command set and fail here for a reason the code under test
+    // cannot fix. The other ambient doors are dropped for the same reason —
+    // the test owns its home and its evidence tree (ts/test-independence).
+    cmd.env("DEVAI_RUNNER", env!("CARGO_BIN_EXE_devai"))
+        .env_remove("DEVAI_HOME")
+        .env_remove("DEVAI_CONFIG")
+        .env_remove("DEVAI_EVIDENCE_DIR")
         .arg("--home")
         .arg(home)
         .arg("--json")
@@ -156,3 +167,5 @@ fn exec_reap_says_what_it_closed_and_closes_nothing_it_cannot_prove() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v.as_array().map(|a| a.len()), Some(0), "clean home: {v}");
 }
+
+mod common;

@@ -70,6 +70,11 @@ fn home_with(models: &str) -> TempDir {
     let home = TempDir::new().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/models.yaml"), models).unwrap();
+    // The home is seeded HERE, by the test (the bootstrap pair of ratified
+    // OQ-10), because the console no longer opens a home that does not exist:
+    // since the server split the store belongs to `devai demon`, and a client
+    // that finds no home says so instead of creating one (REQ-SRV-05 AC1).
+    Store::open(home.path()).unwrap();
     home
 }
 
@@ -98,6 +103,8 @@ fn path_with(drivers: &Path) -> String {
 }
 
 fn devai(home: &Path, drivers: &Path, args: &[&str]) -> Output {
+    let path = path_with(drivers);
+    common::ensure_server_with_env(home, &[("PATH", path.as_str())]);
     Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -573,3 +580,5 @@ fn the_console_mirror_prints_the_shared_operator_words() {
     assert!(text.contains("причина: нет кредитов"), "{text}");
     assert!(text.contains("свежесть: свежая проба"), "{text}");
 }
+
+mod common;

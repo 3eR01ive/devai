@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: {
     lanStatus: mocks.lanStatus,
     lanEnable: mocks.lanEnable,

@@ -28,6 +28,7 @@ vi.mock("vue-router", () => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: mocks,
   toUiError: (e: unknown) => e,
 }));

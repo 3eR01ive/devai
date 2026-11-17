@@ -18,13 +18,14 @@ use chrono::{Local, Utc};
 use devai_core::types::Task;
 use devai_store::config::UsagePolicy;
 use devai_store::{Store, UsageGroup, UsageQuery};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiResult};
 
 /// The declared budgets of the home, as a read reports them. `None` is «без
 /// лимита» — the surfaces spell that out (REQ-USG-04 AC3).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BudgetLimits {
     pub run: Option<u64>,
     pub task: Option<u64>,
@@ -119,7 +120,7 @@ fn day_bounds(now: chrono::DateTime<Utc>) -> (chrono::DateTime<Utc>, chrono::Dat
 }
 
 /// One run of a task with its spend — the card's run table.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RunUsageView {
     pub execution: String,
     pub role: String,
@@ -141,7 +142,7 @@ pub struct RunUsageView {
 /// model and the number of runs, the number of runs with an UNKNOWN spend,
 /// and the ONE sentence the card prints. With no limit the text is «без
 /// лимита» — never «0 из 0».
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskUsageView {
     pub task: String,
     pub task_name: String,
@@ -168,7 +169,7 @@ pub struct TaskUsageView {
 }
 
 /// One aggregation row of `usage.summary` (REQ-USG-03).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageBucketView {
     /// The group's key: the task id, the role slug or the model name. Empty
     /// for the totals row.
@@ -189,7 +190,7 @@ pub struct UsageBucketView {
 /// `usage.summary` — the ONE read operation of the spend (REQ-USG-03): sums
 /// and run counts by task / role / model over a day / week / month window.
 /// Read-only by construction: it touches no state and writes no row.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryView {
     /// `day` | `week` | `month` | `all`.
     pub period: String,
@@ -208,7 +209,7 @@ pub struct UsageSummaryView {
 /// The «на сколько хватит» forecast (REQ-USG-08 AC3/AC4): an ESTIMATE from
 /// the current pace, shown only when the period holds enough runs with a
 /// known spend. `available = false` carries the honest reason instead.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageForecastView {
     pub available: bool,
     /// The ONE sentence: the estimate with its marker, or «данных мало» with
@@ -221,7 +222,7 @@ pub struct UsageForecastView {
 /// The overall spend screen's single read (REQ-USG-08): today, this month,
 /// the top tasks by spend, the forecast and the day-gate note when the day
 /// budget stands exhausted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageOverviewView {
     pub day: UsageSummaryView,
     pub month: UsageSummaryView,

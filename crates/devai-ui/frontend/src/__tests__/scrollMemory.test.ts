@@ -30,6 +30,8 @@ vi.mock("../api", () => ({
   // Окно оператора: приглашение проводит своя страница, но в этом кейсе его нет.
   pageWatchesPairing: false,
   pairingShell: false,
+  // Окно (не телефон): машинные экраны доступны, поток идёт по IPC-адресу.
+  isRpcTransport: () => false,
 }));
 
 const VIEWPORT = 400;

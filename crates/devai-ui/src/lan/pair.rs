@@ -31,6 +31,8 @@
 // compiled everywhere so one test run guards both halves.
 #![allow(dead_code)]
 
+use schemars::JsonSchema;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -476,7 +478,7 @@ pub struct PairStore {
     path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, JsonSchema)]
 struct StoredPairing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     home: Option<String>,

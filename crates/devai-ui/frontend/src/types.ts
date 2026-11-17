@@ -1378,9 +1378,11 @@ export interface LanStatus {
 // Паритет с Rust-константами RPC_ENVELOPE_FIELDS закреплён cargo-тестом
 // `the_rpc_envelope_is_registered_and_mirrored`.
 
+/// Тело `POST /rpc`: операция по ИМЕНИ и её объявленные аргументы. Перечня
+/// команд у телефона нет — имя уходит серверу, он и решает (REQ-SRV-05 AC3).
 export interface RpcRequest {
-  command: string;
-  params: Record<string, unknown>;
+  op: string;
+  args: Record<string, unknown>;
 }
 
 export interface RpcResponse<T> {
