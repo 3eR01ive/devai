@@ -43,6 +43,30 @@ pub(crate) fn launch_failure_class(e: &devai_runtime::LaunchError) -> &'static s
     }
 }
 
+/// The refusal of a stop fact that carries no declared limit. Unreachable from
+/// the callers (they stop only when `limit_reached`, false for `None`), but a
+/// missing limit must never be written as «предел 0» (rework R4).
+fn missing_limit_refusal(view: &AttemptLimitView) -> ApiError {
+    ApiError::refused(
+        "corrupt_stop_fact",
+        format!(
+            "attempt-limit stop for role `{}` has no declared limit — nothing is stopped",
+            view.role
+        ),
+    )
+}
+
+/// The refusal when the limit is reached but the task already stands on a
+/// human question: the limit WAITS for that answer instead of adding a second
+/// question, and no state changes.
+fn waits_for_open_question(view: &AttemptLimitView) -> String {
+    format!(
+        "{} (роль `{}`): на задаче уже открыт вопрос человека — предел попыток ждёт его ответа, \
+         второй вопрос не задаётся",
+        view.line, view.role
+    )
+}
+
 impl Api {
     /// Close a failed engine run as FAILED(platform) and honour the declared
     /// «паркующие сразу» classes. The row closure is reported, not swallowed:
@@ -105,25 +129,10 @@ impl Api {
             .into_iter()
             .any(|q| q.status == QuestionStatus::Open);
         if open {
-            // The task already stands on a human question; the limit waits
-            // for it instead of adding a second one. No state change either.
-            return Ok(format!(
-                "{} (роль `{}`): на задаче уже открыт вопрос человека — предел попыток ждёт его \
-                 ответа, второй вопрос не задаётся",
-                view.line, view.role
-            ));
+            return Ok(waits_for_open_question(view));
         }
         let Some(limit) = view.limit else {
-            // Unreachable from the callers (they stop only when
-            // `limit_reached`, which is false for `None`), but a missing limit
-            // must never be written as «предел 0» (rework R4).
-            return Err(ApiError::refused(
-                "corrupt_stop_fact",
-                format!(
-                    "attempt-limit stop for role `{}` has no declared limit — nothing is stopped",
-                    view.role
-                ),
-            ));
+            return Err(missing_limit_refusal(view));
         };
         let process = self.process_policy()?;
         let question_id = new_id();

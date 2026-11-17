@@ -24,6 +24,9 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+# The two-client stream test reads the SSE body chunk by chunk, exactly as a
+# browser page does (`into_data_stream` + `next`).
+futures-util = { version = "0.3", default-features = false }
 devai-store.workspace = true
 # The runner arm's own token (`__supervise`) is used by the stop test as the
 # fact that proves a process is the platform's runner.

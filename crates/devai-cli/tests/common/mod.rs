@@ -50,6 +50,12 @@ pub fn ensure_server_with_env(home: &Path, vars: &[(&str, &str)]) {
         .arg("--actor")
         .arg("test-harness")
         .arg("demon")
+        // The server launches role runs through `runner_exe()`: an ambient
+        // `DEVAI_RUNNER` (an installed binary of another build) would make the
+        // server hand the role to a command set this tree does not have. The
+        // binary under test is the runner here, and the home/evidence doors are
+        // the test's own (ts/test-independence).
+        .env("DEVAI_RUNNER", env!("CARGO_BIN_EXE_devai"))
         .env_remove("DEVAI_HOME")
         .env_remove("DEVAI_CONFIG")
         .env_remove("DEVAI_EVIDENCE_DIR")

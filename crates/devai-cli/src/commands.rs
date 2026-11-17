@@ -1653,22 +1653,43 @@ fn wait_for_run(ctx: &Ctx, first_exec: &str, json: bool) -> Result<()> {
         .run_id
         .map(|r| r.to_string())
         .unwrap_or_else(|| row.id.to_string());
-    if let Some(view) = stored_outcome(ctx, &task_ref, &run_id) {
-        return render_run_outcome(&view, &run_id, json);
+    match stored_outcome(ctx, &task_ref, &run_id)? {
+        StoredOutcome::Settled(view) => render_run_outcome(&view, &run_id, json),
+        StoredOutcome::Absent => {
+            // No stored outcome: the runner stopped without finishing the chain
+            // (killed, refused, engine error). The rows carry the reason — show
+            // them.
+            report_unfinished_run(ctx, &task_ref, &run_id, json)
+        }
+        StoredOutcome::Damaged(reason) => bail!(
+            "run {run_id} stored an outcome that cannot be read ({reason}) — that is damaged \
+             evidence, not a run without an outcome"
+        ),
     }
-    // No stored outcome: the runner stopped without finishing the chain
-    // (killed, refused, engine error). The rows carry the reason — show them.
-    report_unfinished_run(ctx, &task_ref, &run_id, json)
 }
 
-/// The settled report the runner stored (`outcome.json`), when it is there and
-/// readable. A missing/unparsable file is `None` — the caller then reports
-/// from the rows instead of inventing an outcome.
-fn stored_outcome(ctx: &Ctx, task_ref: &str, run_id: &str) -> Option<devai_api::RunOutcome> {
+/// What the run's `outcome.json` says: the settled report, its honest ABSENCE,
+/// or the fact that a file is there and cannot be read. The three are different
+/// facts (rl/error-handling) — a damaged file must never be reported as «the
+/// runner stopped first», which would blame the run for a broken evidence file.
+enum StoredOutcome {
+    Settled(devai_api::RunOutcome),
+    Absent,
+    Damaged(String),
+}
+
+fn stored_outcome(ctx: &Ctx, task_ref: &str, run_id: &str) -> Result<StoredOutcome> {
     let path = devai_runtime::launch::run_evidence_dir(&ctx.api().home(), task_ref, run_id)
         .join(devai_runtime::launch::OUTCOME_FILE);
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoredOutcome::Absent),
+        Err(e) => return Ok(StoredOutcome::Damaged(format!("{}: {e}", path.display()))),
+    };
+    match serde_json::from_str(&text) {
+        Ok(view) => Ok(StoredOutcome::Settled(view)),
+        Err(e) => Ok(StoredOutcome::Damaged(format!("{}: {e}", path.display()))),
+    }
 }
 
 /// The runner is gone and left no `outcome.json`: list the run's executions

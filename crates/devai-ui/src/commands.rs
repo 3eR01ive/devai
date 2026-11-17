@@ -431,16 +431,24 @@ pub fn registry_operations(state: State<AppState>) -> Result<serde_json::Value, 
     Ok(state.api().api_registry()?)
 }
 
-/// Where the SERVER's event stream is, or `None` when no server is running
-/// (REQ-SRV-06). The window does not poll for progress and it does not read
-/// run files: it opens this address once and the server pushes snapshots.
-/// The address is the server's own published one — the window never guesses
-/// a port and never starts a server to have something to subscribe to.
+/// Where the SERVER's event stream is, or `None` when no server published a
+/// record, or the honest refusal when a record is there and cannot be read
+/// (REQ-SRV-06, rl/error-handling).
+///
+/// The window does not poll for progress and it does not read run files: it
+/// opens this address once and the server pushes snapshots. The address is the
+/// server's own published one — the window never guesses a port and never
+/// starts a server to have something to subscribe to. A damaged record is NOT
+/// «no server»: the client asks [`devai_client::server_info`], whose two
+/// refusals are different codes, and hands the damaged one to the screen.
 #[tauri::command]
-pub fn stream_url(state: State<AppState>) -> Option<String> {
+pub fn stream_url(state: State<AppState>) -> Result<Option<String>, UiError> {
     let info = state.session();
-    devai_client::discovery(std::path::Path::new(&info.home))
-        .map(|server| format!("http://{}/v1/events", server.addr))
+    match devai_client::server_info(std::path::Path::new(&info.home)) {
+        Ok(server) => Ok(Some(format!("http://{}/v1/events", server.addr))),
+        Err(e) if e.code().0 == devai_api::codes::NO_SERVER => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// THE platform door of the window: one published operation, by NAME, with

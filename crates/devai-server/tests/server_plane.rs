@@ -169,7 +169,18 @@ fn the_same_home_cannot_be_taken_by_a_second_server() {
     let second = Instance::acquire(dir.path()).unwrap();
     assert!(second.is_err(), "a second server must be refused");
     drop(first);
-    let third = Instance::acquire(dir.path()).unwrap();
+    // The guard is the kernel's: `close` releases it. This loop only absorbs
+    // the moment the release becomes visible to a NEW open file description on
+    // a machine running many test threads (observed once in ~70 full-suite
+    // runs); it is bounded, so a guard that is NOT released still fails here.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let third = loop {
+        let taken = Instance::acquire(dir.path()).unwrap();
+        if taken.is_ok() || std::time::Instant::now() >= deadline {
+            break taken;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert!(third.is_ok(), "the guard is released with the process");
 }
 
@@ -808,4 +819,223 @@ fn describe(event: &Option<StreamEvent>) -> String {
         Some(StreamEvent::Bye(_)) => "bye".to_string(),
         None => "end of stream".to_string(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// the same act twice, and two clients on ONE run (REQ-SRV-06/08)
+// ---------------------------------------------------------------------------
+
+/// A RUNNING row the server owns, without a live process (no signal is sent).
+/// Written AFTER the server opened: a row that exists before the start is
+/// provably dead and the server closes it at start (Q2).
+fn running_row(
+    dir: &std::path::Path,
+    task_id: devai_core::types::Id,
+) -> devai_core::types::RoleExecution {
+    let row = devai_core::types::RoleExecution {
+        id: devai_core::types::new_id(),
+        task_id,
+        role_slug: "stand-in".into(),
+        role_version: 1,
+        agent_name: Some("mock".into()),
+        status: devai_core::types::ExecutionStatus::Running,
+        inputs: Vec::new(),
+        summary: None,
+        error: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        workspace_revision: None,
+        attempt: 1,
+        parent_execution: None,
+        failure_class: None,
+        owner_pid: None,
+        owner_host: None,
+        owner_process_start: None,
+        bundle: None,
+        run_id: None,
+    };
+    devai_store::Store::open(dir)
+        .expect("the store the server owns")
+        .start_execution(&row)
+        .expect("the RUNNING row");
+    row
+}
+
+#[test]
+fn the_same_act_twice_through_the_server_writes_once() {
+    // REQ-SRV-08 AC2 + rl/idempotency: the server is the single write path and
+    // one act stays one row. A second `exec.cancel` is refused by the state it
+    // already wrote (`execution_not_running`) — it does not close the row a
+    // second time and does not replace the recorded cause.
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    let rt = runtime();
+    let task = create_task(&demon, "повтор акта");
+    let row = running_row(dir.path(), task.parse().expect("the created id"));
+
+    let exec_id = row.id.to_string();
+    let (_, first) = rt.block_on(call(
+        Arc::clone(&demon),
+        "exec.cancel",
+        serde_json::json!({ "exec_id": exec_id, "reason": "первая остановка" }),
+    ));
+    assert_eq!(first["ok"], true, "{first}");
+    let first_summary = first["data"]["summary"].as_str().unwrap().to_string();
+    assert_eq!(first["data"]["status"].as_str(), Some("CANCELLED"));
+
+    let (status, second) = rt.block_on(call(
+        Arc::clone(&demon),
+        "exec.cancel",
+        serde_json::json!({ "exec_id": exec_id, "reason": "вторая остановка" }),
+    ));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a domain refusal is a 200 round trip"
+    );
+    assert_eq!(second["ok"], false, "the repeat is refused: {second}");
+    assert_eq!(
+        second["error"]["code"].as_str(),
+        Some("execution_not_running"),
+        "the refusal names the state, not a generic error: {second}"
+    );
+
+    // The stored row is the FIRST act, unchanged: one author, one cause.
+    let (_, stored) = rt.block_on(call(
+        Arc::clone(&demon),
+        "exec.get",
+        serde_json::json!({ "exec_id": exec_id }),
+    ));
+    assert_eq!(
+        stored["data"]["summary"].as_str(),
+        Some(first_summary.as_str()),
+        "the second act wrote nothing: {stored}"
+    );
+    assert_eq!(
+        stored["data"]["status"].as_str(),
+        Some("CANCELLED"),
+        "the row stays closed by the first act"
+    );
+}
+
+/// The SSE blocks the phone's `EventSource` would see, split into
+/// `(event, data)` pairs. A block arrives whole in one chunk in this router.
+fn sse_snapshot_data(chunk: &str) -> Option<String> {
+    for block in chunk.split("\n\n") {
+        let mut event = None;
+        let mut data = None;
+        for line in block.lines() {
+            if let Some(value) = line.strip_prefix("event: ") {
+                event = Some(value.trim());
+            }
+            if let Some(value) = line.strip_prefix("data: ") {
+                data = Some(value.to_string());
+            }
+        }
+        if event == Some("snapshot") {
+            return data;
+        }
+    }
+    None
+}
+
+#[test]
+fn the_window_and_the_phone_see_the_same_live_stream_of_one_run() {
+    // Acceptance (г), ts/coverage-static: ONE run, TWO clients. The window
+    // subscribes on the server's local door; the phone opens the SAME server
+    // stream over HTTP and forwards what it receives. Both must show the same
+    // snapshot and the same progress — the run is the server's, not a
+    // client's.
+    use futures_util::StreamExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    home(dir.path());
+    let demon = Arc::new(Demon::open(dir.path(), "tester", Scope::Write).unwrap());
+    demon.watch_home().expect("the home watcher starts");
+    let rt = runtime();
+    let task = create_task(&demon, "один прогон на двух экранах");
+
+    // The window: the local subscription of the same task.
+    let mut window = Subscription::open(Arc::clone(&demon), Some(task.clone()));
+    // The phone: the SAME stream through the HTTP door the page opens.
+    let request = Request::builder()
+        .uri(format!("/v1/events?task={task}"))
+        .body(Body::empty())
+        .expect("a request");
+    let response = rt
+        .block_on(async {
+            devai_server::router(Arc::clone(&demon))
+                .oneshot(request)
+                .await
+        })
+        .expect("the router answers");
+    assert!(response.status().is_success(), "the stream door is open");
+    let mut phone = response.into_body().into_data_stream();
+
+    // Both doors deliver the CURRENT picture at once, without any write.
+    let window_hello = rt.block_on(async { window.next().await });
+    assert!(
+        matches!(window_hello, Some(StreamEvent::Hello(_))),
+        "the window's door greets first"
+    );
+    let window_first = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(20), window.next())
+            .await
+            .expect("the window receives its opening snapshot")
+    });
+    let window_snapshot = match window_first {
+        Some(StreamEvent::Snapshot(snapshot)) => {
+            serde_json::to_value(snapshot).expect("the snapshot is data")
+        }
+        other => panic!("the window got {}", describe(&other)),
+    };
+
+    let phone_first = rt.block_on(async {
+        let mut buf = String::new();
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(20), phone.next())
+                .await
+                .expect("the phone's stream speaks")
+                .expect("the phone's body has bytes")
+                .expect("the chunk reads");
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            if let Some(data) = sse_snapshot_data(&buf) {
+                break data;
+            }
+        }
+    });
+    let phone_snapshot: serde_json::Value =
+        serde_json::from_str(&phone_first).expect("the phone receives the same JSON snapshot");
+
+    // What the two screens DRAW: the same run, the same position on the
+    // path, the same running work and the same allowed operations. Timestamps
+    // (`at`, `progress.snapshot_at`) are excluded on purpose: they say WHEN a
+    // read happened, not what the client shows, and the two doors may open a
+    // moment apart.
+    let stable = |snapshot: &serde_json::Value| {
+        let progress = &snapshot["progress"];
+        serde_json::json!({
+            "task": snapshot["task"],
+            "task_id": progress["task"]["id"],
+            "state": progress["task"]["state"],
+            "pipeline": progress["pipeline"],
+            "running": progress["running_executions"],
+            "allowed": progress["allowed_operations"],
+        })
+    };
+    assert!(
+        window_snapshot["at"].as_i64().unwrap_or(0) > 0
+            && phone_snapshot["at"].as_i64().unwrap_or(0) > 0,
+        "both doors stamped the picture from the server"
+    );
+    assert_eq!(
+        stable(&window_snapshot),
+        stable(&phone_snapshot),
+        "the window and the phone draw the same run, position and progress"
+    );
+    assert_eq!(
+        window_snapshot["task"].as_str(),
+        Some(task.as_str()),
+        "both subscriptions are about the same task"
+    );
 }

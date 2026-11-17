@@ -584,19 +584,8 @@ impl Api {
         // счётчик попыток читают ОДНУ историю запусков (REQ-LV-05, REQ-AL-02).
         let executions = self.store.list_executions(Some(t.id))?;
         let running_executions = running_views(&executions, Utc::now());
-        let events = self.store.events(t.id, None)?;
-        // REQ-AL-07: the counter is part of the status read, not a separate
-        // command — the same derivation the stop rule uses, over the history
-        // this read already holds. No carrier report → no series, so the
-        // counter does not read bodies that cannot move it.
-        let convergence = self.attempt_convergence(&t, &artifacts, &executions);
-        let attempt_limit =
-            self.attempt_limit_view_in(&t, &process, &executions, &events, convergence.as_ref())?;
-        // REQ-PK-01/02: why the task stands and which launch did not happen —
-        // two facts folded from the SAME history read, their words resolved
-        // from the declaration (REQ-PK-03). Nothing is written: a status read
-        // leaves the task row and the event log untouched (REQ-PK-07 AC2).
-        let (stop, launch_failure) = self.task_stop_facts(&t, &questions, &self.park_reasons()?)?;
+        let (attempt_limit, stop, launch_failure) =
+            self.status_history_facts(&t, &process, &artifacts, &executions, &questions)?;
         let quality_gate = self.status_quality_gate(&process, &t, &artifacts)?;
         // REQ-NM-01: the artifact rows carry their finished human label, so
         // every consumer prints «название · vN» instead of the kind token.
@@ -604,21 +593,38 @@ impl Api {
         Ok(StatusView {
             task: t,
             allowed_operations: ops,
-            current_artifacts: artifacts
-                .into_iter()
-                .filter(|a| a.status == ArtifactStatus::Current)
-                .map(|a| artifact_view(&labels, &a))
-                .collect(),
-            open_questions: questions
-                .into_iter()
-                .filter(|q| q.status == QuestionStatus::Open)
-                .collect(),
+            current_artifacts: current_artifact_views(&labels, artifacts),
+            open_questions: open_questions(questions),
             attempt_limit,
             quality_gate,
             running_executions,
             stop,
             launch_failure,
         })
+    }
+
+    /// The history-derived facts of one status read: the attempt counter, WHY
+    /// the task stands and which launch did not happen — folded from the SAME
+    /// rows this read already holds (REQ-AL-07, REQ-PK-01/02/03). A read writes
+    /// nothing: the task row and the event log stay untouched (REQ-PK-07 AC2).
+    fn status_history_facts(
+        &self,
+        t: &Task,
+        process: &devai_store::config::ProcessPolicy,
+        artifacts: &[Artifact],
+        executions: &[RoleExecution],
+        questions: &[Question],
+    ) -> ApiResult<(
+        Option<AttemptLimitView>,
+        Option<StopView>,
+        Option<LaunchFailureView>,
+    )> {
+        let events = self.store.events(t.id, None)?;
+        let convergence = self.attempt_convergence(t, artifacts, executions);
+        let attempt_limit =
+            self.attempt_limit_view_in(t, process, executions, &events, convergence.as_ref())?;
+        let (stop, launch_failure) = self.task_stop_facts(t, questions, &self.park_reasons()?)?;
+        Ok((attempt_limit, stop, launch_failure))
     }
 
     /// REQ-QG-08: the QA gate's public availability travels WITH the status
@@ -768,27 +774,38 @@ impl Api {
             }
         }
         for key in used {
-            let Some((name, version)) = key.rsplit_once('@') else {
-                continue;
-            };
-            let Ok(version) = version.parse::<u32>() else {
-                continue;
-            };
-            let Some((_, _, schema)) = stored.iter().find(|(n, v, _)| n == name && *v == version)
-            else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(schema) else {
-                continue;
-            };
-            graph.contracts.push(devai_core::graph::GraphContract {
-                key: key.clone(),
-                name: name.to_string(),
-                version,
-                schema: value,
-            });
+            Self::attach_contract(&stored, &key, graph);
         }
         Ok(())
+    }
+
+    /// One used contract, resolved to its STORED schema and attached to the graph:
+    /// an unreadable key/version/schema row is skipped (the node keeps its
+    /// contract NAME; the schema is evidence, not the identity).
+    fn attach_contract(
+        stored: &[(String, u32, String)],
+        key: &str,
+        graph: &mut devai_core::graph::RoleGraph,
+    ) {
+        let Some((name, version)) = key.rsplit_once('@') else {
+            return;
+        };
+        let Ok(version) = version.parse::<u32>() else {
+            return;
+        };
+        let Some((_, _, schema)) = stored.iter().find(|(n, v, _)| n == name && *v == version)
+        else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(schema) else {
+            return;
+        };
+        graph.contracts.push(devai_core::graph::GraphContract {
+            key: key.to_string(),
+            name: name.to_string(),
+            version,
+            schema: value,
+        });
     }
 
     /// The task's latest stored agent failure with its series — the ONE
@@ -887,40 +904,60 @@ impl Api {
     ) -> ActiveRow {
         let (t, prepared) = &facts[&e.task_id];
         let live = observe_owner(e);
-        let terminal = t.state.is_terminal();
+        let (stale, stale_terminal_task, stale_dead_owner) = Self::staleness_facts(t, live);
         // A live quality audit at the QA gate is a PROCESS, not a human wait
         // (REQ-QG-09 AC3): the active row carries the platform's words.
-        let note = audit_note(process, t, e);
         let (branch, worktree) = worktree_link(*prepared, e.task_id, &self.home);
-        let role_name = roles
-            .get(&e.role_slug)
-            .cloned()
-            .unwrap_or_else(|| e.role_slug.clone());
+        let role_display = Self::role_display(roles, e);
         ActiveRow {
             id: e.id.to_string(),
             task_id: e.task_id.to_string(),
-            // REQ-NM-01 AC1: the human signboard is what the list prints; the
-            // short id rides beside it, muted, for reconciliation.
+            // REQ-NM-01 AC1: the signboard is what the list prints.
             task_display: t.display_sign(),
             role: format!("{}@{}", e.role_slug, e.role_version),
-            role_display: format!("{role_name} · v{}", e.role_version),
+            role_display,
             role_slug: e.role_slug.clone(),
             role_version: e.role_version,
             agent_name: e.agent_name.clone(),
             started_at: e.started_at,
             elapsed_seconds: (now - e.started_at).num_seconds().max(0),
             state: t.state.as_str().to_string(),
-            stale: terminal || live == liveness::Liveness::Dead,
-            stale_terminal_task: terminal,
-            stale_dead_owner: live == liveness::Liveness::Dead,
+            stale,
+            stale_terminal_task,
+            stale_dead_owner,
             owner_pid: e.owner_pid,
             owner_host: e.owner_host.clone(),
             owner_liveness: live.as_str().to_string(),
             liveness_line: liveness_line(live).to_string(),
             branch,
             worktree,
-            note,
+            note: audit_note(process, t, e),
         }
+    }
+
+    /// «Человеческое имя роли · vN» for one active row; an unknown slug
+    /// prints the slug itself — never an empty cell.
+    fn role_display(
+        roles: &std::collections::BTreeMap<String, String>,
+        e: &RoleExecution,
+    ) -> String {
+        let name = roles
+            .get(&e.role_slug)
+            .cloned()
+            .unwrap_or_else(|| e.role_slug.clone());
+        format!("{name} · v{}", e.role_version)
+    }
+
+    /// The three staleness facts of one active row: a finished task or a provably
+    /// dead owner is stale, and each cause is its own flag (the row says WHY it is
+    /// not live, REQ-ACT).
+    fn staleness_facts(t: &Task, live: liveness::Liveness) -> (bool, bool, bool) {
+        let terminal = t.state.is_terminal();
+        (
+            terminal || live == liveness::Liveness::Dead,
+            terminal,
+            live == liveness::Liveness::Dead,
+        )
     }
 
     /// The quality report the human signs at the QA gate — full machine body
@@ -1803,6 +1840,28 @@ fn short_hint(id: &Id) -> String {
     // Single source for the display width + rationale (R1 QA no-magic:
     // the width is devai_core's, not a duplicated literal).
     devai_core::types::short_id(id)
+}
+
+/// The CURRENT artifacts of a task, with their label resolved ONCE for the
+/// whole status read (a label is display, not a domain fact).
+fn current_artifact_views(
+    labels: &devai_store::config::ArtifactLabels,
+    artifacts: Vec<Artifact>,
+) -> Vec<ArtifactView> {
+    artifacts
+        .iter()
+        .filter(|a| a.status == ArtifactStatus::Current)
+        .map(|a| artifact_view(labels, a))
+        .collect()
+}
+
+/// The OPEN questions of a task: the status read shows what still waits for a
+/// human, not the answered history.
+fn open_questions(questions: Vec<Question>) -> Vec<Question> {
+    questions
+        .into_iter()
+        .filter(|q| q.status == QuestionStatus::Open)
+        .collect()
 }
 
 /// The ONE artifact label rule: `«человеческое название вида · vN»`, built

@@ -54,14 +54,12 @@ function scheduleReconnect(): void {
   }, RECONNECT_MS);
 }
 
-/// Адрес потока: сервер публикует его сам. `null` — сервера нет.
+/// Адрес потока: сервер публикует его сам. `null` — сервера нет (записи нет);
+/// испорченная запись сервера бросает ошибку — это ДРУГОЙ факт, и экран
+/// показывает его, а не «потока нет» (rl/error-handling).
 async function streamBase(): Promise<string | null> {
   if (isRpcTransport()) return "./events";
-  try {
-    return await invoke<string | null>("stream_url");
-  } catch {
-    return null;
-  }
+  return await invoke<string | null>("stream_url");
 }
 
 async function connect(): Promise<void> {
@@ -71,7 +69,17 @@ async function connect(): Promise<void> {
     streamState.value = "off";
     return;
   }
-  const base = await streamBase();
+  let base: string | null;
+  try {
+    base = await streamBase();
+  } catch (e) {
+    // Запись сервера есть, но не читается: честный разрыв с причиной, а не
+    // пустой поток, будто сервера нет.
+    streamState.value = "broken";
+    streamBreak.value = toUiError(e);
+    scheduleReconnect();
+    return;
+  }
   if (!base) {
     streamState.value = "off";
     streamBreak.value = null;

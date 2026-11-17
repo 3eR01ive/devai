@@ -45,16 +45,14 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub use devai_api::discovery::ServerInfo;
 
-/// Read the discovery record of a home, if a server published one.
-pub fn discovery(home: &Path) -> Option<ServerInfo> {
-    match discovery::discover(home) {
-        Discovery::Found(info) => Some(*info),
-        _ => None,
-    }
-}
-
 /// The server published for this home — or the honest refusal: no server, or a
 /// record that cannot be read (two facts, two codes).
+///
+/// This is the ONLY door that answers «is a server published for this home?».
+/// There is deliberately no `Option` shortcut: it would collapse a damaged
+/// record into «no server», and a window that did so would draw an absent
+/// server where the truth is a file the operator must repair
+/// (rl/error-handling).
 pub fn server_info(home: &Path) -> ApiResult<ServerInfo> {
     match discovery::discover(home) {
         Discovery::Found(info) => Ok(*info),

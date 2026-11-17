@@ -818,58 +818,19 @@ impl Api {
             WorkflowOp::Start => {
                 self.run_op(id, |t, _a| workflow::start(p, t, &self.actor, Utc::now()))
             }
-            WorkflowOp::Review { verdict, summary } => self.run_op(id, move |t, _a| {
-                if verdict == Verdict::Approved {
-                    workflow::review_recorded(
-                        p,
-                        t,
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                } else {
-                    // Отказ ревью — вопрос человеку, а не следующий круг.
-                    workflow::park_review_rejection(
-                        p,
-                        t,
-                        new_id(),
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                }
-            }),
+            WorkflowOp::Review { verdict, summary } => self.op_review(id, verdict, summary),
             WorkflowOp::Approve { rationale } => self.op_approve(id, rationale),
             WorkflowOp::Reject { rationale } => self.run_op(id, move |t, _a| {
                 workflow::reject_requirements(p, t, rationale.as_deref(), &self.actor, Utc::now())
             }),
             WorkflowOp::Accept { rationale } => self.op_accept(id, rationale),
-            WorkflowOp::Return { rationale } => self.run_op(id, move |t, a| {
-                workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
-            }),
-            WorkflowOp::Rewind { to, reason } => self.run_op(id, move |t, a| {
-                let target = TaskState::parse(&to)
-                    .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
-                workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
-            }),
+            WorkflowOp::Return { rationale } => self.op_return(id, rationale),
+            WorkflowOp::Rewind { to, reason } => self.op_rewind(id, to, reason),
             WorkflowOp::Restate {
                 title,
                 description,
                 reason,
-            } => self.run_op(id, move |t, a| {
-                workflow::restate(
-                    p,
-                    t,
-                    title.as_deref(),
-                    description.as_deref(),
-                    &reason,
-                    a,
-                    &self.actor,
-                    Utc::now(),
-                )
-            }),
+            } => self.op_restate(id, title, description, reason),
             WorkflowOp::Pause { reason } => self.run_op(id, move |t, _a| {
                 workflow::pause(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
@@ -884,6 +845,87 @@ impl Api {
                 workflow::fail(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
         }
+    }
+
+    /// REVIEW: an approval is the reviewed verdict, a rejection PARKS the task
+    /// with a question to the human instead of starting another round.
+    fn op_review(
+        &self,
+        id: &str,
+        verdict: Verdict,
+        summary: Option<String>,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, _a| {
+            if verdict == Verdict::Approved {
+                workflow::review_recorded(
+                    p,
+                    t,
+                    verdict,
+                    summary.as_deref(),
+                    &self.actor,
+                    Utc::now(),
+                )
+            } else {
+                workflow::park_review_rejection(
+                    p,
+                    t,
+                    new_id(),
+                    verdict,
+                    summary.as_deref(),
+                    &self.actor,
+                    Utc::now(),
+                )
+            }
+        })
+    }
+
+    /// RETURN: back to rework, remembering WHY — the reason is the row the
+    /// next round reads, so it is a required part of the command.
+    fn op_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+        })
+    }
+
+    /// REWIND: a named stage, parsed at the boundary; an unknown stage is the
+    /// core's own guard refusal, never a silent no-op.
+    fn op_rewind(&self, id: &str, to: String, reason: String) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            let target = TaskState::parse(&to)
+                .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
+            workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
+        })
+    }
+
+    /// RESTATE: the human rewrites the statement (title/description) and says
+    /// why; the previous text stays in the event rows.
+    fn op_restate(
+        &self,
+        id: &str,
+        title: Option<String>,
+        description: Option<String>,
+        reason: String,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::restate(
+                p,
+                t,
+                title.as_deref(),
+                description.as_deref(),
+                &reason,
+                a,
+                &self.actor,
+                Utc::now(),
+            )
+        })
     }
 
     /// APPROVAL: the gate reads the CURRENT spec exactly as the old closure
@@ -1291,15 +1333,7 @@ impl Api {
                 ),
             )),
             Ok(LaunchOutcome::Refused { reason }) => {
-                // REQ-AL-05: a refusal that came WITH a park (the attempt
-                // limit stopped the task) is the stop itself, not a failed
-                // launch — counting it here would speak a second language
-                // about one event and could reach the consecutive brake.
-                let now = self.store.get_task(&task.id.to_string())?;
-                if now.state != task.state && now.state.is_hold() {
-                    return Ok(answer(None, RunLaunch::Refused, Some(reason)));
-                }
-                self.record_launch_failure(task, failure_class::PLATFORM, &reason)?;
+                self.record_refusal(task, &reason)?;
                 Ok(answer(None, RunLaunch::Refused, Some(reason)))
             }
             Err(e) => {
@@ -1314,6 +1348,18 @@ impl Api {
                 ))
             }
         }
+    }
+
+    /// A refusal from the launcher, recorded or NOT: a refusal that came WITH
+    /// a park (the attempt limit stopped the task) is the stop itself, not a
+    /// failed launch — counting it here would speak a second language about
+    /// one event and could reach the consecutive brake (REQ-AL-05).
+    fn record_refusal(&self, task: &Task, reason: &str) -> ApiResult<()> {
+        let now = self.store.get_task(&task.id.to_string())?;
+        if now.state != task.state && now.state.is_hold() {
+            return Ok(());
+        }
+        self.record_launch_failure(task, failure_class::PLATFORM, reason)
     }
 
     /// The one launch request this call describes: the home, the task, the run
@@ -1761,38 +1807,49 @@ impl Api {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         if verdict.eq_ignore_ascii_case("QUESTIONS") {
-            let text = workflow::statement_questions_text(&body);
-            let q = Question {
-                id: new_id(),
-                task_id: task.id,
-                execution_id: a.execution_id,
-                text,
-                context: body
-                    .get("human_paragraph")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                options: vec![],
-                blocking: true,
-                status: QuestionStatus::Open,
-                answer: None,
-                answered_by: None,
-                answered_at: None,
-                created_at: Utc::now(),
-            };
-            self.store.create_question(&q)?;
-            let process = self.process_policy()?;
-            let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
-            self.store.commit(task.lock_version, &m)?;
-            return Ok(AdvanceOutcome {
-                from: task.state,
-                to: m.task.state,
-                rework_gate: false,
-            });
+            return self.statement_question(task, a, &body);
         }
         let process = self.process_policy()?;
         let m = workflow::statement_approved(&process, task, &self.actor, Utc::now())?;
         self.store.commit(task.lock_version, &m)?;
         self.autostart_if_role_state(&m.task);
+        Ok(AdvanceOutcome {
+            from: task.state,
+            to: m.task.state,
+            rework_gate: false,
+        })
+    }
+
+    /// The checker said QUESTIONS: those questions (not the transition) are
+    /// what the human owes, so the task is parked with them as ONE blocking
+    /// question built from the stored body.
+    fn statement_question(
+        &self,
+        task: &Task,
+        a: &Artifact,
+        body: &serde_json::Value,
+    ) -> ApiResult<AdvanceOutcome> {
+        let q = Question {
+            id: new_id(),
+            task_id: task.id,
+            execution_id: a.execution_id,
+            text: workflow::statement_questions_text(body),
+            context: body
+                .get("human_paragraph")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            options: vec![],
+            blocking: true,
+            status: QuestionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_at: None,
+            created_at: Utc::now(),
+        };
+        self.store.create_question(&q)?;
+        let process = self.process_policy()?;
+        let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
+        self.store.commit(task.lock_version, &m)?;
         Ok(AdvanceOutcome {
             from: task.state,
             to: m.task.state,
@@ -2211,17 +2268,7 @@ impl Api {
     /// (a merge is a repository act, not a workflow transition).
     pub fn task_merge_run(&self, req: TaskMergeReq) -> ApiResult<MergeResult> {
         let task = self.store.resolve_task(&req.id_prefix)?;
-        let repo = match req.workspace.as_deref() {
-            Some(path) => PathBuf::from(path),
-            None => std::env::current_dir().map_err(|e| {
-                ApiError::refused(
-                    "io",
-                    format!(
-                        "сервер не знает рабочий каталог для влития: {e} — назовите `workspace`"
-                    ),
-                )
-            })?,
-        };
+        let repo = self.merge_repo(req.workspace.as_deref())?;
         if !devai_runtime::worktree::is_git_repo(&repo) {
             return Err(ApiError::refused(
                 "not_a_git_repo",
@@ -2252,6 +2299,21 @@ impl Api {
             head_before,
             head_after,
             rationale: req.rationale,
+        })
+    }
+
+    /// The repository a merge runs in: the caller's named workspace, else THIS
+    /// server process's directory. A server that cannot name one refuses
+    /// instead of merging into a guessed tree.
+    fn merge_repo(&self, workspace: Option<&str>) -> ApiResult<PathBuf> {
+        if let Some(path) = workspace {
+            return Ok(PathBuf::from(path));
+        }
+        std::env::current_dir().map_err(|e| {
+            ApiError::refused(
+                "io",
+                format!("сервер не знает рабочий каталог для влития: {e} — назовите `workspace`"),
+            )
         })
     }
 
@@ -2538,52 +2600,80 @@ impl Api {
             ));
         }
         let task = self.store.get_task(&q.task_id.to_string())?;
+        // A STOP question (attempt limit, token budget, a rejected review) has
+        // its own act: it is recorded as a decision and acted on, not answered
+        // like an ordinary question.
+        if let Some(outcome) = self.stop_question_answer(&q, &task, text)? {
+            return Ok(outcome);
+        }
+        self.answer_plain_question(&q, &task, text)
+    }
+
+    /// The answer to a STOP question, if this question is one: the attempt
+    /// limit (REQ-AL-06), the token budget (REQ-USG-06) or the «new round after
+    /// a rejected review» gate. `None` means it is an ordinary question.
+    fn stop_question_answer(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<Option<AnsweredOutcome>> {
         // REQ-AL-06: the answer to the attempt-limit question is the ONLY
         // reset of the counter. It is read from the STORED trip event (not
         // from the question text), resolved to one of the two stored options,
-        // recorded as a decision row and acted on — «продолжить» resumes the
-        // remembered stage, «остановить» leaves the task in human custody.
-        if let Some(trip) = self.attempt_limit_trip(&task, q.id)? {
-            return self.answer_attempt_limit(&q, &task, text, &trip);
+        // recorded as a decision row and acted on.
+        if let Some(trip) = self.attempt_limit_trip(task, q.id)? {
+            return Ok(Some(self.answer_attempt_limit(q, task, text, &trip)?));
         }
-        // REQ-USG-06: the answer to a TOKEN-BUDGET stop. «Поднять до N» is a
-        // stored decision that raises the task budget (the only way a budget
-        // ever rises) and resumes the task; «остановиться» leaves the task in
-        // human custody with the decision recorded.
-        if let Some(trip) = self.usage_budget_trip(&task, q.id)? {
-            return self.answer_usage_budget(&q, &task, text, &trip);
+        // REQ-USG-06: «поднять до N» is a stored decision that raises the task
+        // budget (the only way a budget ever rises); «остановиться» leaves the
+        // task in human custody with the decision recorded.
+        if let Some(trip) = self.usage_budget_trip(task, q.id)? {
+            return Ok(Some(self.answer_usage_budget(q, task, text, &trip)?));
         }
-        // Вопрос «начинать ли новый круг после отказа ревью»: «остановить»
-        // уводит дело в удержание у человека, «продолжить» идёт обычным путём
-        // (снять удержание, вернуть в ANALYSIS, автозапуск).
-        if self.review_return_gate(&task, q.id)? {
-            if attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP) {
-                let process = self.process_policy()?;
-                let m = workflow::answer_review_return_stop(
-                    &process,
-                    &task,
-                    q.id,
-                    &self.actor,
-                    Utc::now(),
-                )?;
-                self.store
-                    .answer_question(q.id, text, &self.actor, Utc::now())?;
-                self.store.commit(task.lock_version, &m)?;
-                return Ok(AnsweredOutcome {
-                    question_id: q.id,
-                    from_state: task.state,
-                    to_state: m.task.state,
-                });
-            }
+        // «начинать ли новый круг после отказа ревью»: «остановить» уводит
+        // дело в удержание, «продолжить» идёт обычным путём.
+        if self.review_return_gate(task, q.id)?
+            && attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP)
+        {
+            return Ok(Some(self.answer_review_return_stop(q, task, text)?));
         }
+        Ok(None)
+    }
+
+    /// «Остановить» на вопросе о новом круге: ответ записан, удержание
+    /// поставлено, задача осталась у человека.
+    fn answer_review_return_stop(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<AnsweredOutcome> {
+        let process = self.process_policy()?;
+        let m = workflow::answer_review_return_stop(&process, task, q.id, &self.actor, Utc::now())?;
+        self.store
+            .answer_question(q.id, text, &self.actor, Utc::now())?;
+        self.store.commit(task.lock_version, &m)?;
+        Ok(AnsweredOutcome {
+            question_id: q.id,
+            from_state: task.state,
+            to_state: m.task.state,
+        })
+    }
+
+    /// An ordinary question: the answer is stored, the hold is released, and
+    /// an answer given to a STATEMENT question becomes part of the statement.
+    fn answer_plain_question(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<AnsweredOutcome> {
         self.store
             .answer_question(q.id, text, &self.actor, Utc::now())?;
         let process = self.process_policy()?;
-        let mut m = workflow::answer_question(&process, &task, q.id, &self.actor, Utc::now())?;
-        // Ответ на вопрос ПОСТАНОВКИ становится частью постановки: иначе
-        // проверяющий снова видит тот же текст и спрашивает то же самое
-        // (прецедент 01a1df87 — пять одинаковых кругов по одному сценарию).
-        Self::absorb_answer_into_statement(&mut m, &task, &q, text);
+        let mut m = workflow::answer_question(&process, task, q.id, &self.actor, Utc::now())?;
+        Self::absorb_answer_into_statement(&mut m, task, q, text);
         self.store.commit(task.lock_version, &m)?;
         // REQ-AR-11: the answer releases the hold and returns the task to the
         // stage that asked — a role state, so the platform starts that run
@@ -2684,20 +2774,7 @@ impl Api {
         // The accepted words and the question's stored options are ONE
         // dictionary (`attempt_limit_answer`): the answer is data, not a
         // sentence the operator has to phrase perfectly.
-        let Some(choice) = attempt_limit_answer::parse(text) else {
-            let stored = attempt_limit_answer::ALL
-                .iter()
-                .map(|option| format!("`{option}`"))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            return Err(ApiError::refused(
-                "bad_request",
-                format!(
-                    "question {} takes one of its stored options: {stored} (got `{}`)",
-                    q.id, text
-                ),
-            ));
-        };
+        let choice = self.attempt_choice(q, text)?;
         // A corrupt trip event must NOT be read as an empty role and zero
         // attempts: the recorded decision would then lie (rework RL/R4).
         let trip = AttemptTrip::parse(trip)?;
@@ -2718,6 +2795,26 @@ impl Api {
             from_state: task.state,
             to_state: m.task.state,
         })
+    }
+
+    /// The stored option the answer names, or the refusal that LISTS the
+    /// options — a free-text answer is not accepted silently.
+    fn attempt_choice(&self, q: &Question, text: &str) -> ApiResult<&'static str> {
+        let Some(choice) = attempt_limit_answer::parse(text) else {
+            let stored = attempt_limit_answer::ALL
+                .iter()
+                .map(|option| format!("`{option}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(ApiError::refused(
+                "bad_request",
+                format!(
+                    "question {} takes one of its stored options: {stored} (got `{}`)",
+                    q.id, text
+                ),
+            ));
+        };
+        Ok(choice)
     }
 
     /// The decision row the answer leaves behind: who, when, role, attempts,

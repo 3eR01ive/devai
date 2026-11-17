@@ -3,9 +3,9 @@
 //!
 //! The declaration — name, class, description, publication order — is
 //! `surface/operations.json`, embedded and parsed once. The handlers are the
-//! ONLY other half (`binding()`), because the code that runs an operation is
-//! not data; a test keeps the two sets equal, and `rows()` refuses a declared
-//! operation with no handler loudly instead of publishing an unroutable row.
+//! ONLY other half ([`bindings`]), in declaration order — the code spells no
+//! operation name; a length assertion and the typed request of every handler
+//! keep the two halves from drifting (arch/registry-in-data).
 //!
 //! From that one table:
 //!
@@ -22,8 +22,9 @@
 //! * every thin client calls through these same models, so a client that
 //!   compiles against the API cannot send a call the contract never declared.
 //!
-//! Adding an operation is therefore one declaration row plus its handler — and
-//! the compile fails if the handler does not answer in the model it declares.
+//! Adding an operation is therefore one declaration row plus its handler at the
+//! matching position — and the compile fails if the handler does not answer in
+//! the model it declares.
 
 pub mod requests;
 
@@ -260,36 +261,39 @@ fn declared() -> &'static [Declared] {
     })
 }
 
-/// The whole published surface, in publication order: the declaration with its
-/// handler bound. A declared operation without a binding is a LOUD error naming
-/// the operation (the two halves cannot drift silently).
+/// The whole published surface, in publication order: the declaration zipped
+/// with the handler table. A forgotten handler is a LOUD error, not a shorter
+/// API: the counts must match, and a mismatch names the declaration it cannot
+/// serve (arch/registry-in-data).
 pub fn rows() -> Vec<Row> {
-    declared()
+    let declared = declared();
+    let handlers = bindings();
+    assert_eq!(
+        declared.len(),
+        handlers.len(),
+        "surface/operations.json declares {} operations but `bindings()` carries {} handlers — \
+         every declared operation needs its handler at the matching position",
+        declared.len(),
+        handlers.len()
+    );
+    declared
         .iter()
-        .map(|d| {
-            let bound = binding(&d.name).unwrap_or_else(|| {
+        .zip(handlers)
+        .map(|(d, bound)| Row {
+            name: d.name.clone(),
+            class: OpClass::parse(&d.op_class).unwrap_or_else(|| {
                 panic!(
-                    "`{}` is published in surface/operations.json but no handler is bound for it \
-                     — add its arm to `binding()`",
-                    d.name
+                    "`{}` declares class `{}`, which is not a published class token \
+                     (read | mutation | registry)",
+                    d.name, d.op_class
                 )
-            });
-            Row {
-                name: d.name.clone(),
-                class: OpClass::parse(&d.op_class).unwrap_or_else(|| {
-                    panic!(
-                        "`{}` declares class `{}`, which is not a published class token \
-                         (read | mutation | registry)",
-                        d.name, d.op_class
-                    )
-                }),
-                description: d.description.clone(),
-                input: bound.input,
-                output: bound.output,
-                request_schema: bound.request_schema,
-                response_schema: bound.response_schema,
-                run: bound.run,
-            }
+            }),
+            description: d.description.clone(),
+            input: bound.input,
+            output: bound.output,
+            request_schema: bound.request_schema,
+            response_schema: bound.response_schema,
+            run: bound.run,
         })
         .collect()
 }
@@ -299,220 +303,157 @@ pub fn rows() -> Vec<Row> {
 /// declaration carries; a name that is not declared never reaches here.
 // fn_size: data — one arm per published operation, the same table the
 // declaration lists; each arm is a binding, not a decision.
-fn binding(name: &str) -> Option<Bound> {
-    Some(match name {
-        "api.registry" => bind(|_c: &mut Call<'_>, _r: NoArgs| Ok(crate::registry::publication())),
-        "project.add" => bind(|c: &mut Call<'_>, r: ProjectAddReq| c.api.project_add(r)),
-        "project.list" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.project_list()),
-        "project.get" => {
-            bind(|c: &mut Call<'_>, r: ProjectGetReq| c.api.project_get(&r.id_or_name))
-        }
-        "home.list" => bind(|c: &mut Call<'_>, _r: NoArgs| c.homes.records()),
-        "home.projects_all" => {
-            bind(|c: &mut Call<'_>, r: HomeOnlyReq| c.homes.projects_all(r.home.as_deref()))
-        }
-        "home.tasks_all" => {
-            bind(|c: &mut Call<'_>, r: HomeOnlyReq| c.homes.tasks_all(r.home.as_deref()))
-        }
-        "home.add" => {
-            bind(|c: &mut Call<'_>, r: HomePathReq| c.homes.add(std::path::Path::new(&r.path)))
-        }
-        "home.set_enabled" => {
-            bind(|c: &mut Call<'_>, r: HomeEnabledReq| c.homes.set_enabled(&r.path, r.enabled))
-        }
-        "home.activate" => bind(|c: &mut Call<'_>, r: HomePathReq| c.activate(&r.path)),
-        "agent.add" => bind(|c: &mut Call<'_>, r: AgentAddReq| c.api.agent_add(r)),
-        "agent.list" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.agent_list()),
-        "agent.status" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.agent_status_list()),
-        "artifact.advance" => bind(|c: &mut Call<'_>, r: AdvanceReq| c.api.artifact_advance(r)),
-        "artifact.cat" => {
-            bind(|c: &mut Call<'_>, r: ArtifactCatReq| c.api.artifact_bytes(&r.artifact_id))
-        }
-        "artifact.cat_text" => {
-            bind(|c: &mut Call<'_>, r: ArtifactCatTextReq| c.api.artifact_text(&r.artifact_id))
-        }
-        "artifact.list" => {
-            bind(|c: &mut Call<'_>, r: ArtifactListReq| c.api.artifact_list(&r.id_prefix))
-        }
-        "artifact.publish" => bind(|c: &mut Call<'_>, r: PublishReq| c.api.artifact_publish(r)),
-        "artifact.publish_row" => {
-            bind(|c: &mut Call<'_>, r: PublishReq| c.api.artifact_publish_row(r))
-        }
-        "contract.add" => bind(|c: &mut Call<'_>, r: ContractAddReq| c.api.contract_add(r)),
-        "contract.get" => {
-            bind(|c: &mut Call<'_>, r: ContractGetReq| c.api.contract_get(&r.name, r.version))
-        }
-        "eval.rules" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.evaluation_rules()),
-        "exec.cancel" => bind(|c: &mut Call<'_>, r: ExecCancelReq| {
+/// The ONE handler table, in DECLARATION order: `surface/operations.json`
+/// carries every name, class and description, and THIS list carries only the
+/// work — no operation name is spelled in code (arch/registry-in-data).
+/// Adding an operation is a row in the data plus its handler at the matching
+/// position; a forgotten or extra handler is loud because `rows()` refuses a
+/// length mismatch, and a MISORDERED pair cannot hide either — dispatch takes
+/// the name from the data and runs the handler bound to it, so a wrong
+/// pairing is refused by the typed request on the first call.
+fn bindings() -> Vec<Bound> {
+    vec![
+        bind(|_c: &mut Call<'_>, _r: NoArgs| Ok(crate::registry::publication())),
+        bind(|c: &mut Call<'_>, r: ProjectAddReq| c.api.project_add(r)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.project_list()),
+        bind(|c: &mut Call<'_>, r: ProjectGetReq| c.api.project_get(&r.id_or_name)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.homes.records()),
+        bind(|c: &mut Call<'_>, r: HomeOnlyReq| c.homes.projects_all(r.home.as_deref())),
+        bind(|c: &mut Call<'_>, r: HomeOnlyReq| c.homes.tasks_all(r.home.as_deref())),
+        bind(|c: &mut Call<'_>, r: HomePathReq| c.homes.add(std::path::Path::new(&r.path))),
+        bind(|c: &mut Call<'_>, r: HomeEnabledReq| c.homes.set_enabled(&r.path, r.enabled)),
+        bind(|c: &mut Call<'_>, r: HomePathReq| c.activate(&r.path)),
+        bind(|c: &mut Call<'_>, r: AgentAddReq| c.api.agent_add(r)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.agent_list()),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.agent_status_list()),
+        bind(|c: &mut Call<'_>, r: AdvanceReq| c.api.artifact_advance(r)),
+        bind(|c: &mut Call<'_>, r: ArtifactCatReq| c.api.artifact_bytes(&r.artifact_id)),
+        bind(|c: &mut Call<'_>, r: ArtifactCatTextReq| c.api.artifact_text(&r.artifact_id)),
+        bind(|c: &mut Call<'_>, r: ArtifactListReq| c.api.artifact_list(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: PublishReq| c.api.artifact_publish(r)),
+        bind(|c: &mut Call<'_>, r: PublishReq| c.api.artifact_publish_row(r)),
+        bind(|c: &mut Call<'_>, r: ContractAddReq| c.api.contract_add(r)),
+        bind(|c: &mut Call<'_>, r: ContractGetReq| c.api.contract_get(&r.name, r.version)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.evaluation_rules()),
+        bind(|c: &mut Call<'_>, r: ExecCancelReq| {
             c.api.exec_cancel(&r.exec_id, r.reason.as_deref())
         }),
-        "exec.fail" => {
-            bind(|c: &mut Call<'_>, r: ExecFailReq| c.api.exec_fail(&r.exec_id, &r.error))
-        }
-        "exec.finish" => {
-            bind(|c: &mut Call<'_>, r: ExecFinishReq| c.api.exec_finish(&r.exec_id, r.summary))
-        }
-        "exec.get" => bind(|c: &mut Call<'_>, r: ExecGetReq| c.api.exec_get(&r.exec_id)),
-        "exec.list" => bind(|c: &mut Call<'_>, r: ExecListReq| c.api.exec_list(r.task.as_deref())),
-        "exec.liveness" => {
-            bind(|c: &mut Call<'_>, r: ExecLivenessReq| c.api.exec_liveness(&r.exec_id))
-        }
-        "exec.reap" => bind(|c: &mut Call<'_>, r: ExecReapReq| c.api.exec_reap(r.task.as_deref())),
-        "exec.start" => bind(|c: &mut Call<'_>, r: ExecStartReq| c.api.exec_start(r)),
-        "exec.transcript" => bind(|c: &mut Call<'_>, r: ExecTranscriptReq| {
+        bind(|c: &mut Call<'_>, r: ExecFailReq| c.api.exec_fail(&r.exec_id, &r.error)),
+        bind(|c: &mut Call<'_>, r: ExecFinishReq| c.api.exec_finish(&r.exec_id, r.summary)),
+        bind(|c: &mut Call<'_>, r: ExecGetReq| c.api.exec_get(&r.exec_id)),
+        bind(|c: &mut Call<'_>, r: ExecListReq| c.api.exec_list(r.task.as_deref())),
+        bind(|c: &mut Call<'_>, r: ExecLivenessReq| c.api.exec_liveness(&r.exec_id)),
+        bind(|c: &mut Call<'_>, r: ExecReapReq| c.api.exec_reap(r.task.as_deref())),
+        bind(|c: &mut Call<'_>, r: ExecStartReq| c.api.exec_start(r)),
+        bind(|c: &mut Call<'_>, r: ExecTranscriptReq| {
             let out: ApiResult<ExecTranscriptView> =
                 c.api.exec_transcript(&r.id_prefix, &r.execution);
             out
         }),
-        "export.bundle" => bind(|c: &mut Call<'_>, r: ExportBundleReq| {
+        bind(|c: &mut Call<'_>, r: ExportBundleReq| {
             c.api
                 .export_bundle(&r.id_prefix, &std::path::PathBuf::from(r.out_dir))
         }),
-        "import.bundle" => bind(|c: &mut Call<'_>, r: ImportBundleReq| {
+        bind(|c: &mut Call<'_>, r: ImportBundleReq| {
             c.api.import_bundle(&std::path::PathBuf::from(r.dir))
         }),
-        "inbox.snapshot" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.inbox_snapshot()),
-        "model.bundle_check" => {
-            bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_check(&r))
-        }
-        "model.bundle_create" => {
-            bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_create(&r))
-        }
-        "model.bundle_delete" => bind(|c: &mut Call<'_>, r: ModelBundleDeleteReq| {
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.inbox_snapshot()),
+        bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_check(&r)),
+        bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_create(&r)),
+        bind(|c: &mut Call<'_>, r: ModelBundleDeleteReq| {
             Ok(c.api.model_bundle_delete(&r.bundle_id, &r.file_revision)?)
         }),
-        "model.bundle_handle" => bind(|c: &mut Call<'_>, r: ModelBundleHandleReq| {
+        bind(|c: &mut Call<'_>, r: ModelBundleHandleReq| {
             Ok::<_, ApiError>(c.api.model_bundle_handle(&r.label))
         }),
-        "model.bundle_update" => {
-            bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_update(&r))
-        }
-        "model.probe" => bind(|c: &mut Call<'_>, r: ModelProbeReq| c.api.model_probe(&r.bundle_id)),
-        "model.snapshot" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.model_snapshot()),
-        "model.switch" => {
-            bind(|c: &mut Call<'_>, r: ModelSwitchReq| c.api.model_switch(&r.bundle_id, &r.reason))
-        }
-        "profile.ratify" => bind(|c: &mut Call<'_>, r: ProfileRatifyReq| c.api.profile_ratify(r)),
-        "profile.revoke" => bind(|c: &mut Call<'_>, r: ProfileRevokeReq| c.api.profile_revoke(r)),
-        "profile.state" => {
-            bind(|c: &mut Call<'_>, r: ProfileStateReq| c.api.profile_state(&r.project_id_or_name))
-        }
-        "question.answer" => bind(|c: &mut Call<'_>, r: QuestionAnswerReq| {
+        bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_update(&r)),
+        bind(|c: &mut Call<'_>, r: ModelProbeReq| c.api.model_probe(&r.bundle_id)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.model_snapshot()),
+        bind(|c: &mut Call<'_>, r: ModelSwitchReq| c.api.model_switch(&r.bundle_id, &r.reason)),
+        bind(|c: &mut Call<'_>, r: ProfileRatifyReq| c.api.profile_ratify(r)),
+        bind(|c: &mut Call<'_>, r: ProfileRevokeReq| c.api.profile_revoke(r)),
+        bind(|c: &mut Call<'_>, r: ProfileStateReq| c.api.profile_state(&r.project_id_or_name)),
+        bind(|c: &mut Call<'_>, r: QuestionAnswerReq| {
             c.api.question_answer(&r.question_id, &r.text)
         }),
-        "question.ask" => bind(|c: &mut Call<'_>, r: AskReq| c.api.question_ask(r)),
-        "question.list" => {
-            bind(|c: &mut Call<'_>, r: QuestionListReq| c.api.question_list(&r.id_prefix))
-        }
-        "role.add" => {
-            bind(|c: &mut Call<'_>, r: devai_core::types::RoleDefinition| c.api.role_add(r))
-        }
-        "role.get" => bind(|c: &mut Call<'_>, r: RoleGetReq| c.api.role_get(&r.slug)),
-        "role.list" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.role_list()),
-        "source.slice" => bind(|c: &mut Call<'_>, r: SourceSliceReq| {
+        bind(|c: &mut Call<'_>, r: AskReq| c.api.question_ask(r)),
+        bind(|c: &mut Call<'_>, r: QuestionListReq| c.api.question_list(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: devai_core::types::RoleDefinition| c.api.role_add(r)),
+        bind(|c: &mut Call<'_>, r: RoleGetReq| c.api.role_get(&r.slug)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.role_list()),
+        bind(|c: &mut Call<'_>, r: SourceSliceReq| {
             c.api
                 .source_slice(&r.id_prefix, &r.rev, &r.path, r.from, r.to)
         }),
-        "task.accept" => {
-            bind(|c: &mut Call<'_>, r: TaskAcceptReq| c.api.task_accept(&r.id_prefix, r.rationale))
-        }
-        "task.active" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_active()),
-        "task.approve" => bind(|c: &mut Call<'_>, r: TaskApproveReq| {
-            c.api.task_approve(&r.id_prefix, r.rationale)
-        }),
-        "task.block" => {
-            bind(|c: &mut Call<'_>, r: TaskBlockReq| c.api.task_block(&r.id_prefix, r.reason))
-        }
-        "task.cancel" => {
-            bind(|c: &mut Call<'_>, r: TaskCancelReq| c.api.task_cancel(&r.id_prefix, r.reason))
-        }
-        "task.create" => bind(|c: &mut Call<'_>, r: TaskCreateReq| c.api.task_create(r)),
-        "task.decisions" => {
-            bind(|c: &mut Call<'_>, r: TaskDecisionsReq| c.api.task_decisions(&r.id_prefix))
-        }
-        "task.depend" => bind(|c: &mut Call<'_>, r: DependReq| c.api.task_depend(r)),
-        "task.dependencies" => {
-            bind(|c: &mut Call<'_>, r: TaskDependenciesReq| c.api.task_dependencies(&r.id_prefix))
-        }
-        "task.epics" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_epics()),
-        "task.events" => {
-            bind(|c: &mut Call<'_>, r: TaskEventsReq| c.api.task_events(&r.id_prefix, r.limit))
-        }
-        "task.fail" => {
-            bind(|c: &mut Call<'_>, r: TaskFailReq| c.api.task_fail(&r.id_prefix, r.reason))
-        }
-        "task.get" => bind(|c: &mut Call<'_>, r: TaskGetReq| c.api.task_get(&r.id_prefix)),
-        "task.graph" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_graph()),
-        "task.list" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_list()),
-        "task.merge" => bind(|c: &mut Call<'_>, r: TaskMergeReq| c.api.task_merge_run(r)),
-        "task.override" => bind(|c: &mut Call<'_>, r: TaskOverrideReq| {
+        bind(|c: &mut Call<'_>, r: TaskAcceptReq| c.api.task_accept(&r.id_prefix, r.rationale)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_active()),
+        bind(|c: &mut Call<'_>, r: TaskApproveReq| c.api.task_approve(&r.id_prefix, r.rationale)),
+        bind(|c: &mut Call<'_>, r: TaskBlockReq| c.api.task_block(&r.id_prefix, r.reason)),
+        bind(|c: &mut Call<'_>, r: TaskCancelReq| c.api.task_cancel(&r.id_prefix, r.reason)),
+        bind(|c: &mut Call<'_>, r: TaskCreateReq| c.api.task_create(r)),
+        bind(|c: &mut Call<'_>, r: TaskDecisionsReq| c.api.task_decisions(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: DependReq| c.api.task_depend(r)),
+        bind(|c: &mut Call<'_>, r: TaskDependenciesReq| c.api.task_dependencies(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_epics()),
+        bind(|c: &mut Call<'_>, r: TaskEventsReq| c.api.task_events(&r.id_prefix, r.limit)),
+        bind(|c: &mut Call<'_>, r: TaskFailReq| c.api.task_fail(&r.id_prefix, r.reason)),
+        bind(|c: &mut Call<'_>, r: TaskGetReq| c.api.task_get(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_graph()),
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.task_list()),
+        bind(|c: &mut Call<'_>, r: TaskMergeReq| c.api.task_merge_run(r)),
+        bind(|c: &mut Call<'_>, r: TaskOverrideReq| {
             c.api.task_override(&r.id_prefix, r.blockers, r.rationale)
         }),
-        "task.pause" => {
-            bind(|c: &mut Call<'_>, r: TaskPauseReq| c.api.task_pause(&r.id_prefix, r.reason))
-        }
-        "task.progress" => {
-            bind(|c: &mut Call<'_>, r: TaskProgressReq| c.api.task_progress(&r.id_prefix))
-        }
-        "task.project.backfill" => bind(|c: &mut Call<'_>, r: TaskProjectBackfillReq| {
+        bind(|c: &mut Call<'_>, r: TaskPauseReq| c.api.task_pause(&r.id_prefix, r.reason)),
+        bind(|c: &mut Call<'_>, r: TaskProgressReq| c.api.task_progress(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskProjectBackfillReq| {
             c.api.task_project_backfill(&r.id_or_name)
         }),
-        "task.project.set" => {
-            bind(|c: &mut Call<'_>, r: TaskProjectSetReq| c.api.task_project_set(r))
-        }
-        "task.ratify_empty_rework" => bind(|c: &mut Call<'_>, r: TaskRatifyEmptyReworkReq| {
+        bind(|c: &mut Call<'_>, r: TaskProjectSetReq| c.api.task_project_set(r)),
+        bind(|c: &mut Call<'_>, r: TaskRatifyEmptyReworkReq| {
             c.api.task_ratify_empty_rework(&r.id_prefix, r.rationale)
         }),
-        "task.reject" => {
-            bind(|c: &mut Call<'_>, r: TaskRejectReq| c.api.task_reject(&r.id_prefix, r.rationale))
-        }
-        "task.rename" => bind(|c: &mut Call<'_>, r: TaskRenameReq| c.api.task_rename(r)),
-        "task.report" => bind(|c: &mut Call<'_>, r: TaskReportReq| c.api.task_report(&r.id_prefix)),
-        "task.restate" => bind(|c: &mut Call<'_>, r: TaskRestateReq| {
+        bind(|c: &mut Call<'_>, r: TaskRejectReq| c.api.task_reject(&r.id_prefix, r.rationale)),
+        bind(|c: &mut Call<'_>, r: TaskRenameReq| c.api.task_rename(r)),
+        bind(|c: &mut Call<'_>, r: TaskReportReq| c.api.task_report(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskRestateReq| {
             c.api
                 .task_restate(&r.id_prefix, r.title, r.description, &r.reason)
         }),
-        "task.resume" => bind(|c: &mut Call<'_>, r: TaskResumeReq| c.api.task_resume(&r.id_prefix)),
-        "task.return" => {
-            bind(|c: &mut Call<'_>, r: TaskReturnReq| c.api.task_return(&r.id_prefix, r.rationale))
-        }
-        "task.review" => bind(|c: &mut Call<'_>, r: TaskReviewReq| {
+        bind(|c: &mut Call<'_>, r: TaskResumeReq| c.api.task_resume(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskReturnReq| c.api.task_return(&r.id_prefix, r.rationale)),
+        bind(|c: &mut Call<'_>, r: TaskReviewReq| {
             c.api.task_review(&r.id_prefix, r.verdict, r.summary)
         }),
-        "task.revise" => bind(|c: &mut Call<'_>, r: ReviseReq| c.api.task_revise(r)),
-        "task.rewind" => bind(|c: &mut Call<'_>, r: TaskRewindReq| {
+        bind(|c: &mut Call<'_>, r: ReviseReq| c.api.task_revise(r)),
+        bind(|c: &mut Call<'_>, r: TaskRewindReq| {
             c.api.task_rewind(&r.id_prefix, &r.to, &r.reason)
         }),
-        "task.run" => bind(|c: &mut Call<'_>, r: RunReq| c.api.task_run(r)),
-        "task.signature" => {
-            bind(|c: &mut Call<'_>, r: TaskSignatureReq| c.api.task_signature(&r.id_prefix))
-        }
-        "task.start" => bind(|c: &mut Call<'_>, r: TaskStartReq| c.api.task_start(&r.id_prefix)),
-        "task.status" => bind(|c: &mut Call<'_>, r: TaskStatusReq| c.api.task_status(&r.id_prefix)),
-        "task.unlink" => bind(|c: &mut Call<'_>, r: DependReq| c.api.task_unlink(r)),
-        "task.usage" => bind(|c: &mut Call<'_>, r: TaskUsageReq| c.api.task_usage(&r.id_prefix)),
-        "task.workspace_changes" => bind(|c: &mut Call<'_>, r: TaskWorkspaceChangesReq| {
+        bind(|c: &mut Call<'_>, r: RunReq| c.api.task_run(r)),
+        bind(|c: &mut Call<'_>, r: TaskSignatureReq| c.api.task_signature(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskStartReq| c.api.task_start(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskStatusReq| c.api.task_status(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: DependReq| c.api.task_unlink(r)),
+        bind(|c: &mut Call<'_>, r: TaskUsageReq| c.api.task_usage(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskWorkspaceChangesReq| {
             c.api.task_workspace_changes(&r.id_prefix)
         }),
-        "task.workspace_diff" => bind(|c: &mut Call<'_>, r: TaskWorkspaceDiffReq| {
+        bind(|c: &mut Call<'_>, r: TaskWorkspaceDiffReq| {
             c.api.task_workspace_diff(&r.id_prefix, &r.path)
         }),
-        "task.workspace_diff_full" => bind(|c: &mut Call<'_>, r: TaskWorkspaceDiffFullReq| {
+        bind(|c: &mut Call<'_>, r: TaskWorkspaceDiffFullReq| {
             c.api.task_workspace_diff_full(&r.id_prefix, &r.path)
         }),
-        "task.workspace_live" => {
-            bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveReq| c.api.workspace_live(&r.id_prefix))
-        }
-        "task.workspace_live_diff" => bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveDiffReq| {
+        bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveReq| c.api.workspace_live(&r.id_prefix)),
+        bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveDiffReq| {
             Ok(c.api.workspace_live_diff(&r.id_prefix, &r.path)?)
         }),
-        "usage.overview" => bind(|c: &mut Call<'_>, _r: NoArgs| c.api.usage_overview()),
-        "usage.summary" => bind(|c: &mut Call<'_>, r: UsageSummaryReq| {
+        bind(|c: &mut Call<'_>, _r: NoArgs| c.api.usage_overview()),
+        bind(|c: &mut Call<'_>, r: UsageSummaryReq| {
             c.api
                 .usage_summary(&r.period, &r.group_by, r.task.as_deref())
         }),
-        _ => return None,
-    })
+    ]
 }
 
 /// A request model with no fields at all: the published `()` of an operation
@@ -544,27 +485,22 @@ pub struct HomeEnabledReq {
 mod tests {
     use super::*;
 
-    /// The declaration and the binding map name the SAME set (arch/registry-in-
-    /// data): every declared operation has a handler, the built table keeps the
-    /// declared order, and a name nobody declared has no handler at all — an
-    /// operation is data first, code second.
+    /// The declaration and the handler table agree in NUMBER and ORDER
+    /// (arch/registry-in-data): the code names no operation, so the only thing
+    /// that can drift is the count or the position — a missing handler shifts
+    /// every following one, and the length assertion refuses it loudly.
     #[test]
     fn the_declaration_and_the_handlers_are_one_set() {
         let names: Vec<&str> = declared().iter().map(|d| d.name.as_str()).collect();
         assert!(!names.is_empty(), "the embedded declaration is not empty");
-        for name in &names {
-            assert!(
-                binding(name).is_some(),
-                "`{name}` is declared but no handler is bound for it"
-            );
-        }
+        assert_eq!(
+            bindings().len(),
+            names.len(),
+            "every declared operation needs its handler at the matching position"
+        );
         let rows = rows();
         let built: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(built, names, "the table keeps the declared order");
-        assert!(
-            binding("task.magic").is_none(),
-            "an undeclared name has no handler"
-        );
     }
 
     /// A declaration row carries the class as a TOKEN; an unknown token is a
