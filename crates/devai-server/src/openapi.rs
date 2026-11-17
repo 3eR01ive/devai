@@ -23,9 +23,10 @@ use crate::events::{BYE, HELLO, KEEP_ALIVE_MS, SNAPSHOT};
 use crate::ipc::{Request as IpcRequest, Subscribe as IpcSubscribe};
 use crate::wire::ErrorEnvelope;
 
-/// The one sentence a client reads when it finds no server (kept beside the
-/// document so the spec and the refusal cannot disagree).
-pub const NO_SERVER_HINT: &str = "поднимите сервер командой `devai demon`";
+/// The one sentence a client reads when it finds no server: the API's OWN
+/// wording (mt/dry), quoted here so the document and the refusal cannot
+/// disagree. The document needs the fragment, not the home-dependent sentence.
+pub use devai_api::codes::NO_SERVER_HINT;
 
 /// The address the checked-in artifact names: a server publishes its own
 /// ephemeral address at `/v1/openapi.json`, and the artifact documents the

@@ -842,6 +842,7 @@ dependencies = [
  "chrono",
  "devai-api",
  "devai-core",
+ "devai-runtime",
  "devai-store",
  "futures-util",
  "libc",

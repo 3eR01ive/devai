@@ -318,7 +318,7 @@ async fn events(
     let Some(subscription) = ctx.surface.subscribe(query.get("task").map(String::as_str)) else {
         return plain(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "сервер платформы не запущен — поднимите его командой `devai demon`",
+            &devai_api::codes::no_server_message(None),
         );
     };
     sse_from(subscription)

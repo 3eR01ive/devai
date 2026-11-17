@@ -53,5 +53,5 @@ pub fn call(rows: &[Row], call: &mut Call<'_>, name: &str, args: &Value) -> Resu
         .ok_or_else(|| Failure::Unknown {
             name: name.to_string(),
         })?;
-    (row.run)(call, args).map_err(Failure::Api)
+    (row.run)(call, &row.name, args).map_err(Failure::Api)
 }

@@ -499,12 +499,27 @@ pub struct OverrideResult {
     pub override_blockers: Vec<String>,
 }
 
-/// `task.merge` — the PERSISTENCE half of the human-ordered merge. The
-/// repository act itself (git merge into the checked-out baseline) stays
-/// with the consumer that a human invoked: REQ-WT-07 placed the single
-/// merge path behind the human CLI subcommand so no engine or runtime code
-/// reaches it. This operation records the act as data (decision + event),
-/// never touching task state.
+/// `task.merge` — the human-ordered merge of the task's `rework/<task-id>`
+/// branch into the checked-out baseline, performed by the SERVER in one act.
+///
+/// REQ-WT-07's single merge path stays exactly that: ONE path, reachable only
+/// through a human-invoked command, never a workflow transition. What moved is
+/// WHERE it runs — REQ-SRV-05 AC4 forbids the window from holding a domain act,
+/// so the git invocation lives on the server and the window, the phone and the
+/// console all name this operation (REQ-SRV-01: one writer).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
+pub struct TaskMergeReq {
+    pub id_prefix: String,
+    /// The checkout to merge into. Absent means the SERVER's own working
+    /// directory — the same default the console's `task merge` used when the
+    /// human stood in the baseline checkout.
+    pub workspace: Option<String>,
+    pub rationale: Option<String>,
+}
+
+/// The recorded half of the merge, as one internal value: the decision, the
+/// event and the answer are written from the same four refs, so the history
+/// can never cite two different merges.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeRecordReq {
     pub id: String,
@@ -2187,11 +2202,62 @@ impl Api {
         Ok(())
     }
 
-    pub fn task_merge_record(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
-        // The MERGE GATE persistence (REQ-WT-07): the repository act was
-        // performed by the human-invoked command; this records it as data.
-        // Task state is untouched by design — a merge is not a workflow
-        // transition.
+    /// `task.merge`: the repository act and its record in ONE server-side act.
+    ///
+    /// The branch is the task's platform-created `rework/<task-id>`; the target
+    /// is the checkout the human named (the server's own working directory when
+    /// none is named). A conflict leaves the merge to the human and records
+    /// NOTHING — a half-merge is not a merge. Task state is untouched by design
+    /// (a merge is a repository act, not a workflow transition).
+    pub fn task_merge_run(&self, req: TaskMergeReq) -> ApiResult<MergeResult> {
+        let task = self.store.resolve_task(&req.id_prefix)?;
+        let repo = match req.workspace.as_deref() {
+            Some(path) => PathBuf::from(path),
+            None => std::env::current_dir().map_err(|e| {
+                ApiError::refused(
+                    "io",
+                    format!(
+                        "сервер не знает рабочий каталог для влития: {e} — назовите `workspace`"
+                    ),
+                )
+            })?,
+        };
+        if !devai_runtime::worktree::is_git_repo(&repo) {
+            return Err(ApiError::refused(
+                "not_a_git_repo",
+                format!(
+                    "{} is not a git repository — nothing to merge into",
+                    repo.display()
+                ),
+            ));
+        }
+        let branch = devai_runtime::worktree::branch_name(task.id);
+        if !devai_runtime::worktree::has_branch(&repo, task.id) {
+            return Err(ApiError::refused(
+                "no_task_branch",
+                format!(
+                    "task {} has no `{branch}` branch — a writing stage creates it via the platform \
+                     worktree; there is nothing to merge",
+                    task.id
+                ),
+            ));
+        }
+        let head_before = git_in(&repo, &["rev-parse", "--verify", "HEAD"])?;
+        git_in(&repo, &["merge", "--no-edit", &branch])?;
+        let head_after = git_in(&repo, &["rev-parse", "HEAD"])?;
+        self.record_merge(MergeRecordReq {
+            id: task.id.to_string(),
+            branch,
+            workspace: repo.display().to_string(),
+            head_before,
+            head_after,
+            rationale: req.rationale,
+        })
+    }
+
+    fn record_merge(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
+        // The MERGE GATE persistence (REQ-WT-07): the repository act just ran on
+        // this server; this records it as data. Task state is untouched.
         let task = self.store.resolve_task(&req.id)?;
         self.store.record_decision(&Decision {
             id: new_id(),
@@ -3035,14 +3101,48 @@ impl Api {
     /// трогаем: тот же принцип, что у сборщика трупов. Без этого отмена дела
     /// оставляла процесс роли работать и жечь токены уже после закрытия.
     fn stop_runs_of(&self, task_id: devai_core::types::Id, why: &str) -> ApiResult<usize> {
-        let rows: Vec<RoleExecution> = self
-            .store
-            .list_executions(Some(task_id))?
-            .into_iter()
-            .filter(|e| e.status == ExecutionStatus::Running)
-            .collect();
+        self.stop_runs(Some(task_id), why)
+    }
+
+    /// Stop every live run of the home (REQ-SRV-07 AC4): the process that OWNS
+    /// the runs closes them with the reason and signals their owners, so a
+    /// stopped server never leaves a detached role writing into a home nobody
+    /// owns. Same proof rule as [`Self::stop_runs_of`]: an owner that cannot be
+    /// proven alive on this host is left for a human.
+    pub fn stop_live_runs(&self, why: &str) -> ApiResult<usize> {
+        self.stop_runs(None, why)
+    }
+
+    /// THE implementation of «stop these runs, with a reason»: one task's or the
+    /// whole home's, one wording, one ownership proof. A whole-home stop (the
+    /// server's own shutdown) touches only runs whose owner is PROVABLY the
+    /// platform's own runner on this host: a corpse belongs to `reclaim` with
+    /// its own class, a row opened by a client is that client's business, and
+    /// an unprovable row stays for a human — the stop's reason would be a lie
+    /// about any of them.
+    fn stop_runs(&self, task: Option<devai_core::types::Id>, why: &str) -> ApiResult<usize> {
+        let rows: Vec<RoleExecution> = match task {
+            Some(task) => self.store.list_executions(Some(task))?,
+            None => self.store.running_executions()?,
+        }
+        .into_iter()
+        .filter(|e| e.status == ExecutionStatus::Running)
+        .collect();
         let mut stopped = 0usize;
         for e in rows {
+            if task.is_none()
+                && !(Self::owner_is_a_platform_runner(&e)
+                    && matches!(
+                        liveness::check_owner(
+                            e.owner_pid,
+                            e.owner_host.as_deref(),
+                            e.owner_process_start
+                        ),
+                        liveness::Liveness::Alive
+                    ))
+            {
+                continue;
+            }
             Self::signal_owner(&e);
             self.store.finish_execution_classified(
                 &e,
@@ -3055,6 +3155,24 @@ impl Api {
             stopped += 1;
         }
         Ok(stopped)
+    }
+
+    /// Is this row's owner the PLATFORM'S RUNNER (`devai __supervise`) rather
+    /// than a client process that merely opened the row? The stop may only
+    /// signal a process it can name as its own runner: killing a console that
+    /// recorded a row would be the wrong process, and an unnamed one is left
+    /// for a human. `/proc` absent or unreadable is «cannot name it» — false.
+    fn owner_is_a_platform_runner(e: &RoleExecution) -> bool {
+        let Some(pid) = e.owner_pid else {
+            return false;
+        };
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            return false;
+        };
+        String::from_utf8_lossy(&raw).split('\0').any(|arg| {
+            arg.split_whitespace()
+                .any(|w| w == launch::RUNNER_SUBCOMMAND)
+        })
     }
 
     /// SIGTERM владельцу прогона — только при доказанном владении и никогда
@@ -3833,6 +3951,38 @@ fn not_advancing_refusal(kind: ArtifactKind) -> ApiError {
                 .join(", ")
         ),
     )
+}
+
+// ---------------------------------------------------------------------------
+// the merge act's own git (REQ-WT-07 single path, run by the SERVER)
+// ---------------------------------------------------------------------------
+
+/// One git invocation for the merge act: the child process is the server's, and
+/// git's own stderr is the reason a refusal carries — the platform never
+/// rewrites what git said. Read-only plumbing and the one merge are the only
+/// uses; nothing else in the API reaches git.
+fn git_in(dir: &Path, args: &[&str]) -> ApiResult<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| {
+            ApiError::refused(
+                "git_failed",
+                format!("git {} in {}: {e}", args.join(" "), dir.display()),
+            )
+        })?;
+    if !out.status.success() {
+        return Err(ApiError::refused(
+            "git_failed",
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 // ---------------------------------------------------------------------------

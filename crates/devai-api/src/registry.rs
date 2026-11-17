@@ -39,6 +39,18 @@ impl OpClass {
             OpClass::Registry => "registry",
         }
     }
+
+    /// The token back into the class: the surface declaration stores the token,
+    /// and an unknown one is `None` — the reader refuses it loudly instead of
+    /// guessing the widest class.
+    pub fn parse(token: &str) -> Option<OpClass> {
+        match token {
+            "read" => Some(OpClass::Read),
+            "mutation" => Some(OpClass::Mutation),
+            "registry" => Some(OpClass::Registry),
+            _ => None,
+        }
+    }
 }
 
 /// One API operation as published contract.
@@ -154,7 +166,14 @@ pub struct OpDescriptor {
 /// no callable operation (`task.active` is the one read of that data), and a
 /// published-but-unroutable entry is exactly what the typed table makes
 /// impossible.
-pub const SURFACE_VERSION: &str = "api-surface@20";
+///
+/// `@21` names the thin-client increment of the same task (REQ-SRV-05 AC4):
+/// `task.merge` stopped being the RECORD half only — the operation now performs
+/// the repository act on the SERVER and its request model is `TaskMergeReq`
+/// (`id_prefix`, optional `workspace`, `rationale`), so the window and the
+/// console hold no git act of their own. Wire-visible (the request model
+/// changed), so the stamp says so.
+pub const SURFACE_VERSION: &str = "api-surface@21";
 
 /// The published registry as ONE machine-readable artifact: the surface
 /// version beside the full operation table. `devai api registry --json`
@@ -338,7 +357,10 @@ mod tests {
         // @16: ещё одно ЧТЕНИЕ — diff того же диапазона с полным контекстом
         // файла, чтобы окно разворачивало скрытые строки без второго чтения.
         // Ни одна версия не пишет: мутации @14 остаются как были.
-        assert_eq!(SURFACE_VERSION, "api-surface@20");
+        // @20: типизированная таблица поверхности; @21 (тонкие клиенты):
+        // `task.merge` выполняет слияние НА СЕРВЕРЕ и принимает `TaskMergeReq`
+        // — запись модели изменилась, поэтому штамп двигается.
+        assert_eq!(SURFACE_VERSION, "api-surface@21");
         let rename = operations()
             .into_iter()
             .find(|o| o.name == "task.rename")

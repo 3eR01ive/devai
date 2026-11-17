@@ -80,8 +80,8 @@ pub use mutations::{
     ProfileRevokeOutcome, ProfileRevokeReq, ProfileState, ProfileStateItem, ProjectAddReq,
     PublishOutcome, PublishReq, PublishedRow, QuestionAsked, RatifyResult, ReviseOutcome,
     ReviseReq, RunLaunch, RunOutcome, RunReq, RunStartOutcome, SupervisedRunReq, TaskCreateReq,
-    TaskCreated, TaskProjectBackfillOutcome, TaskProjectSetOutcome, TaskProjectSetReq,
-    TaskRenameOutcome, TaskRenameReq, UnlinkResult, WorkflowOp,
+    TaskCreated, TaskMergeReq, TaskProjectBackfillOutcome, TaskProjectSetOutcome,
+    TaskProjectSetReq, TaskRenameOutcome, TaskRenameReq, UnlinkResult, WorkflowOp,
 };
 pub use quality_gate::{
     AUDIT_RUNNING, AUDIT_RUNNING_LABEL, DENIAL_CODES as QUALITY_GATE_DENIAL_CODES,

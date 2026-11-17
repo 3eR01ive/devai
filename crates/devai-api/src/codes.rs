@@ -45,6 +45,28 @@ pub const HOMES_REGISTRY_UNAVAILABLE: &str = "homes_registry_unavailable";
 /// No server is listening: a client says so and names `devai demon`; it
 /// never opens the home itself (REQ-SRV-02 AC1/AC3, REQ-SRV-05 AC1).
 pub const NO_SERVER: &str = "no_server";
+/// The home is already served by a running server: a second process (or a
+/// `home.activate` aimed at that home) is refused and the running one is named
+/// (REQ-SRV-01 AC2, REQ-SRV-02 AC2).
+pub const SERVER_ALREADY_RUNNING: &str = "server_already_running";
+/// The ONE sentence every surface says when no server answers (mt/dry): the
+/// refusal, the phone's 503 and the published document quote these two
+/// fragments instead of keeping three wordings that can drift apart.
+pub const NO_SERVER_TEXT: &str = "сервер платформы не запущен";
+pub const NO_SERVER_HINT: &str = "поднимите сервер командой `devai demon`";
+
+/// The whole sentence of the refusal, with the home when the caller knows it.
+/// The home is a FACT the operator uses to start the right server, so it is
+/// appended only where it is known — never invented.
+pub fn no_server_message(home: Option<&std::path::Path>) -> String {
+    match home {
+        Some(home) => format!(
+            "{NO_SERVER_TEXT} — {NO_SERVER_HINT} (дом: {})",
+            home.display()
+        ),
+        None => format!("{NO_SERVER_TEXT} — {NO_SERVER_HINT}"),
+    }
+}
 /// The server was started with read scope: a Mutation-class operation is
 /// refused BY THE SERVER, whatever client asked (REQ-SRV-04 AC1).
 pub const READ_ONLY_SERVER: &str = "read_only_server";

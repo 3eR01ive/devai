@@ -6771,7 +6771,7 @@
   "info": {
     "description": "Единственный API платформы. Клиенты (окно, телефон, консоль) называют операцию и рисуют ответ; дом, стор и единственная запись принадлежат серверу `devai demon`. Класс операции и право записи решает сервер; без сервера клиент отвечает кодом `no_server` и не открывает дом сам.",
     "title": "Devai platform API",
-    "version": "api-surface@20"
+    "version": "api-surface@21"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -9917,7 +9917,7 @@
     },
     "/v1/ops/home.activate": {
       "post": {
-        "description": "Store the selected enabled home as the single active home (exactly-one-active flip in homes.json of the control home — the only registry write) and RETURN the home the SERVER now serves. The act is the server's own session switch, not a client reload: the whole transaction — validate the record, re-probe the store on disk, reopen the chosen home as an observation (`Api::open_observed` over the store's read-only open), commit the flip — runs inside this one call, and a failed reopen returns before the commit, so the registry can never point at a home the server does not hold. Activation selects what the session watches; it never opens the target with the migrating bootstrap, so a home of any schema rank keeps its rank and rows untouched (`home.list` stamps the version note). No domain data of any other home is mutated here; activation of a missing/disabled home refuses typed home_unavailable/home_disabled.\n\nКласс операции объявлен реестром: `registry`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "Store the selected enabled home as the single active home (exactly-one-active flip in homes.json of the control home — the only registry write) and RETURN the home the SERVER now serves. The act is the server's own session switch, not a client reload: the whole transaction — validate the record, re-probe the store on disk, open the chosen home for OBSERVATION (the rank gate: a home of another schema rank keeps its rank and is refused with its version note, never migrated by the act of activating it), commit the flip — runs inside this one call, and a failed reopen returns before the commit, so the registry can never point at a home the server does not hold. The server then adopts that same home as its ONE write handle (REQ-SRV-01: the process that serves a home is the process that writes it) and takes its single-instance guard, so a second server on that home is refused from then on. No domain data of any other home is mutated here; activation of a missing/disabled home refuses typed home_unavailable/home_disabled.\n\nКласс операции объявлен реестром: `registry`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "home.activate",
         "requestBody": {
           "content": {
@@ -10006,7 +10006,7 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "Store the selected enabled home as the single active home (exactly-one-active flip in homes.json of the control home — the only registry write) and RETURN the home the SERVER now serves. The act is the server's own session switch, not a client reload: the whole transaction — validate the record, re-probe the store on disk, reopen the chosen home as an observation (`Api::open_observed` over the store's read-only open), commit the flip — runs inside this one call, and a failed reopen returns before the commit, so the registry can never point at a home the server does not hold. Activation selects what the session watches; it never opens the target with the migrating bootstrap, so a home of any schema rank keeps its rank and rows untouched (`home.list` stamps the version note). No domain data of any other home is mutated here; activation of a missing/disabled home refuses typed home_unavailable/home_disabled.",
+        "summary": "Store the selected enabled home as the single active home (exactly-one-active flip in homes.json of the control home — the only registry write) and RETURN the home the SERVER now serves. The act is the server's own session switch, not a client reload: the whole transaction — validate the record, re-probe the store on disk, open the chosen home for OBSERVATION (the rank gate: a home of another schema rank keeps its rank and is refused with its version note, never migrated by the act of activating it), commit the flip — runs inside this one call, and a failed reopen returns before the commit, so the registry can never point at a home the server does not hold. The server then adopts that same home as its ONE write handle (REQ-SRV-01: the process that serves a home is the process that writes it) and takes its single-instance guard, so a second server on that home is refused from then on. No domain data of any other home is mutated here; activation of a missing/disabled home refuses typed home_unavailable/home_disabled.",
         "x-input-model": "HomePathReq",
         "x-op-class": "registry",
         "x-output-model": "HomeActivated"
@@ -15278,24 +15278,15 @@
     },
     "/v1/ops/task.merge": {
       "post": {
-        "description": "HUMAN-ONLY (OQ-13): the persistence half of the single merge path — records the `rework_merge` decision and `rework.merged` event for a merge of the platform rework/<task-id> branch into the checked-out baseline. The repository act itself stays in the human-invoked command (REQ-WT-07 keeps the git invocation behind the CLI subcommand so no engine path reaches it); this operation never touches task state. Mirrors the recording inside `task merge`.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "HUMAN-ONLY (OQ-13): merges the task's `rework/<task-id>` branch into the checkout the caller names (the server's own working directory when none is named) and records the `rework_merge` decision plus the `rework.merged` event — ONE act, performed by the server. REQ-WT-07 keeps the single merge path behind a human-invoked command and never a workflow transition; REQ-SRV-05 AC4 keeps the repository act OFF the client, so the window, the phone and the console all name this operation. A conflict leaves the merge to the human and records nothing; task state is untouched.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "task.merge",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "description": "`task.merge` — the PERSISTENCE half of the human-ordered merge. The repository act itself (git merge into the checked-out baseline) stays with the consumer that a human invoked: REQ-WT-07 placed the single merge path behind the human CLI subcommand so no engine or runtime code reaches it. This operation records the act as data (decision + event), never touching task state.",
+                "description": "`task.merge` — the human-ordered merge of the task's `rework/<task-id>` branch into the checked-out baseline, performed by the SERVER in one act.\n\nREQ-WT-07's single merge path stays exactly that: ONE path, reachable only through a human-invoked command, never a workflow transition. What moved is WHERE it runs — REQ-SRV-05 AC4 forbids the window from holding a domain act, so the git invocation lives on the server and the window, the phone and the console all name this operation (REQ-SRV-01: one writer).",
                 "properties": {
-                  "branch": {
-                    "type": "string"
-                  },
-                  "head_after": {
-                    "type": "string"
-                  },
-                  "head_before": {
-                    "type": "string"
-                  },
-                  "id": {
+                  "id_prefix": {
                     "type": "string"
                   },
                   "rationale": {
@@ -15305,17 +15296,17 @@
                     ]
                   },
                   "workspace": {
-                    "type": "string"
+                    "description": "The checkout to merge into. Absent means the SERVER's own working directory — the same default the console's `task merge` used when the human stood in the baseline checkout.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
-                  "branch",
-                  "head_after",
-                  "head_before",
-                  "id",
-                  "workspace"
+                  "id_prefix"
                 ],
-                "title": "MergeRecordReq",
+                "title": "TaskMergeReq",
                 "type": "object"
               }
             }
@@ -15405,8 +15396,8 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "HUMAN-ONLY (OQ-13): the persistence half of the single merge path — records the `rework_merge` decision and `rework.merged` event for a merge of the platform rework/<task-id> branch into the checked-out baseline. The repository act itself stays in the human-invoked command (REQ-WT-07 keeps the git invocation behind the CLI subcommand so no engine path reaches it); this operation never touches task state. Mirrors the recording inside `task merge`.",
-        "x-input-model": "MergeRecordReq",
+        "summary": "HUMAN-ONLY (OQ-13): merges the task's `rework/<task-id>` branch into the checkout the caller names (the server's own working directory when none is named) and records the `rework_merge` decision plus the `rework.merged` event — ONE act, performed by the server. REQ-WT-07 keeps the single merge path behind a human-invoked command and never a workflow transition; REQ-SRV-05 AC4 keeps the repository act OFF the client, so the window, the phone and the console all name this operation. A conflict leaves the merge to the human and records nothing; task state is untouched.",
+        "x-input-model": "TaskMergeReq",
         "x-op-class": "mutation",
         "x-output-model": "MergeResult"
       }

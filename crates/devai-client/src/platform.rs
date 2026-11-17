@@ -29,15 +29,14 @@ use devai_api::{
     AdvanceReq, AgentAddReq, AgentStatusView, ApiError, ApiResult, ApproveOutcome, ArtifactView,
     AskReq, BundleHandleView, BundleMutationView, ContractAddReq, ContractRegistration, DependReq,
     DependenciesView, ExecStartReq, ExecStarted, ExecTranscriptView, ExecutionView, GraphView,
-    InboxSnapshotView, LiveDiffView, LiveWorktreeView, LivenessView, MergeRecordReq, MergeResult,
-    ModelSnapshot, MutationResult, OverrideResult, ProbeView, ProfileRatifyOutcome,
-    ProfileRatifyReq, ProfileRevokeOutcome, ProfileRevokeReq, ProfileState, ProgressView,
-    PublishOutcome, PublishReq, PublishedRow, QualityReportView, QuestionAsked, RatifyResult,
-    ReviseOutcome, ReviseReq, RulebookView, RunReq, RunStartOutcome, SignatureView,
-    SourceSliceView, StatusView, SwitchResultView, TaskCreateReq, TaskCreated,
-    TaskProjectBackfillOutcome, TaskProjectSetOutcome, TaskProjectSetReq, TaskRenameOutcome,
-    TaskRenameReq, TaskUsageView, UnlinkResult, UsageOverviewView, UsageSummaryView,
-    WorkspaceChangesView, WorkspaceDiffView,
+    InboxSnapshotView, LiveDiffView, LiveWorktreeView, LivenessView, MergeResult, ModelSnapshot,
+    MutationResult, OverrideResult, ProbeView, ProfileRatifyOutcome, ProfileRatifyReq,
+    ProfileRevokeOutcome, ProfileRevokeReq, ProfileState, ProgressView, PublishOutcome, PublishReq,
+    PublishedRow, QualityReportView, QuestionAsked, RatifyResult, ReviseOutcome, ReviseReq,
+    RulebookView, RunReq, RunStartOutcome, SignatureView, SourceSliceView, StatusView,
+    SwitchResultView, TaskCreateReq, TaskCreated, TaskMergeReq, TaskProjectBackfillOutcome,
+    TaskProjectSetOutcome, TaskProjectSetReq, TaskRenameOutcome, TaskRenameReq, TaskUsageView,
+    UnlinkResult, UsageOverviewView, UsageSummaryView, WorkspaceChangesView, WorkspaceDiffView,
 };
 use devai_core::types::{
     AgentInstance, Decision, Project, Question, RoleDefinition, RoleExecution, Task,
@@ -532,7 +531,10 @@ impl Platform {
         )
     }
 
-    pub fn task_merge_record(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
+    /// `task.merge` — the whole human-ordered merge, performed by the SERVER:
+    /// the client names the operation and the checkout, and holds no git act of
+    /// its own (REQ-SRV-05 AC4).
+    pub fn task_merge_run(&self, req: TaskMergeReq) -> ApiResult<MergeResult> {
         self.call("task.merge", json!(req))
     }
 

@@ -69,8 +69,6 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         // Display composition over one published read.
         commands::artifact_content,
         commands::inbox_view,
-        // A git act behind the CLI subcommand (REQ-WT-07).
-        commands::task_merge,
         // LAN access from the phone (task 01a1be98): the door of the machine
         // that shares itself, not platform data.
         lan::commands::lan_status,

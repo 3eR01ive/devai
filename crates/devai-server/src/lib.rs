@@ -35,7 +35,7 @@ pub mod stream;
 pub mod watch;
 pub mod wire;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,18 +74,7 @@ pub enum ServeError {
 impl std::fmt::Display for ServeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ServeError::AlreadyRunning(o) => match &o.info {
-                Some(info) => write!(
-                    f,
-                    "сервер платформы уже работает на http://{} (pid {}, дом {}) — второй на этот \
-                     дом не поднимается",
-                    info.addr, info.pid, info.home
-                ),
-                None => write!(
-                    f,
-                    "другой процесс уже держит этот дом — второй сервер не поднимается"
-                ),
-            },
+            ServeError::AlreadyRunning(o) => write!(f, "{}", crate::instance::occupied_message(o)),
             ServeError::Io(e) => write!(f, "{e}"),
             ServeError::Api(e) => write!(f, "{e}"),
         }
@@ -111,6 +100,9 @@ pub fn serve(opts: Options) -> Result<(), ServeError> {
         Err(occupied) => return Err(ServeError::AlreadyRunning(occupied)),
     };
     let demon = Arc::new(Demon::open(&opts.home, &actor, opts.scope).map_err(ServeError::Api)?);
+    // The guard belongs to the Demon from here: `home.activate` swaps it for
+    // the guard of the home the server serves next.
+    demon.hold(instance);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -118,31 +110,29 @@ pub fn serve(opts: Options) -> Result<(), ServeError> {
     // registers with the reactor at bind time, so binding before `block_on`
     // panics with "there is no reactor running" (found by the real-binary
     // lifecycle test, 01a1e0d0).
-    runtime.block_on(run(demon, &opts.home, instance, &opts.bind))
+    runtime.block_on(run(demon, &opts.bind))
 }
 
 /// The serving phase: bind, publish, announce, accept on both doors, and stop
 /// gracefully (one `bye` to every subscriber before the sockets close).
-async fn run(
-    demon: Arc<Demon>,
-    home: &Path,
-    instance: Instance,
-    bind: &str,
-) -> Result<(), ServeError> {
-    let listener = ipc::bind(home)?;
+async fn run(demon: Arc<Demon>, bind: &str) -> Result<(), ServeError> {
+    let listener = ipc::bind(&demon.home())?;
     let tcp = tokio::net::TcpListener::bind(bind).await?;
     let addr = tcp.local_addr()?;
     demon.bind_addr(&addr.to_string());
     // Before the readiness line: a subscriber that arrives after it reads must
     // never have missed a change of the home it asks about.
     demon.watch_home().map_err(ServeError::Io)?;
-    instance.publish(&demon.info())?;
+    demon.publish_record()?;
     print_readiness(&demon, addr);
     tokio::spawn(ipc::serve(demon.clone(), listener));
     let served = axum::serve(tcp, router(demon.clone()).into_make_service())
-        .with_graceful_shutdown(announce_stop(demon))
+        .with_graceful_shutdown(announce_stop(demon.clone()))
         .await;
-    drop(instance);
+    // The door and the record of the served home go together: a client that
+    // looks afterwards finds neither a record nor a socket to dial.
+    demon.release_ownership();
+    ipc::unbind(demon.socket());
     served.map_err(ServeError::Io)
 }
 
@@ -161,6 +151,19 @@ async fn announce_stop(demon: Arc<Demon>) {
         _ = term.recv() => {}
     }
     demon.begin_stop();
+    // REQ-SRV-07 AC4: the server OWNS the runs. A planned stop aborts the ones
+    // this home still has live — with their reason on the row — instead of
+    // leaving a detached role working after the platform is gone.
+    match demon.abort_live_runs(
+        "остановлено вместе с сервером: прогон принадлежит серверу, его остановка обрывает прогон \
+         (REQ-SRV-07 AC4)",
+    ) {
+        Ok(0) => {}
+        Ok(n) => {
+            println!("devai demon: {n} прогон(ов) оборваны вместе с сервером (причина записана)")
+        }
+        Err(e) => eprintln!("devai demon: живые прогоны не удалось закрыть: {e}"),
+    }
     println!("devai demon: останавливаюсь — подписчики получают `bye`");
     demon.stream().wait_until_idle(STOP_GRACE).await;
 }
@@ -168,14 +171,13 @@ async fn announce_stop(demon: Arc<Demon>) {
 /// What the operator reads on start: where the server is, what it holds, and
 /// what it did to the home before serving it.
 fn print_readiness(demon: &Demon, addr: std::net::SocketAddr) {
-    let socket = devai_api::discovery::socket_path(demon.home());
     println!(
         "devai demon: слушаю http://{addr} (дом: {}, автор записей: {}, область: {})",
         demon.home().display(),
         demon.actor(),
         demon.scope().as_str()
     );
-    println!("devai demon: местная дверь — {}", socket.display());
+    println!("devai demon: местная дверь — {}", demon.socket().display());
     println!("devai demon: спецификация — http://{addr}/v1/openapi.json");
     if demon.orphans_closed() > 0 {
         println!(

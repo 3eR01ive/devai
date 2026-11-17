@@ -272,10 +272,7 @@ impl ApiError {
     pub fn no_server(home: &std::path::Path) -> ApiError {
         ApiError::Server {
             code: crate::codes::NO_SERVER.to_string(),
-            message: format!(
-                "сервер платформы не запущен — поднимите его командой `devai demon` (дом: {})",
-                home.display()
-            ),
+            message: crate::codes::no_server_message(Some(home)),
         }
     }
 

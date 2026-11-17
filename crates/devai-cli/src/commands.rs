@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use anyhow::{Context as _, Result, bail};
 use devai_core::types::*;
 use devai_core::workflow;
-use devai_runtime::{Gate, worktree};
+use devai_runtime::Gate;
 use uuid::Uuid;
 
 use crate::outln;
@@ -23,8 +23,8 @@ use crate::{
 };
 use devai_api::{
     AdvanceReq, AgentAddReq, Api, ApiError, AskReq, ContractAddReq, DependReq, ExecStartReq,
-    MergeRecordReq, MutationResult, ProfileRatifyReq, ProfileRevokeReq, ProjectAddReq, PublishReq,
-    ReviseReq, RunLaunch, RunReq, SupervisedRunReq, TaskCreateReq, TaskProjectSetReq,
+    MutationResult, ProfileRatifyReq, ProfileRevokeReq, ProjectAddReq, PublishReq, ReviseReq,
+    RunLaunch, RunReq, SupervisedRunReq, TaskCreateReq, TaskMergeReq, TaskProjectSetReq,
     TaskRenameReq,
 };
 
@@ -1898,17 +1898,18 @@ fn render_supervised_result(
 /// The merge gate (REQ-WT-07): a plain `git merge` of the task's
 /// platform-created `rework/<task-id>` branch into the workspace's current
 /// baseline branch, performed ONLY because a human invoked this command.
-/// This is deliberately the single merge path in the platform — the git
-/// invocation lives in the CLI, behind a human subcommand, so no
-/// engine/runtime code can reach it, and it rewrites nothing: fast-forward
-/// or ordinary merge commit made with the HUMAN's git identity; a conflict
-/// leaves the merge to the human, unrecorded. The target baseline is the
-/// branch checked out when the command runs (OQ-9: the business does not
-/// fix a configured baseline — what the human has checked out is theirs to
-/// merge into). Task state is untouched by design: the merge is a repository
-/// act, recorded (API `task.merge`) as a decision + event, not a workflow
-/// transition. Cycle 2 moves the RECORDING behind the API; the repository
-/// act stays here exactly where REQ-WT-07 ratified it.
+///
+/// This is the single merge path in the platform and it stays behind a human
+/// subcommand — but the ACT now runs on the SERVER (`task.merge`), because the
+/// console is a thin client like the window and the phone (REQ-SRV-05 AC2/AC4,
+/// REQ-SRV-01): the CLI names the operation and the checkout, and holds no git
+/// act of its own. It rewrites nothing: fast-forward or ordinary merge commit
+/// made with the HUMAN's git identity; a conflict leaves the merge to the human,
+/// unrecorded. The target baseline is the branch checked out when the command
+/// runs (OQ-9: the business does not fix a configured baseline — what the human
+/// has checked out is theirs to merge into). Task state is untouched by design:
+/// the merge is a repository act, recorded as a decision + event, not a
+/// workflow transition.
 fn task_merge(
     ctx: &Ctx,
     id: &str,
@@ -1916,37 +1917,15 @@ fn task_merge(
     rationale: Option<String>,
     json: bool,
 ) -> Result<()> {
-    let task = ctx.api().task_get(id).map_err(render_api_error)?;
     let repo = match workspace {
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().context("no current directory; pass --workspace")?,
     };
-    if !worktree::is_git_repo(&repo) {
-        bail!(
-            "{} is not a git repository — nothing to merge into",
-            repo.display()
-        );
-    }
-    let branch = worktree::branch_name(task.id);
-    if !worktree::has_branch(&repo, task.id) {
-        bail!(
-            "task {} has no `{branch}` branch — a writing stage creates it via the platform worktree; there is nothing to merge",
-            short(&task.id)
-        );
-    }
-    let head_before = git_in(&repo, &["rev-parse", "--verify", "HEAD"])
-        .context("baseline checkout has no commits to merge into")?;
-    git_in(&repo, &["merge", "--no-edit", &branch])?;
-    let head_after = git_in(&repo, &["rev-parse", "HEAD"])?;
-
     let r = ctx
         .api()
-        .task_merge_record(MergeRecordReq {
-            id: task.id.to_string(),
-            branch: branch.clone(),
-            workspace: repo.display().to_string(),
-            head_before: head_before.clone(),
-            head_after: head_after.clone(),
+        .task_merge_run(TaskMergeReq {
+            id_prefix: id.to_string(),
+            workspace: Some(repo.display().to_string()),
             rationale,
         })
         .map_err(render_api_error)?;
@@ -1960,8 +1939,11 @@ fn task_merge(
         );
     } else {
         outln!(
-            "merged `{branch}` into {}  {head_before} → {head_after}",
-            repo.display()
+            "merged `{}` into {}  {} → {}",
+            r.branch,
+            r.workspace,
+            r.head_before,
+            r.head_after
         );
         outln!(
             "branch and worktree persist — their removal is a lifecycle decision the platform does not automate (OQ-1)"
@@ -2020,26 +2002,6 @@ fn ratify_empty_rework(ctx: &Ctx, id: &str, rationale: Option<String>, json: boo
         outln!("next: {}", r.allowed_operations.join(" | "));
     }
     Ok(())
-}
-
-/// Read-only git plumbing for the merge gate: the CLI never grows domain
-/// logic, it only performs exactly the one repository act a human ordered
-/// (REQ-WT-07 — the git invocation stays CLI-side BY RATIFICATION; it is a
-/// repository act, not store access, and is out of the REQ-MUT-02 scope).
-fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .with_context(|| format!("launch git in {}", dir.display()))?;
-    if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn task_signature(ctx: &Ctx, id: &str, json: bool) -> Result<()> {

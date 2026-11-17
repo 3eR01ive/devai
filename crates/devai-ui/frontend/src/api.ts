@@ -13,8 +13,9 @@
 // отдельной реализации чтения/записи у телефона нет.
 //
 // Машинные команды (`session_info`, `stream_url`, `homes_activate`, `lan_*`,
-// `inbox_view`, `artifact_content`, `task_merge`) остаются своими: это факты
-// этой машины и этого процесса, а не данные платформы (REQ-SRV-05 AC4).
+// `inbox_view`, `artifact_content`) остаются своими: это факты этой машины и
+// этого процесса, а не данные платформы (REQ-SRV-05 AC4). Влитие — НЕ такая
+// команда: это доменный акт, его выполняет сервер (`task.merge`).
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type {
   LiveDiffView,
@@ -223,9 +224,22 @@ export const api = {
     writeThen("task.accept", { id_prefix, rationale }, () =>
       callOperation<StatusView>("task.status", { id_prefix }),
     ),
-  /** Влитие ветки задачи в выложенную baseline — машинный акт (git за CLI). */
-  taskMerge: (id_prefix: string, rationale: string | null) =>
-    invoke<MergeOutcome>("task_merge", { id_prefix, rationale }),
+  /** Влитие ветки задачи в baseline — ТОТ ЖЕ акт, что `devai task merge`:
+   *  операция `task.merge` СЕРВЕРА (git-действие у сервера, REQ-SRV-05 AC4);
+   *  окно только называет операцию и рисует ответ, своей реализации git нет. */
+  taskMerge: async (id_prefix: string, rationale: string | null): Promise<MergeOutcome> => {
+    const r = await callOperation<{
+      branch: string;
+      workspace: string;
+      head_before: string;
+      head_after: string;
+    }>("task.merge", { id_prefix, workspace: null, rationale });
+    return {
+      branch: r.branch,
+      commit: r.head_after,
+      text: `merged ${r.branch} into ${r.workspace}  ${r.head_before} → ${r.head_after}`,
+    };
+  },
   taskReturn: (id_prefix: string, rationale: string | null) =>
     writeThen("task.return", { id_prefix, rationale }, () =>
       callOperation<StatusView>("task.status", { id_prefix }),

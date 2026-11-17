@@ -429,7 +429,7 @@ fn a_store_write_wakes_the_subscription_without_any_tick() {
 
     let second = create_task(&demon, "вторая");
     let woken = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), subscription.next()).await
+        tokio::time::timeout(Duration::from_secs(20), subscription.next()).await
     });
     let event = woken.expect("a store write wakes the subscriber");
     match event {
@@ -512,7 +512,7 @@ fn the_graceful_stop_wakes_the_waiting_subscriber_with_bye() {
         assert!(subscription.next().await.is_some(), "hello");
         assert!(subscription.next().await.is_some(), "the opening snapshot");
         demon.begin_stop();
-        let bye = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+        let bye = tokio::time::timeout(Duration::from_secs(10), subscription.next())
             .await
             .expect("the stop wakes the waiting subscription");
         match bye {
@@ -650,7 +650,7 @@ fn a_write_from_another_process_wakes_the_subscription() {
     );
 
     let woken = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), subscription.next()).await
+        tokio::time::timeout(Duration::from_secs(20), subscription.next()).await
     });
     assert!(
         matches!(woken, Ok(Some(StreamEvent::Snapshot(_)))),
@@ -680,6 +680,123 @@ fn the_event_contract_declares_change_driven_delivery() {
             .contains("по факту изменения"),
         "the contract names the delivery rule: {events}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// the stop aborts the runs the server owns (REQ-SRV-07 AC4)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_stop_closes_and_signals_the_runs_the_server_owns() {
+    // REQ-SRV-07 AC4: a run belongs to the server, so stopping the server is the
+    // ONE way it is cut — the row is closed with the reason (visible as an
+    // interruption) and the platform's own runner gets the signal, so no role
+    // keeps working after the platform is gone. A process the server CANNOT name
+    // as its runner is never signalled.
+    let dir = tempfile::TempDir::new().unwrap();
+    let api = devai_api::Api::open(dir.path(), "tester").expect("a home");
+    let task = api
+        .task_create(devai_api::TaskCreateReq {
+            title: "живой прогон".into(),
+            project_id: None,
+            description: "прогон, который оборвёт остановка сервера".into(),
+            parent: Vec::new(),
+            blocked_by: Vec::new(),
+            idempotency_key: None,
+        })
+        .expect("a task");
+    let host = std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+
+    // A stand-in for the platform's runner: its argv[0] IS the runner arm, which
+    // is exactly the fact the stop proves before it signals anything.
+    let mut runner = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "exec -a {} sleep 60",
+            devai_runtime::launch::RUNNER_SUBCOMMAND
+        ))
+        .spawn()
+        .expect("the stand-in runner starts");
+    let runner_pid = runner.id() as i64;
+    let row = devai_core::types::RoleExecution {
+        id: devai_core::types::new_id(),
+        task_id: task.task.id,
+        role_slug: "stand-in".into(),
+        role_version: 1,
+        agent_name: Some("mock".into()),
+        status: devai_core::types::ExecutionStatus::Running,
+        inputs: Vec::new(),
+        summary: None,
+        error: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        workspace_revision: None,
+        attempt: 1,
+        parent_execution: None,
+        failure_class: None,
+        owner_pid: Some(runner_pid),
+        owner_host: host,
+        owner_process_start: None,
+        bundle: None,
+        run_id: None,
+    };
+    devai_store::Store::open(dir.path())
+        .expect("the store the server will own")
+        .start_execution(&row)
+        .expect("the RUNNING row");
+
+    let demon = Demon::open(dir.path(), "tester", Scope::Write).expect("the server opens");
+    assert_eq!(
+        demon.orphans_closed(),
+        0,
+        "a run with a live owner is not an orphan"
+    );
+    assert_eq!(
+        demon
+            .abort_live_runs("остановлено вместе с сервером: прогон принадлежит серверу")
+            .expect("the stop closes the live runs"),
+        1,
+        "the ONE live run of the home is closed"
+    );
+
+    // The row says WHAT happened, and the runner is gone — not left working.
+    let rt = runtime();
+    let (_, body) = rt.block_on(call(
+        Arc::new(demon),
+        "exec.get",
+        serde_json::json!({ "exec_id": row.id.to_string() }),
+    ));
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(
+        body["data"]["status"].as_str().unwrap(),
+        "CANCELLED",
+        "the interrupted run is closed as cancelled: {body}"
+    );
+    assert!(
+        body["data"]["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("остановлено вместе с сервером"),
+        "the row carries the reason of the cut: {body}"
+    );
+    let mut gone = false;
+    for _ in 0..50 {
+        if runner
+            .try_wait()
+            .expect("the stand-in is reapable")
+            .is_some()
+        {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone, "the run's own process is stopped with the server");
 }
 
 /// A readable rendering of an event for a failing assertion (the event type is

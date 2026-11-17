@@ -68,12 +68,27 @@ impl Instance {
     }
 }
 
+/// The ONE sentence about a home another process holds (mt/dry): the second
+/// start and a `home.activate` aimed at a served home read the same words.
+pub fn occupied_message(occupied: &Occupied) -> String {
+    match &occupied.info {
+        Some(info) => format!(
+            "сервер платформы уже работает на http://{} (pid {}, дом {}) — второй на этот дом не \
+             поднимается",
+            info.addr, info.pid, info.home
+        ),
+        None => "другой процесс уже держит этот дом — второй сервер не поднимается".to_string(),
+    }
+}
+
 impl Drop for Instance {
     fn drop(&mut self) {
         // A graceful stop removes the record: the next client to look finds no
         // server and says so (REQ-SRV-02 AC3) instead of dialling a dead
-        // address. The IPC socket goes with it.
+        // address. The SOCKET is the process's own door, not the home's: it is
+        // removed by the stop (`ipc::unbind`) and NEVER by a home that is only
+        // being given up — a `home.activate` moves the home while this process
+        // keeps answering on the door it bound.
         let _ = std::fs::remove_file(&self.record);
-        crate::ipc::unbind(&self.home);
     }
 }
