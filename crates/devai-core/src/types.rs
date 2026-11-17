@@ -1590,6 +1590,32 @@ pub mod merge_row_status {
     pub const STOPPED: &str = "STOPPED";
 }
 
+/// The status tokens of a run question: a stop leaves it OPEN; the operator's
+/// answer closes it (and a second answer is refused). Named, never a bare
+/// literal at the SQL and the reader (arch/no-magic).
+pub mod merge_question_status {
+    pub const OPEN: &str = "OPEN";
+    pub const ANSWERED: &str = "ANSWERED";
+}
+
+/// The answer vocabulary of a SEMANTIC stop (REQ-MM-06/09): the options a
+/// question carries and the answers the execution accepts are ONE dictionary —
+/// the `attempt_limit_answer` discipline. Both options name a SIDE, because a
+/// stop exists exactly where a side must be chosen; free phrasing is refused
+/// with this list instead of being silently read as one of them.
+pub mod merge_choice {
+    pub const PREPARED: &str = "оставить прочтение подготовленного набора";
+    pub const BRANCH: &str = "оставить прочтение ветки";
+    pub const ALL: [&str; 2] = [PREPARED, BRANCH];
+
+    /// The declared option `text` names, or `None`. Matching is on the stored
+    /// words only (trim + lowercase) — never on free phrasing.
+    pub fn parse(text: &str) -> Option<&'static str> {
+        let asked = text.trim().to_lowercase();
+        ALL.into_iter().find(|option| *option == asked)
+    }
+}
+
 /// One case of a prepared merge set (REQ-MM-02/04/06): the class, the template
 /// that resolved it (or nothing), the human explanation of what happened, the
 /// diagnosis of a stop, and the exact points the case moved the prepared tree
@@ -1630,7 +1656,7 @@ pub struct MergeCheckOutcome {
 
 /// The human's signature over ONE prepared set (REQ-MM-09): the actor, the
 /// reason, and the exact points and cases it binds. Not eternal, not reusable.
-#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct MergeCaseSignature {
     pub task_id: Id,
     pub class: String,
@@ -1784,6 +1810,13 @@ pub mod decision_kind {
     /// question id and the run that was refused. `rationale` keeps the
     /// human's words verbatim; `actor`/`created_at` are the who and when.
     pub const USAGE_BUDGET: &str = "usage_budget";
+    /// The operator's choice among incompatible readings of a semantic merge
+    /// collision (REQ-MM-06/09): the human answered the RUN's question, and the
+    /// platform executed that answer in the prepared tree. `refs` cite the run,
+    /// the question and the branch; `payload` carries the choice, the answer
+    /// verbatim and the class it resolved. It is NOT a rework_merge: the work
+    /// was already accepted, only its placement was decided.
+    pub const MERGE_CASE_RESOLVED: &str = "merge_case_resolved";
     /// Полный перечень видов решений — та же дисциплина, что у `event_kind::ALL`:
     /// читатель, который перечисляет виды (например отбор подписи), сверяется с
     /// ним, а не с собственной памятью.
@@ -1797,6 +1830,7 @@ pub mod decision_kind {
         QUALITY_RETURN,
         ATTEMPT_LIMIT_ANSWER,
         USAGE_BUDGET,
+        MERGE_CASE_RESOLVED,
     ];
 }
 

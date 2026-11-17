@@ -2374,20 +2374,6 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
 // Declared merge templates (REQ-MM-05) — project data of the merge-master.
 // ---------------------------------------------------------------------------
 
-/// The closed marker vocabulary a template may declare: what kind of
-/// collision it claims to recognise. An unknown token is a loud load error —
-/// a template may not "recognise" something the code cannot detect.
-pub const MERGE_MARKERS: [&str; 3] = ["colliding_rank", "additive_entries", "snapshot_drift"];
-
-/// The closed transform vocabulary: what a recognised collision is rewritten
-/// into. Same discipline as [`MERGE_MARKERS`] — declared data names one of
-/// these, nothing else.
-pub const MERGE_TRANSFORMS: [&str; 3] = [
-    "renumber_manifest_step",
-    "union_added_entries",
-    "regenerate_declared",
-];
-
 /// One declared readiness check of the prepared set: a name a human reads and
 /// the command that must exit zero in the prepared tree.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
@@ -2431,9 +2417,12 @@ impl MergeTemplates {
             .find(|t| t.scope.iter().any(|g| crate::config::glob_match(g, path)))
     }
 
-    /// The one rule both declarations obey: names non-empty and unique,
-    /// closed vocabularies, a proof, a non-empty scope, and the transform's
-    /// required parameters. Every message NAMES the key it is about.
+    /// The SHAPE both declarations obey: names non-empty and unique, a proof,
+    /// a non-empty scope, a command that runs. The vocabulary itself (which
+    /// markers/transforms exist and what parameters each needs) lives with the
+    /// executor in ONE dispatch table (`devai_runtime::merge_master`), so a new
+    /// kind is one edit site, not two copies that can drift
+    /// (mt/change-isolation). Every message NAMES the key it is about.
     pub fn validate(&self, where_: &str) -> StoreResult<()> {
         let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
         for (i, c) in self.checks.iter().enumerate() {
@@ -2461,22 +2450,6 @@ impl MergeTemplates {
                     t.name
                 )));
             }
-            if !MERGE_MARKERS.contains(&t.marker.as_str()) {
-                return Err(cfg_err(format!(
-                    "{where_}: template `{}`: `marker` = `{}` is not one of {}",
-                    t.name,
-                    t.marker,
-                    MERGE_MARKERS.join(" | ")
-                )));
-            }
-            if !MERGE_TRANSFORMS.contains(&t.transform.as_str()) {
-                return Err(cfg_err(format!(
-                    "{where_}: template `{}`: `transform` = `{}` is not one of {}",
-                    t.name,
-                    t.transform,
-                    MERGE_TRANSFORMS.join(" | ")
-                )));
-            }
             if t.proof.trim().is_empty() {
                 return Err(cfg_err(format!(
                     "{where_}: template `{}`: `proof` is empty — a template that cannot prove its result is a guess",
@@ -2488,23 +2461,6 @@ impl MergeTemplates {
                     "{where_}: template `{}`: `scope` is empty — a transform with no bounded area would touch anything",
                     t.name
                 )));
-            }
-            let required: &[&str] = match t.transform.as_str() {
-                "renumber_manifest_step" => &["manifest", "script_dir"],
-                "regenerate_declared" => &["command"],
-                _ => &[],
-            };
-            for key in required {
-                if t.parameters
-                    .get(*key)
-                    .map(|v| v.trim().is_empty())
-                    .unwrap_or(true)
-                {
-                    return Err(cfg_err(format!(
-                        "{where_}: template `{}`: parameter `{key}` is missing or empty — the transform cannot run",
-                        t.name
-                    )));
-                }
             }
         }
         Ok(())
@@ -4751,8 +4707,11 @@ mod merge_template_tests {
         );
     }
 
-    /// REQ-MM-05 AC2: a typo'd key, an empty name, a missing proof, an unknown
-    /// transform and a missing parameter all FAIL LOUDLY and name the key.
+    /// REQ-MM-05 AC2: a typo'd key, an empty name, a missing proof, an empty
+    /// scope and a duplicate name all FAIL LOUDLY and name the key. The
+    /// vocabulary (an unknown marker/transform, a missing transform parameter)
+    /// is validated by the EXECUTOR's one table at run start — its tests live
+    /// beside it, so the two lists cannot drift apart.
     #[test]
     fn an_incomplete_declaration_fails_loudly_naming_the_key() {
         let cases: [(&str, &str, &str); 5] = [
@@ -4772,14 +4731,14 @@ mod merge_template_tests {
                 "proof",
             ),
             (
-                "unknown_transform",
-                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: guess_it\n      proof: p\n",
-                "transform",
+                "empty_scope",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: []\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n",
+                "scope",
             ),
             (
-                "missing_parameter",
-                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m}\n",
-                "script_dir",
+                "duplicate_name",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n    - name: t\n      marker: snapshot_drift\n      scope: [\"s.json\"]\n      transform: regenerate_declared\n      proof: p\n      parameters: {command: sh gen.sh}\n",
+                "duplicate",
             ),
         ];
         for (label, body, key) in cases {

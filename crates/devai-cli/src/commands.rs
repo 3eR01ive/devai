@@ -3843,6 +3843,21 @@ fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
                         outln!("     {reason}");
                     }
                 }
+                if !view.unavailable.is_empty() {
+                    outln!("  вне очереди (работа не вливается):");
+                    for row in &view.unavailable {
+                        outln!(
+                            "   • {} — {} [{}] {}",
+                            row.name,
+                            row.branch,
+                            merge_row_word(&row.status),
+                            row.task_id
+                        );
+                        if let Some(reason) = &row.reason {
+                            outln!("     {reason}");
+                        }
+                    }
+                }
                 outln!("{}", view.note);
             }
             Ok(())
@@ -3999,8 +4014,17 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
                 .unwrap_or_default()
         );
         outln!("    {}", item.explanation);
+        if let Some(against) = &item.probed_against {
+            outln!(
+                "    класс поставлен против состояния {}",
+                &against[..against.len().min(8)]
+            );
+        }
         for file in &item.files {
             outln!("    файл {} ({})", file.path, file.status);
+            if let Some(error) = &file.diff_error {
+                outln!("      дифф не прочитан: {error}");
+            }
         }
         if let Some(question) = &item.question {
             outln!("    вопрос человеку: {}", question.text);
@@ -4028,6 +4052,12 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
                     }
                 }
             }
+        }
+    }
+    for row in &view.unavailable {
+        outln!("\n  не вливается: {} — {}", row.name, row.branch);
+        if let Some(reason) = &row.reason {
+            outln!("    {reason}");
         }
     }
     for waiting in &view.waiting {

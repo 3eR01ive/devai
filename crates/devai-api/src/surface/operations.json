@@ -177,7 +177,7 @@
  {
   "name": "merge.answer",
   "op_class": "mutation",
-  "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses."
+  "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer must be one of the question's DECLARED readings (free phrasing is refused with the list) — the two sides the case cannot choose between. It is data of the RUN, never of the task. The run is marked ANSWERED; the NEXT preparation EXECUTES the choice in the prepared tree and records it as a `merge_case_resolved` decision attributed to the human, so «answer → prepare → same stop» has an exit. An empty answer, an undeclared reading or a second answer of the same question refuses."
  },
  {
   "name": "merge.apply",
@@ -187,17 +187,17 @@
  {
   "name": "merge.prepare",
   "op_class": "mutation",
-  "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run."
+  "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. Each case is placed only after its class is known; a placement surprise is re-classified before any edit. An answered semantic stop is executed instead of asked again. The baseline is not moved by a single commit; the declared checks run after EVERY case, and a red check stops the queue with the check's name (the rows that were not attempted are stopped as a queue halt); an identical prepared set is returned instead of a second run."
  },
  {
   "name": "merge.preview",
   "op_class": "read",
-  "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing."
+  "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the prepared point each class was measured against, the waiting rows, the tasks that cannot be placed at all, the declared check outcomes, the totals («влито N, остановлено M, ждёт K») and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing."
  },
  {
   "name": "merge.queue",
   "op_class": "read",
-  "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies."
+  "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting (waiting is transitive: a row whose in-queue dependency waits, waits too), an accepted task whose branch is gone is NAMED in `unavailable` instead of silently missing, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies."
  },
  {
   "name": "merge.sign",

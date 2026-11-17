@@ -2702,6 +2702,13 @@
           "diff": {
             "type": "string"
           },
+          "diff_error": {
+            "description": "Set when the diff could not be read: an empty `diff` must never stand for \"no changes\" (rel/error-context).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": "string"
           },
@@ -2775,6 +2782,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "probed_against": {
+            "description": "The prepared point the class was measured against (REQ-MM-10 AC2).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "question": {
             "anyOf": [
@@ -3161,6 +3175,11 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "unavailable": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "waiting": {
             "format": "uint32",
             "minimum": 0.0,
@@ -3172,6 +3191,7 @@
           "prepared",
           "stopped",
           "total",
+          "unavailable",
           "waiting"
         ],
         "type": "object"
@@ -11384,7 +11404,7 @@
     },
     "/v1/ops/merge.answer": {
       "post": {
-        "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer must be one of the question's DECLARED readings (free phrasing is refused with the list) — the two sides the case cannot choose between. It is data of the RUN, never of the task. The run is marked ANSWERED; the NEXT preparation EXECUTES the choice in the prepared tree and records it as a `merge_case_resolved` decision attributed to the human, so «answer → prepare → same stop» has an exit. An empty answer, an undeclared reading or a second answer of the same question refuses.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "merge.answer",
         "requestBody": {
           "content": {
@@ -11457,6 +11477,12 @@
                         },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
+                        },
+                        "unavailable": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -11466,7 +11492,8 @@
                         "questions",
                         "reused",
                         "run",
-                        "totals"
+                        "totals",
+                        "unavailable"
                       ],
                       "title": "MergePrepareView",
                       "type": "object"
@@ -11519,7 +11546,7 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses.",
+        "summary": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer must be one of the question's DECLARED readings (free phrasing is refused with the list) — the two sides the case cannot choose between. It is data of the RUN, never of the task. The run is marked ANSWERED; the NEXT preparation EXECUTES the choice in the prepared tree and records it as a `merge_case_resolved` decision attributed to the human, so «answer → prepare → same stop» has an exit. An empty answer, an undeclared reading or a second answer of the same question refuses.",
         "x-input-model": "MergeAnswerReq",
         "x-op-class": "mutation",
         "x-output-model": "MergePrepareView"
@@ -11609,6 +11636,12 @@
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
                         },
+                        "unavailable": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
+                        },
                         "waiting": {
                           "items": true,
                           "type": "array"
@@ -11626,6 +11659,7 @@
                         "report",
                         "run",
                         "totals",
+                        "unavailable",
                         "waiting"
                       ],
                       "title": "MergePreviewView",
@@ -11687,7 +11721,7 @@
     },
     "/v1/ops/merge.prepare": {
       "post": {
-        "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. Each case is placed only after its class is known; a placement surprise is re-classified before any edit. An answered semantic stop is executed instead of asked again. The baseline is not moved by a single commit; the declared checks run after EVERY case, and a red check stops the queue with the check's name (the rows that were not attempted are stopped as a queue halt); an identical prepared set is returned instead of a second run.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "merge.prepare",
         "requestBody": {
           "content": {
@@ -11744,6 +11778,12 @@
                         },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
+                        },
+                        "unavailable": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -11753,7 +11793,8 @@
                         "questions",
                         "reused",
                         "run",
-                        "totals"
+                        "totals",
+                        "unavailable"
                       ],
                       "title": "MergePrepareView",
                       "type": "object"
@@ -11806,7 +11847,7 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run.",
+        "summary": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. Each case is placed only after its class is known; a placement surprise is re-classified before any edit. An answered semantic stop is executed instead of asked again. The baseline is not moved by a single commit; the declared checks run after EVERY case, and a red check stops the queue with the check's name (the rows that were not attempted are stopped as a queue halt); an identical prepared set is returned instead of a second run.",
         "x-input-model": "MergePrepareReq",
         "x-op-class": "mutation",
         "x-output-model": "MergePrepareView"
@@ -11814,7 +11855,7 @@
     },
     "/v1/ops/merge.preview": {
       "post": {
-        "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the prepared point each class was measured against, the waiting rows, the tasks that cannot be placed at all, the declared check outcomes, the totals («влито N, остановлено M, ждёт K») and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "merge.preview",
         "requestBody": {
           "content": {
@@ -11891,6 +11932,12 @@
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
                         },
+                        "unavailable": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
+                        },
                         "waiting": {
                           "items": true,
                           "type": "array"
@@ -11908,6 +11955,7 @@
                         "report",
                         "run",
                         "totals",
+                        "unavailable",
                         "waiting"
                       ],
                       "title": "MergePreviewView",
@@ -11961,7 +12009,7 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.",
+        "summary": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the prepared point each class was measured against, the waiting rows, the tasks that cannot be placed at all, the declared check outcomes, the totals («влито N, остановлено M, ждёт K») and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.",
         "x-input-model": "MergePreviewReq",
         "x-op-class": "read",
         "x-output-model": "MergePreviewView"
@@ -11969,7 +12017,7 @@
     },
     "/v1/ops/merge.queue": {
       "post": {
-        "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting (waiting is transitive: a row whose in-queue dependency waits, waits too), an accepted task whose branch is gone is NAMED in `unavailable` instead of silently missing, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
         "operationId": "merge.queue",
         "requestBody": {
           "content": {
@@ -12024,6 +12072,13 @@
                             "$ref": "#/components/schemas/MergeQueueRowView"
                           },
                           "type": "array"
+                        },
+                        "unavailable": {
+                          "description": "Accepted tasks whose work can never be placed because the branch is gone. Named, never silently dropped (ratified Q5).",
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -12031,7 +12086,8 @@
                         "base_ref",
                         "note",
                         "repo",
-                        "rows"
+                        "rows",
+                        "unavailable"
                       ],
                       "title": "MergeQueueView",
                       "type": "object"
@@ -12084,7 +12140,7 @@
             "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
           }
         },
-        "summary": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.",
+        "summary": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting (waiting is transitive: a row whose in-queue dependency waits, waits too), an accepted task whose branch is gone is NAMED in `unavailable` instead of silently missing, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.",
         "x-input-model": "MergeQueueReq",
         "x-op-class": "read",
         "x-output-model": "MergeQueueView"
@@ -12154,6 +12210,12 @@
                         },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
+                        },
+                        "unavailable": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
                         }
                       },
                       "required": [
@@ -12163,7 +12225,8 @@
                         "questions",
                         "reused",
                         "run",
-                        "totals"
+                        "totals",
+                        "unavailable"
                       ],
                       "title": "MergePrepareView",
                       "type": "object"

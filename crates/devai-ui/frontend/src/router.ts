@@ -6,6 +6,7 @@ import ModelsView from "./views/ModelsView.vue";
 import LanView from "./views/LanView.vue";
 import UsageView from "./views/UsageView.vue";
 import PairView from "./views/PairView.vue";
+import MergeView from "./views/MergeView.vue";
 import ProtoTasks from "./proto/ProtoTasks.vue";
 import ProtoTask from "./proto/ProtoTask.vue";
 
@@ -34,5 +35,8 @@ export const router = createRouter({
     { path: "/ops", name: "ops", component: OpsView },
     // Экран расхода токенов (REQ-USG-08): сутки/месяц, топ-задачи, прогноз.
     { path: "/usage", name: "usage", component: UsageView },
+    // Очередь вливания (task 01a1a40a): принятые ветки, подготовленный набор,
+    // разбор каждого столкновения и кнопка «влить» — один акт человека.
+    { path: "/merge", name: "merge", component: MergeView },
   ],
 });

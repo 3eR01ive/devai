@@ -416,6 +416,9 @@ pub fn question_from_row(r: &Row) -> StoreResult<Question> {
 
 /// The SELECT column list of [`merge_run_from_row`], in ONE place so the
 /// reader and every query cannot drift.
+pub const DECISION_COLUMNS: &str =
+    "id,task_id,kind,verdict,actor,rationale,refs,created_at,payload";
+
 pub const MERGE_RUN_COLUMNS: &str = "id,repo,base_ref,base_head,preview_branch,preview_dir,status,checks,report,signature_actor,signature_rationale,signed_base_head,signed_preview_head,signed_cases,created_at,prepared_at,signed_at,applied_at";
 
 fn json_array_or_default<T: DeserializeOwned>(s: Option<String>) -> StoreResult<Vec<T>> {

@@ -58,6 +58,9 @@ import type {
   StatusView,
   SwitchResultView,
   Task,
+  MergePreviewView,
+  MergePrepareView,
+  MergeQueueView,
   UiError,
   WaitSnapshot,
   WorkflowEvent,
@@ -241,6 +244,28 @@ export const api = {
       text: `merged ${r.branch} into ${r.workspace}  ${r.head_before} → ${r.head_after}`,
     };
   },
+  /** Очередь вливания (task 01a1a40a): те же шесть операций, что `devai merge`:
+   *  очередь, подготовка в ОТДЕЛЬНОМ дереве, чтение набора, подпись, вливание
+   *  и ответ на смысловую остановку. Подпись и вливание сервер сам отказывает
+   *  не-человеческой сессии — окно только называет операцию. */
+  mergeQueue: (workspace: string) =>
+    callOperation<MergeQueueView>("merge.queue", { workspace }),
+  mergePrepare: (workspace: string) =>
+    callOperation<MergePrepareView>("merge.prepare", { workspace }),
+  mergeShow: (run: string | null) =>
+    callOperation<MergePreviewView>("merge.preview", { run }),
+  mergeSign: (run: string, rationale: string) =>
+    writeThen("merge.sign", { run, rationale }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run }),
+    ),
+  mergeApply: (run: string, rationale: string) =>
+    writeThen("merge.apply", { run, rationale }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run: run ?? null }),
+    ),
+  mergeAnswer: (run: string, task: string, answer: string) =>
+    writeThen("merge.answer", { run, task, answer }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run }),
+    ),
   taskReturn: (id_prefix: string, rationale: string | null) =>
     writeThen("task.return", { id_prefix, rationale }, () =>
       callOperation<StatusView>("task.status", { id_prefix }),

@@ -1373,6 +1373,156 @@ export interface LanStatus {
   started_at: string | null;
 }
 
+
+// --- очередь вливания (task 01a1a40a, REQ-MM-01…10) ---
+// Зеркало merge.* моделей devai-api. Окно НИЧЕГО не пересчитывает: класс,
+// объяснение, диффы и доступность кнопки приходят из операций чтения.
+
+export interface MergeQueueRow {
+  task_id: string;
+  name: string;
+  branch: string;
+  start_point: string | null;
+  status: string;
+  wait_on: string[];
+  reason: string | null;
+}
+
+export interface MergeQueueView {
+  repo: string;
+  base_ref: string;
+  base_head: string;
+  rows: MergeQueueRow[];
+  unavailable: MergeQueueRow[];
+  cycle: string | null;
+  note: string;
+}
+
+export interface MergeCheckOutcome {
+  name: string;
+  command: string;
+  ok: boolean;
+  exit_code: number | null;
+  tail: string;
+}
+
+export interface MergeButtonView {
+  label: string;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface MergeTotals {
+  prepared: number;
+  merged: number;
+  stopped: number;
+  waiting: number;
+  unavailable: number;
+  total: number;
+}
+
+export interface MergeRunQuestion {
+  id: string;
+  run_id: string;
+  task_id: string | null;
+  text: string;
+  context: string | null;
+  options: string[];
+  status: string;
+  answer: string | null;
+  answered_by: string | null;
+  answered_at: string | null;
+  created_at: string;
+}
+
+export interface MergeRun {
+  id: string;
+  repo: string;
+  base_ref: string;
+  base_head: string;
+  preview_branch: string;
+  preview_dir: string;
+  status: string;
+  checks: MergeCheckOutcome[];
+  report: unknown;
+  signature_actor: string | null;
+  signature_rationale: string | null;
+  signed_base_head: string | null;
+  signed_preview_head: string | null;
+  signed_cases: unknown[];
+  created_at: string;
+  prepared_at: string | null;
+  signed_at: string | null;
+  applied_at: string | null;
+}
+
+export interface MergeRunItem {
+  run_id: string;
+  task_id: string;
+  ord: number;
+  name: string;
+  branch: string;
+  start_point: string | null;
+  status: string;
+  class: string | null;
+  template: string | null;
+  explanation: string;
+  diagnosis: unknown;
+  into_before: string | null;
+  into_after: string | null;
+  commit: string | null;
+}
+
+export interface MergePrepareView {
+  run: MergeRun;
+  items: MergeRunItem[];
+  questions: MergeRunQuestion[];
+  unavailable: MergeQueueRow[];
+  button: MergeButtonView;
+  totals: MergeTotals;
+  reused: boolean;
+  note: string;
+}
+
+export interface MergeCaseFile {
+  path: string;
+  status: string;
+  diff: string;
+  diff_error: string | null;
+}
+
+export interface MergeCaseView {
+  task_id: string;
+  name: string;
+  branch: string;
+  status: string;
+  class: string | null;
+  template: string | null;
+  explanation: string;
+  diagnosis: unknown;
+  probed_against: string | null;
+  files: MergeCaseFile[];
+  commit: string | null;
+  question: MergeRunQuestion | null;
+}
+
+export interface MergePreviewView {
+  run: MergeRun;
+  base_ref: string;
+  base_head: string;
+  preview_head: string | null;
+  preview_dir: string;
+  items: MergeCaseView[];
+  unavailable: MergeQueueRow[];
+  waiting: unknown[];
+  questions: MergeRunQuestion[];
+  checks: MergeCheckOutcome[];
+  button: MergeButtonView;
+  totals: MergeTotals;
+  report: unknown;
+  note: string;
+}
+
 // --- HTTP/JSON-поверхность телефона (task 01a1be98, quality return R9) ---
 // Зеркало конверта POST /rpc: {command, params} → {ok, data | error}.
 // Паритет с Rust-константами RPC_ENVELOPE_FIELDS закреплён cargo-тестом

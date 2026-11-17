@@ -2504,9 +2504,10 @@ impl Store {
     }
 
     pub fn list_decisions(&self, task_id: Id) -> StoreResult<Vec<Decision>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id,task_id,kind,verdict,actor,rationale,refs,created_at,payload FROM decisions WHERE task_id=?1 ORDER BY created_at",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM decisions WHERE task_id=?1 ORDER BY created_at, id",
+            rows::DECISION_COLUMNS
+        ))?;
         let mut rows = stmt.query(params![task_id.to_string()])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -2520,9 +2521,10 @@ impl Store {
     /// error, never a guess). The revocation door (`profile revoke`) needs
     /// to name the decision it takes out of force.
     pub fn get_decision(&self, id: &str) -> StoreResult<Decision> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id,task_id,kind,verdict,actor,rationale,refs,created_at,payload FROM decisions WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM decisions WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2",
+            rows::DECISION_COLUMNS
+        ))?;
         let mut rows = stmt.query(params![id.to_lowercase()])?;
         let mut found: Vec<Decision> = Vec::new();
         while let Some(r) = rows.next()? {
@@ -3429,11 +3431,73 @@ impl Store {
         actor: &str,
         at: &Timestamp,
     ) -> StoreResult<bool> {
+        let sql = format!(
+            "UPDATE merge_run_questions SET status=?5, answer=?2, answered_by=?3, answered_at=?4 WHERE id=?1 AND status=?6"
+        );
         let changed = self.conn.execute(
-            "UPDATE merge_run_questions SET status='ANSWERED', answer=?2, answered_by=?3, answered_at=?4 WHERE id=?1 AND status='OPEN'",
-            params![id, answer, actor, rows::ts(at)],
+            &sql,
+            params![
+                id,
+                answer,
+                actor,
+                rows::ts(at),
+                merge_question_status::ANSWERED,
+                merge_question_status::OPEN
+            ],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Every ANSWERED question of any run about ONE task, in answer order. A
+    /// re-preparation reads this: an answered semantic stop is executed
+    /// instead of asked again (REQ-MM-06; the exit from the «answer →
+    /// prepare → same stop» loop).
+    pub fn merge_questions_for_task(&self, task_id: Id) -> StoreResult<Vec<MergeRunQuestion>> {
+        let sql = format!(
+            "SELECT {} FROM merge_run_questions WHERE task_id=?1 ORDER BY created_at, id",
+            rows::MERGE_QUESTION_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![task_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(row) = found.next()? {
+            out.push(rows::merge_question_from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// Every decision row of ONE kind, in chronology — the batch read the
+    /// merge queue needs to know what is already merged (one query instead of
+    /// one per task).
+    pub fn decisions_by_kind(&self, kind: &str) -> StoreResult<Vec<Decision>> {
+        let sql = format!(
+            "SELECT {} FROM decisions WHERE kind=?1 ORDER BY created_at, id",
+            rows::DECISION_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![kind])?;
+        let mut out = Vec::new();
+        while let Some(row) = found.next()? {
+            out.push(rows::decision_from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// The acceptance time of every task that was ever accepted: one grouped
+    /// query, `MIN(created_at)` per task — the queue's ONLY clock input, read
+    /// once per queue build instead of once per row.
+    pub fn acceptance_times(&self) -> StoreResult<BTreeMap<Id, Timestamp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, MIN(created_at) FROM workflow_events WHERE kind=?1 GROUP BY task_id",
+        )?;
+        let mut rows = stmt.query(params![event_kind::TASK_ACCEPTED])?;
+        let mut out = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let id: String = rows::get(row, 0)?;
+            let at: String = rows::get(row, 1)?;
+            out.insert(rows::parse_id(id)?, rows::parse_ts(at)?);
+        }
+        Ok(out)
     }
 }
 

@@ -131,6 +131,7 @@ onUnmounted(() => {
         <RouterLink to="/models">Связка модели</RouterLink>
         <RouterLink v-if="machineSurface" to="/lan">Телефон</RouterLink>
         <RouterLink to="/usage">Расход</RouterLink>
+        <RouterLink to="/merge">Вливание</RouterLink>
         <RouterLink to="/ops">Операции API</RouterLink>
       </nav>
       <div class="statusbar" v-if="session">

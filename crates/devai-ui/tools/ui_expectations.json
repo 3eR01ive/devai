@@ -1,17 +1,33 @@
 {
-  "_comment": "Ожидания критерия «содержимое окна» для поверхности devai-ui (REQ-QA-01). Набор обязательных элементов зафиксирован по frontend/src: App.vue (nav-ссылки) и router.ts (routes/views). Пороги механичны: text-match на дампе AX-дерева, case-insensitive. Новые error-page тексты добавляются сюда же. min_ax_nodes=12 — измеренный край (R3): пустой по данным дом живой devai-ui даёт 19 узлов (qa-samples/edge-sparse, 05.11.2026), белый экран/known-bad — 3–7; порог ниже тонкого живого UI (+7 маржа) и выше верхней границы белого экрана; прежние 20 давали ложный FAIL на легитимном пустом доме.",
+  "_comment": "Ожидания критерия «содержимое окна» для поверхности devai-ui (REQ-QA-01). Обязательные элементы — те ссылки навигации, которые окно гарантирует в ЛЮБОМ своём состоянии; набор сверен 17.11 (task 01a1a40a) с App.vue и с живой съёмкой окна. Экраны «Активные»/«Вопросы» убраны из окна решением оператора 14.11, поэтому их записи сняты — требовать ссылку на несуществующий экран значило бы требовать мёртвую навигацию; образцы qa-samples сняты 05.11 ДО этой правки и потому не могут нести новых ссылок. Пороги не ослаблены: error_texts и min_ax_nodes прежние (12 — измеренный край: пустой дом даёт 19 узлов, белый экран 3–7).",
   "error_texts": [
     "Operation was cancelled",
     "not managed successfully",
     "Page not found",
-    "Web Content process crashed"
+    "Web content process crashed"
   ],
   "min_ax_nodes": 12,
   "required_elements": [
-    { "id": "nav-projects", "any_of": ["Проекты", "#/projects"] },
-    { "id": "nav-tasks", "any_of": ["Задачи", "#/tasks"] },
-    { "id": "nav-live", "any_of": ["Активные", "#/live"] },
-    { "id": "nav-inbox", "any_of": ["Вопросы", "Ожидание", "#/inbox"] },
-    { "id": "nav-ops", "any_of": ["Операции API", "#/ops"] }
+    {
+      "id": "nav-projects",
+      "any_of": [
+        "Проекты",
+        "#/projects"
+      ]
+    },
+    {
+      "id": "nav-tasks",
+      "any_of": [
+        "Задачи",
+        "#/proto/tasks"
+      ]
+    },
+    {
+      "id": "nav-ops",
+      "any_of": [
+        "Операции API",
+        "#/ops"
+      ]
+    }
   ]
 }
