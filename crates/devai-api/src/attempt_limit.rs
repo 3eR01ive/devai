@@ -705,7 +705,10 @@ mod tests {
             "потушенный отчёт решения не ждёт — там как раз нужен новый прогон"
         );
         assert!(
-            !waits_for_human_decision(devai_core::types::TaskState::Rework, &[rep(ArtifactStatus::Current)]),
+            !waits_for_human_decision(
+                devai_core::types::TaskState::Rework,
+                &[rep(ArtifactStatus::Current)]
+            ),
             "в REWORK решает не отчёт, а работа"
         );
         assert!(!limit_reached(7, None), "no limit never stops");

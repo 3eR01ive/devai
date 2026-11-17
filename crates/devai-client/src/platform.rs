@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::Client;
-use devai_api::bundle::{BundleManifest, ImportOutcome};
 use devai_api::BudgetLimits;
+use devai_api::bundle::{BundleManifest, ImportOutcome};
 use devai_api::surface::{
     ArtifactCatReq, ArtifactCatTextReq, ArtifactListReq, ContractGetReq, ExecCancelReq,
-    ExecContinueReq, ExecFailReq, ExecFinishReq, ExecGetReq, ExecListReq, ExecLivenessReq, ExecReapReq,
-    ExecTranscriptReq, ExportBundleReq, ImportBundleReq, ModelBundleDeleteReq,
+    ExecContinueReq, ExecFailReq, ExecFinishReq, ExecGetReq, ExecListReq, ExecLivenessReq,
+    ExecReapReq, ExecTranscriptReq, ExportBundleReq, ImportBundleReq, ModelBundleDeleteReq,
     ModelBundleHandleReq, ModelProbeReq, ModelSwitchReq, ProfileStateReq, ProjectGetReq,
     QuestionAnswerReq, QuestionListReq, RoleGetReq, SourceSliceReq, TaskAcceptReq, TaskApproveReq,
     TaskBlockReq, TaskCancelReq, TaskDecisionsReq, TaskDependenciesReq, TaskEventsReq, TaskFailReq,

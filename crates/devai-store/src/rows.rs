@@ -409,3 +409,90 @@ pub fn question_from_row(r: &Row) -> StoreResult<Question> {
         created_at: parse_ts(get(r, 11)?)?,
     })
 }
+
+// ---------------------------------------------------------------------------
+// Merge runs (task 01a1a40a) — the platform-level integration process.
+// ---------------------------------------------------------------------------
+
+/// The SELECT column list of [`merge_run_from_row`], in ONE place so the
+/// reader and every query cannot drift.
+pub const MERGE_RUN_COLUMNS: &str = "id,repo,base_ref,base_head,preview_branch,preview_dir,status,checks,report,signature_actor,signature_rationale,signed_base_head,signed_preview_head,signed_cases,created_at,prepared_at,signed_at,applied_at";
+
+fn json_array_or_default<T: DeserializeOwned>(s: Option<String>) -> StoreResult<Vec<T>> {
+    match s {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+            .map_err(|e| StoreError::Corrupt(format!("merge run JSON column: {e}"))),
+        _ => Ok(Vec::new()),
+    }
+}
+
+pub fn merge_run_from_row(r: &Row) -> StoreResult<MergeRun> {
+    Ok(MergeRun {
+        id: parse_id(get(r, 0)?)?,
+        repo: get(r, 1)?,
+        base_ref: get(r, 2)?,
+        base_head: get(r, 3)?,
+        preview_branch: get(r, 4)?,
+        preview_dir: get(r, 5)?,
+        status: get(r, 6)?,
+        checks: json_array_or_default(get(r, 7)?)?,
+        report: match get::<Option<String>>(r, 8)? {
+            Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+                .map_err(|e| StoreError::Corrupt(format!("merge run report: {e}")))?,
+            _ => serde_json::Value::Null,
+        },
+        signature_actor: get(r, 9)?,
+        signature_rationale: get(r, 10)?,
+        signed_base_head: get(r, 11)?,
+        signed_preview_head: get(r, 12)?,
+        signed_cases: json_array_or_default(get(r, 13)?)?,
+        created_at: parse_ts(get(r, 14)?)?,
+        prepared_at: opt_ts(get(r, 15)?)?,
+        signed_at: opt_ts(get(r, 16)?)?,
+        applied_at: opt_ts(get(r, 17)?)?,
+    })
+}
+
+pub const MERGE_ITEM_COLUMNS: &str = "run_id,task_id,ord,name,branch,start_point,status,class,template,explanation,diagnosis,into_before,into_after,commit_sha";
+
+pub fn merge_item_from_row(r: &Row) -> StoreResult<MergeRunItem> {
+    Ok(MergeRunItem {
+        run_id: parse_id(get(r, 0)?)?,
+        task_id: parse_id(get(r, 1)?)?,
+        ord: get::<i64>(r, 2)? as u32,
+        name: get(r, 3)?,
+        branch: get(r, 4)?,
+        start_point: get(r, 5)?,
+        status: get(r, 6)?,
+        class: get(r, 7)?,
+        template: get(r, 8)?,
+        explanation: get(r, 9)?,
+        diagnosis: match get::<Option<String>>(r, 10)? {
+            Some(text) if !text.trim().is_empty() => serde_json::from_str(&text)
+                .map_err(|e| StoreError::Corrupt(format!("merge item diagnosis: {e}")))?,
+            _ => serde_json::Value::Null,
+        },
+        into_before: get(r, 11)?,
+        into_after: get(r, 12)?,
+        commit: get(r, 13)?,
+    })
+}
+
+pub const MERGE_QUESTION_COLUMNS: &str =
+    "id,run_id,task_id,text,context,options,status,answer,answered_by,answered_at,created_at";
+
+pub fn merge_question_from_row(r: &Row) -> StoreResult<MergeRunQuestion> {
+    Ok(MergeRunQuestion {
+        id: parse_id(get(r, 0)?)?,
+        run_id: parse_id(get(r, 1)?)?,
+        task_id: opt_id(get(r, 2)?)?,
+        text: get(r, 3)?,
+        context: get(r, 4)?,
+        options: arr(get(r, 5)?)?,
+        status: get(r, 6)?,
+        answer: get(r, 7)?,
+        answered_by: get(r, 8)?,
+        answered_at: opt_ts(get(r, 9)?)?,
+        created_at: parse_ts(get(r, 10)?)?,
+    })
+}

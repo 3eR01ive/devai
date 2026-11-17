@@ -37,7 +37,8 @@ use serde_json::Value;
 
 use crate::{
     AdvanceReq, AgentAddReq, Api, ApiError, ApiResult, AskReq, BundleFormInput, ContractAddReq,
-    DependReq, ExecStartReq, ExecTranscriptView, Homes, OpClass, ProfileRatifyReq,
+    DependReq, ExecStartReq, ExecTranscriptView, Homes, MergeAnswerReq, MergeApplyReq,
+    MergePrepareReq, MergePreviewReq, MergeQueueReq, MergeSignReq, OpClass, ProfileRatifyReq,
     ProfileRevokeReq, ProjectAddReq, PublishReq, ReviseReq, RunReq, TaskCreateReq, TaskMergeReq,
     TaskProjectSetReq, TaskRenameReq,
 };
@@ -338,9 +339,7 @@ fn bindings() -> Vec<Bound> {
         bind(|c: &mut Call<'_>, r: ExecCancelReq| {
             c.api.exec_cancel(&r.exec_id, r.reason.as_deref())
         }),
-        bind(|c: &mut Call<'_>, r: ExecContinueReq| {
-            c.api.exec_continue(&r.exec_id)
-        }),
+        bind(|c: &mut Call<'_>, r: ExecContinueReq| c.api.exec_continue(&r.exec_id)),
         bind(|c: &mut Call<'_>, r: ExecFailReq| c.api.exec_fail(&r.exec_id, &r.error)),
         bind(|c: &mut Call<'_>, r: ExecFinishReq| c.api.exec_finish(&r.exec_id, r.summary)),
         bind(|c: &mut Call<'_>, r: ExecGetReq| c.api.exec_get(&r.exec_id)),
@@ -361,6 +360,12 @@ fn bindings() -> Vec<Bound> {
             c.api.import_bundle(&std::path::PathBuf::from(r.dir))
         }),
         bind(|c: &mut Call<'_>, _r: NoArgs| c.api.inbox_snapshot()),
+        bind(|c: &mut Call<'_>, r: MergeAnswerReq| c.api.merge_answer(r)),
+        bind(|c: &mut Call<'_>, r: MergeApplyReq| c.api.merge_apply(r)),
+        bind(|c: &mut Call<'_>, r: MergePrepareReq| c.api.merge_prepare(r)),
+        bind(|c: &mut Call<'_>, r: MergePreviewReq| c.api.merge_preview(r)),
+        bind(|c: &mut Call<'_>, r: MergeQueueReq| c.api.merge_queue(r)),
+        bind(|c: &mut Call<'_>, r: MergeSignReq| c.api.merge_sign(r)),
         bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_check(&r)),
         bind(|c: &mut Call<'_>, r: BundleFormInput| c.api.model_bundle_create(&r)),
         bind(|c: &mut Call<'_>, r: ModelBundleDeleteReq| {
@@ -437,9 +442,7 @@ fn bindings() -> Vec<Bound> {
         bind(|c: &mut Call<'_>, r: TaskStartReq| c.api.task_start(&r.id_prefix)),
         bind(|c: &mut Call<'_>, r: TaskStatusReq| c.api.task_status(&r.id_prefix)),
         bind(|c: &mut Call<'_>, r: DependReq| c.api.task_unlink(r)),
-        bind(|c: &mut Call<'_>, r: TaskUnreturnReq| {
-            c.api.task_unreturn(&r.id_prefix, r.rationale)
-        }),
+        bind(|c: &mut Call<'_>, r: TaskUnreturnReq| c.api.task_unreturn(&r.id_prefix, r.rationale)),
         bind(|c: &mut Call<'_>, r: TaskUsageReq| c.api.task_usage(&r.id_prefix)),
         bind(|c: &mut Call<'_>, r: TaskWorkspaceChangesReq| {
             c.api
@@ -450,11 +453,8 @@ fn bindings() -> Vec<Bound> {
                 .task_workspace_diff_of(&r.id_prefix, &r.path, r.execution.as_deref())
         }),
         bind(|c: &mut Call<'_>, r: TaskWorkspaceDiffFullReq| {
-            c.api.task_workspace_diff_full_of(
-                &r.id_prefix,
-                &r.path,
-                r.execution.as_deref(),
-            )
+            c.api
+                .task_workspace_diff_full_of(&r.id_prefix, &r.path, r.execution.as_deref())
         }),
         bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveReq| c.api.workspace_live(&r.id_prefix)),
         bind(|c: &mut Call<'_>, r: TaskWorkspaceLiveDiffReq| {

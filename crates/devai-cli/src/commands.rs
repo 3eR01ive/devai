@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use crate::outln;
 use crate::{
-    AgentCmd, ApiCmd, ArtifactCmd, Cmd, ContractCmd, ExecCmd, ModelCmd, ProfileCmd, ProjectCmd,
-    QuestionCmd, RoleCmd, TaskCmd,
+    AgentCmd, ApiCmd, ArtifactCmd, Cmd, ContractCmd, ExecCmd, MergeCmd, ModelCmd, ProfileCmd,
+    ProjectCmd, QuestionCmd, RoleCmd, TaskCmd,
 };
 use devai_api::{
     AdvanceReq, AgentAddReq, Api, ApiError, AskReq, ContractAddReq, DependReq, ExecStartReq,
@@ -110,6 +110,7 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
         Cmd::Project(c) => project(ctx, c, json),
         Cmd::Profile(c) => profile(ctx, c, json),
         Cmd::Task(c) => task(ctx, c, json),
+        Cmd::Merge(c) => merge(ctx, c, json),
         Cmd::Artifact(c) => artifact(ctx, c, json),
         Cmd::Question(c) => question(ctx, c, json),
         Cmd::Role(c) => role(ctx, c, json),
@@ -3754,5 +3755,325 @@ fn budget(
     if writing {
         outln!("записано в декларацию дома; следующий прогон уже считает по этим числам");
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Очередь вливания (task 01a1a40a). The console renders the server's prepared
+// set verbatim: statuses, classes, explanations, checks and the button all come
+// from the operation; nothing is recomputed here.
+// ---------------------------------------------------------------------------
+
+fn merge_workspace(workspace: Option<&Path>) -> Result<String> {
+    let repo = match workspace {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir().context("нет текущего каталога; назовите --workspace")?,
+    };
+    Ok(repo.display().to_string())
+}
+
+fn merge_row_word(status: &str) -> &'static str {
+    match status {
+        "WAITING" => "ждёт",
+        "READY" => "готовится",
+        "PREPARED" => "подготовлено",
+        "MERGED" => "влито",
+        "STOPPED" => "остановлено",
+        "APPLIED" => "влито",
+        "SIGNED" => "подписано",
+        "NEEDS_REBUILD" => "нужна пересборка",
+        "ANSWERED" => "ответ получен",
+        other => {
+            let _ = other;
+            "неизвестно"
+        }
+    }
+}
+
+fn merge_class_word(class: Option<&str>) -> &'static str {
+    match class {
+        Some("clean") => "без столкновений",
+        Some("mechanical") => "механическое",
+        Some("semantic") => "смысловое",
+        _ => "не ставился",
+    }
+}
+
+fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
+    match cmd {
+        MergeCmd::Queue { workspace } => {
+            let view: devai_api::MergeQueueView = ctx
+                .api()
+                .op(
+                    "merge.queue",
+                    &devai_api::MergeQueueReq {
+                        workspace: merge_workspace(workspace.as_deref())?,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                outln!(
+                    "очередь вливания: {} (основная ветка «{}» @ {})",
+                    view.repo,
+                    view.base_ref,
+                    &view.base_head[..view.base_head.len().min(8)]
+                );
+                if let Some(cycle) = &view.cycle {
+                    outln!("  остановка: {cycle}");
+                    return Ok(());
+                }
+                for (i, row) in view.rows.iter().enumerate() {
+                    let start = row
+                        .start_point
+                        .as_deref()
+                        .map(|s| &s[..s.len().min(8)])
+                        .unwrap_or("—");
+                    outln!(
+                        "  {}. {} — {}  [{}]  {}  от {}",
+                        i + 1,
+                        row.name,
+                        row.branch,
+                        merge_row_word(&row.status),
+                        row.task_id,
+                        start
+                    );
+                    if let Some(reason) = &row.reason {
+                        outln!("     {reason}");
+                    }
+                }
+                outln!("{}", view.note);
+            }
+            Ok(())
+        }
+        MergeCmd::Prepare { workspace } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.prepare",
+                    &devai_api::MergePrepareReq {
+                        workspace: merge_workspace(workspace.as_deref())?,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            merge_render_view(ctx, &view.run.id.to_string(), json)
+        }
+        MergeCmd::Show { run } => merge_render_view(ctx, run.as_deref().unwrap_or(""), json),
+        MergeCmd::Sign { run, rationale } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.sign",
+                    &devai_api::MergeSignReq {
+                        run: run.clone(),
+                        rationale,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            outln!("подписан набор {}", view.run.id);
+            merge_render_view(ctx, &run, json)
+        }
+        MergeCmd::Apply { run, rationale } => {
+            let view: devai_api::MergePreviewView = ctx
+                .api()
+                .op(
+                    "merge.apply",
+                    &devai_api::MergeApplyReq {
+                        run: run.clone(),
+                        rationale,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if !json {
+                outln!(
+                    "влито: основная ветка «{}» теперь @ {}",
+                    view.base_ref,
+                    view.preview_head
+                        .as_deref()
+                        .map(|s| &s[..s.len().min(8)])
+                        .unwrap_or("—")
+                );
+            }
+            merge_render_view(ctx, &run, json)
+        }
+        MergeCmd::Answer {
+            run,
+            task,
+            question,
+            answer,
+        } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.answer",
+                    &devai_api::MergeAnswerReq {
+                        run: run.clone(),
+                        task,
+                        question,
+                        answer,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            outln!(
+                "ответ записан; набор {} ждёт пересборки предпросмотра",
+                view.run.id
+            );
+            merge_render_view(ctx, &run, json)
+        }
+    }
+}
+
+/// The prepared set as a human reads it: points, every case with its
+/// explanation (clean ones included), the diffs it brought, a stop's diagnosis
+/// and question, the checks and the ONE button.
+fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
+    let req = devai_api::MergePreviewReq {
+        run: (!run.is_empty()).then(|| run.to_string()),
+    };
+    let view: devai_api::MergePreviewView = ctx
+        .api()
+        .op("merge.preview", &req)
+        .map_err(render_api_error)?;
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&view)?);
+        return Ok(());
+    }
+    let head = |s: &str| s[..s.len().min(8)].to_string();
+    outln!(
+        "набор {}: {} ({})",
+        head(&view.run.id.to_string()),
+        merge_row_word(&view.run.status),
+        view.run.id
+    );
+    outln!(
+        "основная ветка «{}» @ {} — не сдвинута подготовкой",
+        view.base_ref,
+        head(&view.base_head)
+    );
+    outln!(
+        "подготовленное дерево: {} (ветка {}, @ {})",
+        view.preview_dir,
+        view.run.preview_branch,
+        view.preview_head
+            .as_deref()
+            .map(head)
+            .unwrap_or_else(|| "—".into())
+    );
+    if view.run.status == "APPLIED" {
+        outln!(
+            "итог: влито {}, остановлено {}, ждёт {}",
+            view.totals.merged,
+            view.totals.stopped,
+            view.totals.waiting
+        );
+    } else {
+        outln!(
+            "итог: подготовлено {}, остановлено {}, ждёт {}",
+            view.totals.prepared,
+            view.totals.stopped,
+            view.totals.waiting
+        );
+    }
+    for item in &view.items {
+        outln!(
+            "\n  • {} — {} [{}]{}",
+            item.name,
+            merge_class_word(item.class.as_deref()),
+            merge_row_word(&item.status),
+            item.template
+                .as_deref()
+                .map(|t| format!(", шаблон «{t}»"))
+                .unwrap_or_default()
+        );
+        outln!("    {}", item.explanation);
+        for file in &item.files {
+            outln!("    файл {} ({})", file.path, file.status);
+        }
+        if let Some(question) = &item.question {
+            outln!("    вопрос человеку: {}", question.text);
+            outln!("    варианты: {}", question.options.join(" | "));
+            if let Some(answer) = &question.answer {
+                outln!("    ответ: {answer}");
+            }
+        }
+        if item.class.as_deref() == Some("semantic") {
+            if let Some(sides) = item.diagnosis.get("sides").and_then(|s| s.as_array()) {
+                for side in sides {
+                    if let Some(path) = side.get("path").and_then(|p| p.as_str()) {
+                        outln!(
+                            "    расхождение в {path}: аддитивно с обеих сторон — {}",
+                            if side
+                                .get("additive")
+                                .and_then(|a| a.as_bool())
+                                .unwrap_or(false)
+                            {
+                                "да"
+                            } else {
+                                "нет"
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for waiting in &view.waiting {
+        outln!(
+            "\n  ждёт: {} — {}",
+            waiting
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("строка"),
+            waiting
+                .get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("причина не названа")
+        );
+    }
+    outln!("\nпроверки:");
+    if view.checks.is_empty() {
+        outln!("  не объявлены — подпись недоступна, пока гейт не объявлен");
+    }
+    for check in &view.checks {
+        outln!(
+            "  {} — {} (код {:?})",
+            check.name,
+            if check.ok {
+                "зелено"
+            } else {
+                "красно"
+            },
+            check.exit_code
+        );
+        if !check.ok && !check.tail.is_empty() {
+            outln!("     {}", check.tail.lines().last().unwrap_or(""));
+        }
+    }
+    outln!(
+        "\nкнопка «{}»: {}",
+        view.button.label,
+        if view.button.available {
+            "доступна".to_string()
+        } else {
+            format!(
+                "недоступна — {}",
+                view.button.reason.clone().unwrap_or_default()
+            )
+        }
+    );
+    outln!("{}", view.note);
     Ok(())
 }

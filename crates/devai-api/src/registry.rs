@@ -178,7 +178,13 @@ pub struct OpDescriptor {
 /// доработку, и потушенный этим возвратом отчёт приёмки снова становится
 /// CURRENT. Дверь появилась из живого тупика: принять можно только в QA, а
 /// возврат оставлял дело в REWORK без отчёта (16.11).
-pub const SURFACE_VERSION: &str = "api-surface@22";
+///
+/// `@23` — ОЧЕРЕДЬ ВЛИВАНИЯ (task 01a1a40a): `merge.queue`, `merge.prepare`,
+/// `merge.preview`, `merge.sign`, `merge.apply`, `merge.answer`. Принятая
+/// задача больше не требует ручной разборки: очередь выстраивается по графу,
+/// класс ставится до правки, механические шаблоны объявлены данными, подпись
+/// человека открывает одно вливание. Задача о вливании не узнаёт.
+pub const SURFACE_VERSION: &str = "api-surface@23";
 
 /// The published registry as ONE machine-readable artifact: the surface
 /// version beside the full operation table. `devai api registry --json`
@@ -369,11 +375,27 @@ mod tests {
         // возврат: потушенный отчёт приёмки снова CURRENT). Дверь появилась
         // из живого тупика: принять можно только в QA, а возврат оставлял
         // дело в REWORK без отчёта (16.11).
-        assert_eq!(SURFACE_VERSION, "api-surface@22");
+        // @23: очередь вливания — шесть операций (queue/prepare/preview/
+        // sign/apply/answer), человеческие подпись и вливание остаются
+        // дверями человека.
+        assert_eq!(SURFACE_VERSION, "api-surface@23");
         assert!(
             operations().iter().any(|o| o.name == "task.unreturn"),
             "@22 must publish task.unreturn: без него возврат — билет в один конец"
         );
+        for op in [
+            "merge.queue",
+            "merge.prepare",
+            "merge.preview",
+            "merge.sign",
+            "merge.apply",
+            "merge.answer",
+        ] {
+            assert!(
+                operations().iter().any(|o| o.name == op),
+                "@23 must publish {op}"
+            );
+        }
         let rename = operations()
             .into_iter()
             .find(|o| o.name == "task.rename")

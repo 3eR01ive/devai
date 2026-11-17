@@ -193,13 +193,12 @@ fn backfill_runs_on_open_lands_deterministic_rows_and_progress_stays_clean() {
     // picked up when the harness brings the platform up again.
     common::stop_server(home.path());
     devai(home.path(), &["task", "events", &id]);
-    // v16: rung 014 (agent failures, task 01a1b60c) + rung 015 (run identity,
-    // task 01a1b7dc) + rung 016 (execution usage, task 01a1b851) — the top
-    // moves with all three.
+    // v17: rungs 014 (agent failures) + 015 (run identity) + 016 (execution
+    // usage) + 017 (merge runs, task 01a1a40a) — the top moves with all four.
     assert_eq!(
         version_of(home.path()),
-        16,
-        "fresh install lands at the ladder top (v16)"
+        17,
+        "fresh install lands at the ladder top (v17)"
     );
 
     // The human view stays exactly as it was (ratified OQ1 variant (б)):
@@ -474,8 +473,8 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
     );
     assert_eq!(
         version_of(home.path()),
-        16,
-        "the walked ladder ends at the v16 top"
+        17,
+        "the walked ladder ends at the v17 top"
     );
     println!("──── dogfood evidence: APPROVED_DECISIONS with backfilled rows ────\n{section}");
 }

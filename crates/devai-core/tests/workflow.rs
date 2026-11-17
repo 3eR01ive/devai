@@ -237,8 +237,20 @@ fn unreturn_revives_only_the_newest_report() {
     // — UNIQUE constraint failed; оживлять не тот — переписать историю.
     let mut artifacts = vec![];
     let t = in_state(&draft_task(), TaskState::Qa, &mut artifacts);
-    let old = artifact(&t, ArtifactKind::QualityReport, 1, ArtifactStatus::Stale, vec![]);
-    let newest = artifact(&t, ArtifactKind::QualityReport, 2, ArtifactStatus::Stale, vec![]);
+    let old = artifact(
+        &t,
+        ArtifactKind::QualityReport,
+        1,
+        ArtifactStatus::Stale,
+        vec![],
+    );
+    let newest = artifact(
+        &t,
+        ArtifactKind::QualityReport,
+        2,
+        ArtifactStatus::Stale,
+        vec![],
+    );
     artifacts.push(old.clone());
     artifacts.push(newest.clone());
     let t = {
@@ -247,8 +259,8 @@ fn unreturn_revives_only_the_newest_report() {
         t.state = TaskState::Rework;
         t
     };
-    let m = workflow::undo_return(&proc(), &t, &artifacts, Some("передумал"), "human", now())
-        .unwrap();
+    let m =
+        workflow::undo_return(&proc(), &t, &artifacts, Some("передумал"), "human", now()).unwrap();
     assert_eq!(m.task.state, TaskState::Qa, "дело снова на приёмке");
     assert_eq!(
         m.artifact_status,

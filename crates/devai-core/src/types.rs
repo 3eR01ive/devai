@@ -1558,6 +1558,130 @@ pub struct Question {
     pub created_at: Timestamp,
 }
 
+/// The status tokens of a merge run (REQ-MM-07/09). A run is PREPARED while the
+/// prepared tree waits for the operator, SIGNED once the human ratified THAT
+/// tree, APPLIED once the baseline advanced to it. NEEDS_REBUILD is the honest
+/// outcome of a baseline that moved after preparation (ratified Q4: refusal
+/// and a fresh preview, never a silent re-apply); ANSWERED means a stopped
+/// case got the human's answer and the run must be prepared again.
+pub mod merge_run_status {
+    pub const PREPARED: &str = "PREPARED";
+    pub const SIGNED: &str = "SIGNED";
+    pub const APPLIED: &str = "APPLIED";
+    pub const NEEDS_REBUILD: &str = "NEEDS_REBUILD";
+    pub const ANSWERED: &str = "ANSWERED";
+}
+
+/// The class of one queue row (REQ-MM-02): exactly one of the three, placed
+/// before any edit. There is no "unknown" class — anything no declared
+/// template recognises is SEMANTIC.
+pub mod merge_class {
+    pub const CLEAN: &str = "clean";
+    pub const MECHANICAL: &str = "mechanical";
+    pub const SEMANTIC: &str = "semantic";
+}
+
+/// The row statuses a human reads in the queue (REQ-MM-01 AC3).
+pub mod merge_row_status {
+    pub const WAITING: &str = "WAITING";
+    pub const READY: &str = "READY";
+    pub const PREPARED: &str = "PREPARED";
+    pub const MERGED: &str = "MERGED";
+    pub const STOPPED: &str = "STOPPED";
+}
+
+/// One case of a prepared merge set (REQ-MM-02/04/06): the class, the template
+/// that resolved it (or nothing), the human explanation of what happened, the
+/// diagnosis of a stop, and the exact points the case moved the prepared tree
+/// between. `into_before`/`into_after` are the points a reader diffs.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRunItem {
+    pub run_id: Id,
+    pub task_id: Id,
+    pub ord: u32,
+    pub name: String,
+    pub branch: String,
+    pub start_point: Option<String>,
+    pub status: String,
+    /// `Some(clean | mechanical | semantic)` once the case was classified;
+    /// `None` for a row that was never attempted (its dependency is not merged
+    /// yet or the branch is unavailable) — the absence of a class is honest
+    /// data, not a fourth class.
+    pub class: Option<String>,
+    pub template: Option<String>,
+    pub explanation: String,
+    pub diagnosis: serde_json::Value,
+    pub into_before: Option<String>,
+    pub into_after: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// One declared readiness check's outcome, stored with the run (REQ-MM-08 AC5:
+/// the button is unavailable while checks are not green, and the reason is
+/// named in words).
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeCheckOutcome {
+    pub name: String,
+    pub command: String,
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub tail: String,
+}
+
+/// The human's signature over ONE prepared set (REQ-MM-09): the actor, the
+/// reason, and the exact points and cases it binds. Not eternal, not reusable.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeCaseSignature {
+    pub task_id: Id,
+    pub class: String,
+    pub template: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// A platform-level merge run: the prepared tree and the signature facts. No
+/// field references another task's work — `items` carry the queue, the tasks
+/// themselves never carry a back-reference to the run (REQ-MM-11).
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRun {
+    pub id: Id,
+    pub repo: String,
+    pub base_ref: String,
+    pub base_head: String,
+    pub preview_branch: String,
+    pub preview_dir: String,
+    pub status: String,
+    pub checks: Vec<MergeCheckOutcome>,
+    pub report: serde_json::Value,
+    pub signature_actor: Option<String>,
+    pub signature_rationale: Option<String>,
+    pub signed_base_head: Option<String>,
+    pub signed_preview_head: Option<String>,
+    pub signed_cases: Vec<MergeCaseSignature>,
+    pub created_at: Timestamp,
+    pub prepared_at: Option<Timestamp>,
+    pub signed_at: Option<Timestamp>,
+    pub applied_at: Option<Timestamp>,
+}
+
+/// A question addressed to the RUN (REQ-MM-06 AC4), never to a task: a
+/// semantic stop asks the operator about the merge, the task stays untouched.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRunQuestion {
+    pub id: Id,
+    pub run_id: Id,
+    /// The case the question is about — a pointer FROM the run TO the task,
+    /// never the other way round.
+    pub task_id: Option<Id>,
+    pub text: String,
+    pub context: Option<String>,
+    pub options: Vec<String>,
+    pub status: String,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub answered_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+}
+
 /// An immutable record of a significant task event (append-only history).
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkflowEvent {
@@ -1923,6 +2047,31 @@ pub mod event_kind {
     /// The human merge gate ran (REQ-WT-07): the task's `rework/<task-id>`
     /// branch was merged into the baseline by an explicit human command.
     pub const REWORK_MERGED: &str = "rework.merged";
+    /// A merge RUN (task 01a1a40a) prepared a set of accepted branches in its
+    /// own worktree: payload carries the run, the baseline ref/head, the
+    /// preview branch/head and the per-class counts. Task-idless on purpose —
+    /// the run is a platform-level process, not a step of any single task.
+    pub const MERGE_RUN_PREPARED: &str = "merge_run.prepared";
+    /// One case moved the prepared tree (REQ-MM-03/04): the class, the template
+    /// (if mechanical), and the points before/after. The TASK is named in the
+    /// payload; the task itself carries no reference back (REQ-MM-11).
+    pub const MERGE_CASE_INTEGRATED: &str = "merge_case.integrated";
+    /// One case could not be resolved mechanically (REQ-MM-06): the run stopped
+    /// it with a diagnosis, the baseline was not touched, and the queue went on
+    /// for the independent rows. Payload: task, class, reason, question id.
+    pub const MERGE_CASE_STOPPED: &str = "merge_case.stopped";
+    /// The operator SIGNED one prepared set (REQ-MM-09): the exact baseline and
+    /// preview points, the actor and the case list. Nothing was merged yet.
+    pub const MERGE_RUN_SIGNED: &str = "merge_run.signed";
+    /// The baseline advanced to the prepared tree (REQ-MM-09): one event per
+    /// applied run with the signed points and the per-case commits.
+    pub const MERGE_RUN_APPLIED: &str = "merge_run.applied";
+    /// The signature no longer fits (baseline moved / preview changed): the run
+    /// refuses, nothing is merged, a fresh preparation is required (ratified Q4).
+    pub const MERGE_RUN_REFUSED: &str = "merge_run.refused";
+    /// A semantic stop's question was answered (REQ-MM-06 AC4): the answer is
+    /// data of the RUN, the stalled case still waits for a fresh preparation.
+    pub const MERGE_QUESTION_ANSWERED: &str = "merge_question.answered";
     /// A writing stage was isolated: the platform created/reused the task's
     /// git worktree (REQ-WT-01) and/or committed the agent's work to the
     /// task's own branch (REQ-WT-06). Platform repository facts, not judgment.
@@ -2041,6 +2190,13 @@ pub mod event_kind {
         QA_FRESH_AWAITING_DECISION,
         QA_REAUDIT_FORCED,
         REWORK_MERGED,
+        MERGE_RUN_PREPARED,
+        MERGE_CASE_INTEGRATED,
+        MERGE_CASE_STOPPED,
+        MERGE_RUN_SIGNED,
+        MERGE_RUN_APPLIED,
+        MERGE_RUN_REFUSED,
+        MERGE_QUESTION_ANSWERED,
         WORKTREE_PREPARED,
         WORKTREE_COMMITTED,
         QA_REWORK_GATE_TRIPPED,

@@ -175,6 +175,36 @@
   "description": "The human-wait section in ONE batch read: the declarative demand table of the home (config/workflow/inbox-waits.yaml) plus every task's stored questions and its gate presentation (CURRENT/LAST REQUIREMENTS_SPEC body for APPROVAL, CURRENT quality report for QA — each headed by its finished «название вида · vN» label) and the task's convergence slice — the SAME object task.progress answers, null on terminal tasks and on rows outside the wait section. One snapshot per data type instead of a per-task fan-out; membership is decided by the caller on exact stored tokens."
  },
  {
+  "name": "merge.answer",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses."
+ },
+ {
+  "name": "merge.apply",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY: perform the merge the operator SIGNED. Refuses unless the run is SIGNED and the baseline and prepared tree are STILL at the signed points (a moved baseline marks the run NEEDS_REBUILD and records `merge_run.refused`; nothing is merged and no silent re-apply happens). Otherwise fast-forwards the baseline to the prepared tree, then writes one `rework_merge` decision and one `rework.merged` event per prepared case plus one `merge_run.applied` event, and answers the prepared set as it now stands. Task workflow states are untouched."
+ },
+ {
+  "name": "merge.prepare",
+  "op_class": "mutation",
+  "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run."
+ },
+ {
+  "name": "merge.preview",
+  "op_class": "read",
+  "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing."
+ },
+ {
+  "name": "merge.queue",
+  "op_class": "read",
+  "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies."
+ },
+ {
+  "name": "merge.sign",
+  "op_class": "mutation",
+  "description": "HUMAN-ONLY: the operator's signature over ONE prepared set. Requires the run to be PREPARED, every declared check green (an empty check declaration refuses — an undeclared gate is never called green), at least one prepared case, and the baseline and the prepared tree to still be at the points the set was built from; a moved point marks the run NEEDS_REBUILD with a recorded refusal. Binds the baseline, the prepared points and every prepared case with the operator's reason; merges nothing. No engine, role or agent path may create this signature."
+ },
+ {
   "name": "model.bundle_check",
   "op_class": "mutation",
   "description": "The form's «Проверить»: ONE real probe of the CURRENT form values, one `model.probe` event, and NOTHING written to config/models.yaml. A create draft does not need a declared record; an edit draft is addressed by its id. The save probes again — a passed check never authorizes a save (REQ-MC-02)."

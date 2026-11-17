@@ -2674,6 +2674,508 @@
         ],
         "type": "object"
       },
+      "MergeButtonView": {
+        "description": "The «влить» button: what it will do and whether it is available, in the platform's own words (REQ-MM-08 AC4/5).",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "label"
+        ],
+        "type": "object"
+      },
+      "MergeCaseFileView": {
+        "description": "One file a case changed, with the readable diff from the case's own points.",
+        "properties": {
+          "diff": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "diff",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
+      "MergeCaseSignature": {
+        "description": "The human's signature over ONE prepared set (REQ-MM-09): the actor, the reason, and the exact points and cases it binds. Not eternal, not reusable.",
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "class",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "MergeCaseView": {
+        "description": "One case as the operator reads it: what it was, what it became and why.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diagnosis": true,
+          "explanation": {
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/MergeCaseFileView"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MergeRunQuestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "branch",
+          "diagnosis",
+          "explanation",
+          "files",
+          "name",
+          "status",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "MergeCheckOutcome": {
+        "description": "One declared readiness check's outcome, stored with the run (REQ-MM-08 AC5: the button is unavailable while checks are not green, and the reason is named in words).",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "exit_code": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "tail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "name",
+          "ok",
+          "tail"
+        ],
+        "type": "object"
+      },
+      "MergeQueueRowView": {
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_point": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "wait_on": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "branch",
+          "name",
+          "status",
+          "task_id",
+          "wait_on"
+        ],
+        "type": "object"
+      },
+      "MergeRun": {
+        "description": "A platform-level merge run: the prepared tree and the signature facts. No field references another task's work — `items` carry the queue, the tasks themselves never carry a back-reference to the run (REQ-MM-11).",
+        "properties": {
+          "applied_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_head": {
+            "type": "string"
+          },
+          "base_ref": {
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/definitions/MergeCheckOutcome"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "prepared_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preview_branch": {
+            "type": "string"
+          },
+          "preview_dir": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "report": true,
+          "signature_actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signature_rationale": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signed_base_head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "signed_cases": {
+            "items": {
+              "$ref": "#/definitions/MergeCaseSignature"
+            },
+            "type": "array"
+          },
+          "signed_preview_head": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_head",
+          "base_ref",
+          "checks",
+          "created_at",
+          "id",
+          "preview_branch",
+          "preview_dir",
+          "repo",
+          "report",
+          "signed_cases",
+          "status"
+        ],
+        "type": "object"
+      },
+      "MergeRunItem": {
+        "description": "One case of a prepared merge set (REQ-MM-02/04/06): the class, the template that resolved it (or nothing), the human explanation of what happened, the diagnosis of a stop, and the exact points the case moved the prepared tree between. `into_before`/`into_after` are the points a reader diffs.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "class": {
+            "description": "`Some(clean | mechanical | semantic)` once the case was classified; `None` for a row that was never attempted (its dependency is not merged yet or the branch is unavailable) — the absence of a class is honest data, not a fourth class.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diagnosis": true,
+          "explanation": {
+            "type": "string"
+          },
+          "into_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "into_before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "ord": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "start_point": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "branch",
+          "diagnosis",
+          "explanation",
+          "name",
+          "ord",
+          "run_id",
+          "status",
+          "task_id"
+        ],
+        "type": "object"
+      },
+      "MergeRunQuestion": {
+        "description": "A question addressed to the RUN (REQ-MM-06 AC4), never to a task: a semantic stop asks the operator about the merge, the task stays untouched.",
+        "properties": {
+          "answer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "run_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "description": "The case the question is about — a pointer FROM the run TO the task, never the other way round.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "options",
+          "run_id",
+          "status",
+          "text"
+        ],
+        "type": "object"
+      },
+      "MergeTotals": {
+        "properties": {
+          "merged": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "prepared": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stopped": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "waiting": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "merged",
+          "prepared",
+          "stopped",
+          "total",
+          "waiting"
+        ],
+        "type": "object"
+      },
       "MissingEntry": {
         "description": "One `missing[]` record: the field that is null and the reason why.",
         "properties": {
@@ -6771,7 +7273,7 @@
   "info": {
     "description": "Единственный API платформы. Клиенты (окно, телефон, консоль) называют операцию и рисуют ответ; дом, стор и единственная запись принадлежат серверу `devai demon`. Класс операции и право записи решает сервер; без сервера клиент отвечает кодом `no_server` и не открывает дом сам.",
     "title": "Devai platform API",
-    "version": "api-surface@22"
+    "version": "api-surface@23"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10878,6 +11380,846 @@
         "x-input-model": "NoArgs",
         "x-op-class": "read",
         "x-output-model": "InboxSnapshotView"
+      }
+    },
+    "/v1/ops/merge.answer": {
+      "post": {
+        "description": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.answer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "answer": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "run": {
+                    "type": "string"
+                  },
+                  "task": {
+                    "description": "The case the question is about; absent when `question` names the row.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "answer",
+                  "run"
+                ],
+                "title": "MergeAnswerReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "button": {
+                          "$ref": "#/components/schemas/MergeButtonView"
+                        },
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunItem"
+                          },
+                          "type": "array"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "questions": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunQuestion"
+                          },
+                          "type": "array"
+                        },
+                        "reused": {
+                          "description": "True when an identical prepared set already existed and was returned instead of a second run (REQ-MM-07 AC5: no duplicate facts).",
+                          "type": "boolean"
+                        },
+                        "run": {
+                          "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "totals": {
+                          "$ref": "#/components/schemas/MergeTotals"
+                        }
+                      },
+                      "required": [
+                        "button",
+                        "items",
+                        "note",
+                        "questions",
+                        "reused",
+                        "run",
+                        "totals"
+                      ],
+                      "title": "MergePrepareView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergePrepareView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "HUMAN-ONLY: answer the question a semantic stop of a merge run left for the operator. The answer is data of the RUN (it never touches the task named by the case, and no task learns about the merge); the run is marked ANSWERED and the stalled case waits for a fresh preparation — независимые ветки при этом уже подготовлены. An empty answer or a second answer of the same question refuses.",
+        "x-input-model": "MergeAnswerReq",
+        "x-op-class": "mutation",
+        "x-output-model": "MergePrepareView"
+      }
+    },
+    "/v1/ops/merge.apply": {
+      "post": {
+        "description": "HUMAN-ONLY: perform the merge the operator SIGNED. Refuses unless the run is SIGNED and the baseline and prepared tree are STILL at the signed points (a moved baseline marks the run NEEDS_REBUILD and records `merge_run.refused`; nothing is merged and no silent re-apply happens). Otherwise fast-forwards the baseline to the prepared tree, then writes one `rework_merge` decision and one `rework.merged` event per prepared case plus one `merge_run.applied` event, and answers the prepared set as it now stands. Task workflow states are untouched.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.apply",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "rationale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "run": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "run"
+                ],
+                "title": "MergeApplyReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "description": "`merge.preview` / `merge.show`: the prepared set with its diffs, its explanations and the button.",
+                      "properties": {
+                        "base_head": {
+                          "type": "string"
+                        },
+                        "base_ref": {
+                          "type": "string"
+                        },
+                        "button": {
+                          "$ref": "#/components/schemas/MergeButtonView"
+                        },
+                        "checks": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeCheckOutcome"
+                          },
+                          "type": "array"
+                        },
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeCaseView"
+                          },
+                          "type": "array"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "preview_dir": {
+                          "type": "string"
+                        },
+                        "preview_head": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "questions": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunQuestion"
+                          },
+                          "type": "array"
+                        },
+                        "report": true,
+                        "run": {
+                          "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "totals": {
+                          "$ref": "#/components/schemas/MergeTotals"
+                        },
+                        "waiting": {
+                          "items": true,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "base_head",
+                        "base_ref",
+                        "button",
+                        "checks",
+                        "items",
+                        "note",
+                        "preview_dir",
+                        "questions",
+                        "report",
+                        "run",
+                        "totals",
+                        "waiting"
+                      ],
+                      "title": "MergePreviewView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergePreviewView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "HUMAN-ONLY: perform the merge the operator SIGNED. Refuses unless the run is SIGNED and the baseline and prepared tree are STILL at the signed points (a moved baseline marks the run NEEDS_REBUILD and records `merge_run.refused`; nothing is merged and no silent re-apply happens). Otherwise fast-forwards the baseline to the prepared tree, then writes one `rework_merge` decision and one `rework.merged` event per prepared case plus one `merge_run.applied` event, and answers the prepared set as it now stands. Task workflow states are untouched.",
+        "x-input-model": "MergeApplyReq",
+        "x-op-class": "mutation",
+        "x-output-model": "MergePreviewView"
+      }
+    },
+    "/v1/ops/merge.prepare": {
+      "post": {
+        "description": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.prepare",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "`merge.prepare`: builds (or reuses) the prepared set for one baseline.",
+                "properties": {
+                  "workspace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workspace"
+                ],
+                "title": "MergePrepareReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "button": {
+                          "$ref": "#/components/schemas/MergeButtonView"
+                        },
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunItem"
+                          },
+                          "type": "array"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "questions": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunQuestion"
+                          },
+                          "type": "array"
+                        },
+                        "reused": {
+                          "description": "True when an identical prepared set already existed and was returned instead of a second run (REQ-MM-07 AC5: no duplicate facts).",
+                          "type": "boolean"
+                        },
+                        "run": {
+                          "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "totals": {
+                          "$ref": "#/components/schemas/MergeTotals"
+                        }
+                      },
+                      "required": [
+                        "button",
+                        "items",
+                        "note",
+                        "questions",
+                        "reused",
+                        "run",
+                        "totals"
+                      ],
+                      "title": "MergePrepareView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergePrepareView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "Prepare (or reuse) the integration of the ACCEPTED branches with unmerged work in ONE platform run: the queue is ordered by the dependency graph (accepted time as tie-break), and every branch is probed NON-DESTRUCTIVELY against the CUMULATIVE prepared state (baseline plus the rows prepared so far) in the run's own worktree on `merge/preview/<run>`. Each case gets exactly one class before any edit — clean (fast-forward or merge commit), mechanical by one of the DECLARED templates (colliding migration rank, additive dictionary, snapshot regeneration), or semantic, which stops that row with a diagnosis and a run-addressed question while independent rows continue. The baseline is not moved by a single commit; the declared checks run over the whole prepared tree; an identical prepared set is returned instead of a second run.",
+        "x-input-model": "MergePrepareReq",
+        "x-op-class": "mutation",
+        "x-output-model": "MergePrepareView"
+      }
+    },
+    "/v1/ops/merge.preview": {
+      "post": {
+        "description": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "run": {
+                    "description": "Full run id (or unique prefix). Absent: the newest run of this home.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "MergePreviewReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "description": "`merge.preview` / `merge.show`: the prepared set with its diffs, its explanations and the button.",
+                      "properties": {
+                        "base_head": {
+                          "type": "string"
+                        },
+                        "base_ref": {
+                          "type": "string"
+                        },
+                        "button": {
+                          "$ref": "#/components/schemas/MergeButtonView"
+                        },
+                        "checks": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeCheckOutcome"
+                          },
+                          "type": "array"
+                        },
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeCaseView"
+                          },
+                          "type": "array"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "preview_dir": {
+                          "type": "string"
+                        },
+                        "preview_head": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "questions": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunQuestion"
+                          },
+                          "type": "array"
+                        },
+                        "report": true,
+                        "run": {
+                          "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "totals": {
+                          "$ref": "#/components/schemas/MergeTotals"
+                        },
+                        "waiting": {
+                          "items": true,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "base_head",
+                        "base_ref",
+                        "button",
+                        "checks",
+                        "items",
+                        "note",
+                        "preview_dir",
+                        "questions",
+                        "report",
+                        "run",
+                        "totals",
+                        "waiting"
+                      ],
+                      "title": "MergePreviewView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergePreviewView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "The prepared set as the operator opens it: the worktree path, every case with its class, template, human explanation (clean cases included), the files and readable diffs it changed, the diagnosis and question of a semantic stop, the waiting rows, the declared check outcomes, the totals and the ONE «влить» button with its availability and the reason when it cannot be pressed. Reads stored facts and read-only git; writes nothing and re-decides nothing.",
+        "x-input-model": "MergePreviewReq",
+        "x-op-class": "read",
+        "x-output-model": "MergePreviewView"
+      }
+    },
+    "/v1/ops/merge.queue": {
+      "post": {
+        "description": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.\n\nКласс операции объявлен реестром: `read`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "`merge.queue`: the repository whose checked-out branch is the baseline.",
+                "properties": {
+                  "workspace": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workspace"
+                ],
+                "title": "MergeQueueReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "base_head": {
+                          "type": "string"
+                        },
+                        "base_ref": {
+                          "type": "string"
+                        },
+                        "cycle": {
+                          "description": "Set when the graph holds a cycle: the queue cannot be ordered and the run would stop, so no run exists (REQ-MM-01 AC5).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "repo": {
+                          "type": "string"
+                        },
+                        "rows": {
+                          "description": "The stored queue, in the order the run will place it.",
+                          "items": {
+                            "$ref": "#/components/schemas/MergeQueueRowView"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "base_head",
+                        "base_ref",
+                        "note",
+                        "repo",
+                        "rows"
+                      ],
+                      "title": "MergeQueueView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergeQueueView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "The merge queue: accepted tasks WITH an existing branch and no stored merge decision, in the order the run will place them (dependencies first, acceptance time as tie-break, never hand-configured). Every row names the task, the branch, its start point and its status (ждёт / готовится / подготовлено / влито / остановлено); a row whose dependency is not merged says which dependency keeps it waiting, and a cycle in the graph is stated as the reason no order exists. Two reads produce the same order; the newest run's stored row detail is shown where it applies.",
+        "x-input-model": "MergeQueueReq",
+        "x-op-class": "read",
+        "x-output-model": "MergeQueueView"
+      }
+    },
+    "/v1/ops/merge.sign": {
+      "post": {
+        "description": "HUMAN-ONLY: the operator's signature over ONE prepared set. Requires the run to be PREPARED, every declared check green (an empty check declaration refuses — an undeclared gate is never called green), at least one prepared case, and the baseline and the prepared tree to still be at the points the set was built from; a moved point marks the run NEEDS_REBUILD with a recorded refusal. Binds the baseline, the prepared points and every prepared case with the operator's reason; merges nothing. No engine, role or agent path may create this signature.\n\nКласс операции объявлен реестром: `mutation`. Право записи решает сервер, клиент его не заявляет; в области `read` сервер отказывает мутации кодом `read_only_server`.",
+        "operationId": "merge.sign",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "rationale": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "run": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "run"
+                ],
+                "title": "MergeSignReq",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "properties": {
+                        "button": {
+                          "$ref": "#/components/schemas/MergeButtonView"
+                        },
+                        "items": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunItem"
+                          },
+                          "type": "array"
+                        },
+                        "note": {
+                          "type": "string"
+                        },
+                        "questions": {
+                          "items": {
+                            "$ref": "#/components/schemas/MergeRunQuestion"
+                          },
+                          "type": "array"
+                        },
+                        "reused": {
+                          "description": "True when an identical prepared set already existed and was returned instead of a second run (REQ-MM-07 AC5: no duplicate facts).",
+                          "type": "boolean"
+                        },
+                        "run": {
+                          "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "totals": {
+                          "$ref": "#/components/schemas/MergeTotals"
+                        }
+                      },
+                      "required": [
+                        "button",
+                        "items",
+                        "note",
+                        "questions",
+                        "reused",
+                        "run",
+                        "totals"
+                      ],
+                      "title": "MergePrepareView",
+                      "type": "object"
+                    },
+                    "ok": {
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Ответ операции: `MergePrepareView` в конверте `ok`/`data`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Вход не разобрался по объявленной модели (`invalid_input`)"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Сервер отказал по своей области (`read_only_server`)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Операции нет в опубликованном реестре (`unknown_operation`)"
+          }
+        },
+        "summary": "HUMAN-ONLY: the operator's signature over ONE prepared set. Requires the run to be PREPARED, every declared check green (an empty check declaration refuses — an undeclared gate is never called green), at least one prepared case, and the baseline and the prepared tree to still be at the points the set was built from; a moved point marks the run NEEDS_REBUILD with a recorded refusal. Binds the baseline, the prepared points and every prepared case with the operator's reason; merges nothing. No engine, role or agent path may create this signature.",
+        "x-input-model": "MergeSignReq",
+        "x-op-class": "mutation",
+        "x-output-model": "MergePrepareView"
       }
     },
     "/v1/ops/model.bundle_check": {

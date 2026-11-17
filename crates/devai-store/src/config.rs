@@ -115,6 +115,10 @@ const DEFAULT_FILES: &[(&str, &str)] = &[
         "workflow/usage.yaml",
         include_str!("../../../config/workflow/usage.yaml"),
     ),
+    (
+        "workflow/merge-templates.yaml",
+        include_str!("../../../config/workflow/merge-templates.yaml"),
+    ),
     ("models.yaml", include_str!("../../../config/models.yaml")),
 ];
 
@@ -2367,6 +2371,210 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
 }
 
 // ---------------------------------------------------------------------------
+// Declared merge templates (REQ-MM-05) — project data of the merge-master.
+// ---------------------------------------------------------------------------
+
+/// The closed marker vocabulary a template may declare: what kind of
+/// collision it claims to recognise. An unknown token is a loud load error —
+/// a template may not "recognise" something the code cannot detect.
+pub const MERGE_MARKERS: [&str; 3] = ["colliding_rank", "additive_entries", "snapshot_drift"];
+
+/// The closed transform vocabulary: what a recognised collision is rewritten
+/// into. Same discipline as [`MERGE_MARKERS`] — declared data names one of
+/// these, nothing else.
+pub const MERGE_TRANSFORMS: [&str; 3] = [
+    "renumber_manifest_step",
+    "union_added_entries",
+    "regenerate_declared",
+];
+
+/// One declared readiness check of the prepared set: a name a human reads and
+/// the command that must exit zero in the prepared tree.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeCheckDef {
+    pub name: String,
+    pub command: String,
+}
+
+/// One declared mechanical collision (REQ-MM-04/05): name, the marker it
+/// recognises, the file scope it may touch, the transform it applies and the
+/// proof its result must carry, plus the transform's own parameters.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeTemplateDef {
+    pub name: String,
+    pub marker: String,
+    pub scope: Vec<String>,
+    pub transform: String,
+    pub proof: String,
+    pub parameters: BTreeMap<String, String>,
+}
+
+/// The whole declared list plus the readiness checks
+/// (`config/workflow/merge-templates.yaml`, the `merge_templates:` section).
+/// An absent file/section is an EMPTY declaration, not a silent default: with
+/// no templates every collision is semantic by definition (never guessed), and
+/// with no checks the «влить» signature refuses naming the missing gate.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeTemplates {
+    pub checks: Vec<MergeCheckDef>,
+    pub templates: Vec<MergeTemplateDef>,
+}
+
+impl MergeTemplates {
+    /// The template a conflict path may belong to, if any was declared for it.
+    pub fn for_path(&self, path: &str) -> Option<&MergeTemplateDef> {
+        self.templates
+            .iter()
+            .find(|t| t.scope.iter().any(|g| crate::config::glob_match(g, path)))
+    }
+
+    /// The one rule both declarations obey: names non-empty and unique,
+    /// closed vocabularies, a proof, a non-empty scope, and the transform's
+    /// required parameters. Every message NAMES the key it is about.
+    pub fn validate(&self, where_: &str) -> StoreResult<()> {
+        let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
+        for (i, c) in self.checks.iter().enumerate() {
+            if c.name.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: checks[{i}]: `name` is empty — a check a human reads must be named"
+                )));
+            }
+            if c.command.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: check `{}`: `command` is empty — a check that runs nothing is not a check",
+                    c.name
+                )));
+            }
+        }
+        for (i, t) in self.templates.iter().enumerate() {
+            if t.name.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: templates[{i}]: `name` is empty — the trace names the template"
+                )));
+            }
+            if seen.insert(t.name.as_str(), ()).is_some() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: duplicate `name`",
+                    t.name
+                )));
+            }
+            if !MERGE_MARKERS.contains(&t.marker.as_str()) {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `marker` = `{}` is not one of {}",
+                    t.name,
+                    t.marker,
+                    MERGE_MARKERS.join(" | ")
+                )));
+            }
+            if !MERGE_TRANSFORMS.contains(&t.transform.as_str()) {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `transform` = `{}` is not one of {}",
+                    t.name,
+                    t.transform,
+                    MERGE_TRANSFORMS.join(" | ")
+                )));
+            }
+            if t.proof.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `proof` is empty — a template that cannot prove its result is a guess",
+                    t.name
+                )));
+            }
+            if t.scope.is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `scope` is empty — a transform with no bounded area would touch anything",
+                    t.name
+                )));
+            }
+            let required: &[&str] = match t.transform.as_str() {
+                "renumber_manifest_step" => &["manifest", "script_dir"],
+                "regenerate_declared" => &["command"],
+                _ => &[],
+            };
+            for key in required {
+                if t.parameters
+                    .get(*key)
+                    .map(|v| v.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    return Err(cfg_err(format!(
+                        "{where_}: template `{}`: parameter `{key}` is missing or empty — the transform cannot run",
+                        t.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read the declared templates. The section is found by a `workflow/*.yaml`
+/// merge-scan for the `merge_templates:` key (the `load_humanize_policy`
+/// idiom, same loud errors); a home without the section gets an EMPTY list,
+/// which is an honest declaration of "nothing is mechanical here".
+pub fn load_merge_templates(dir: &Path) -> StoreResult<MergeTemplates> {
+    let mut declared = MergeTemplates::default();
+    if !dir.is_dir() {
+        return Ok(declared);
+    }
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .collect();
+    paths.sort();
+    for p in &paths {
+        let text =
+            fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
+        let doc: serde_yaml::Value = serde_yaml::from_str(&text)
+            .map_err(|e| cfg_err(format!("parse {}: {e}", p.display())))?;
+        if let Some(section) = doc.get("merge_templates") {
+            declared = serde_yaml::from_value::<MergeTemplates>(section.clone()).map_err(|e| {
+                cfg_err(format!(
+                    "{}: merge_templates section is invalid (keys: checks, templates): {e}",
+                    p.display()
+                ))
+            })?;
+            declared.validate(&p.display().to_string())?;
+        }
+    }
+    Ok(declared)
+}
+
+/// `glob_match` supports exactly the two wildcards the declaration needs:
+/// `**` (any run of characters, `/` included) and `*` (any run without `/`).
+/// It is a data matcher, not a shell: no braces, classes or escaping.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(b'*'), _) if p.get(1) == Some(&b'*') => {
+                let rest = &p[2..];
+                // `**/` also matches zero directories.
+                if rest.first() == Some(&b'/') && go(&rest[1..], s) {
+                    return true;
+                }
+                (0..=s.len()).any(|i| go(rest, &s[i..]))
+            }
+            (Some(b'*'), _) => {
+                let rest = &p[1..];
+                (0..=s.len())
+                    .take_while(|i| *i == 0 || s[i - 1] != b'/')
+                    .any(|i| go(rest, &s[i..]))
+            }
+            (Some(b'?'), Some(c)) if *c != b'/' => go(&p[1..], &s[1..]),
+            (Some(a), Some(b)) if a == b => go(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    go(pattern.as_bytes(), path.as_bytes())
+}
+
+// ---------------------------------------------------------------------------
 // Human task name template (task 01a1ad1d, REQ-TN-05) — platform protocol
 // data.
 // ---------------------------------------------------------------------------
@@ -4507,5 +4715,91 @@ mod process_declaration_tests {
             e.contains("REQUIREMENTS_SPEC") || e.contains("REQUIREMENT_SPEC"),
             "{e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod merge_template_tests {
+    use super::*;
+
+    fn dir_with(body: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("merge-templates.yaml"), body).unwrap();
+        d
+    }
+
+    const GOOD: &str = "merge_templates:\n  checks:\n    - name: гейт\n      command: \"sh check.sh\"\n  templates:\n    - name: renumber-step\n      marker: colliding_rank\n      scope:\n        - \"migrations/*.sql\"\n      transform: renumber_manifest_step\n      proof: непрерывность\n      parameters:\n        manifest: migrations/manifest.json\n        script_dir: migrations\n";
+
+    /// REQ-MM-05 AC1/AC3: the declaration is data read at every run, and a
+    /// COMPLETE one loads — no rebuild, no second copy in code.
+    #[test]
+    fn a_complete_declaration_loads_as_data() {
+        let d = dir_with(GOOD);
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert_eq!(loaded.templates.len(), 1);
+        assert_eq!(loaded.templates[0].transform, "renumber_manifest_step");
+        assert_eq!(loaded.checks[0].name, "гейт");
+        // Read again: an edited file is what the NEXT run sees.
+        fs::write(
+            d.path().join("merge-templates.yaml"),
+            GOOD.replace("непрерывность", "номера подряд"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_merge_templates(d.path()).unwrap().templates[0].proof,
+            "номера подряд"
+        );
+    }
+
+    /// REQ-MM-05 AC2: a typo'd key, an empty name, a missing proof, an unknown
+    /// transform and a missing parameter all FAIL LOUDLY and name the key.
+    #[test]
+    fn an_incomplete_declaration_fails_loudly_naming_the_key() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "unknown_field",
+                "merge_templates:\n  templats: []\n",
+                "templats",
+            ),
+            (
+                "empty_name",
+                "merge_templates:\n  templates:\n    - name: \"\"\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n",
+                "name",
+            ),
+            (
+                "missing_proof",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      parameters: {manifest: m, script_dir: s}\n",
+                "proof",
+            ),
+            (
+                "unknown_transform",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: guess_it\n      proof: p\n",
+                "transform",
+            ),
+            (
+                "missing_parameter",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m}\n",
+                "script_dir",
+            ),
+        ];
+        for (label, body, key) in cases {
+            let d = dir_with(body);
+            let err = load_merge_templates(d.path()).unwrap_err().to_string();
+            assert!(
+                err.contains(key),
+                "{label}: the refusal must name `{key}`: {err}"
+            );
+        }
+    }
+
+    /// A changed gate is data too: the same file with no `checks` loads with an
+    /// EMPTY list — the sign path then refuses loudly instead of calling an
+    /// undeclared gate green.
+    #[test]
+    fn an_absent_check_declaration_is_honestly_empty() {
+        let d = dir_with("merge_templates:\n  templates: []\n");
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert!(loaded.checks.is_empty());
+        assert!(loaded.templates.is_empty());
     }
 }

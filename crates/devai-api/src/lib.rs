@@ -25,8 +25,9 @@ mod inbox;
 mod launch_admission;
 mod launch_brakes;
 mod launch_observe;
+pub mod merge;
 mod models;
-pub mod mutations;
+mod mutations;
 
 /// Форма контракта — правило домена (`devai_core`), одно на платформу.
 pub use devai_core::contract_shape;
@@ -71,6 +72,11 @@ pub use inbox::{
 /// to reach a store handle (REQ-SRV-05 AC1).
 pub use devai_store::bundle;
 pub use devai_store::{DB_FILE_NAME, HOME_DIR_NAME};
+pub use merge::{
+    MergeAnswerReq, MergeApplyReq, MergeButtonView, MergeCaseFileView, MergeCaseView,
+    MergePrepareReq, MergePrepareView, MergePreviewReq, MergePreviewView, MergeQueueReq,
+    MergeQueueRowView, MergeQueueView, MergeSignReq, MergeTotals,
+};
 pub use models::{
     ActiveBundleView, BundleFormInput, BundleFormView, BundleHandleView, BundleMutationView,
     BundleStatusView, FailuresBanner, ModelBundleView, ModelEventView, ModelSnapshot, ProbeView,
