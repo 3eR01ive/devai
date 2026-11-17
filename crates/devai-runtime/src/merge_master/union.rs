@@ -15,7 +15,7 @@ use std::path::Path;
 
 use devai_store::config::MergeTemplateDef;
 
-use super::git::{GitRunner, read_side};
+use super::git::{GitRunner, sides};
 use super::{MergeError, MergeResult, Probe};
 
 /// One key block of a dictionary.
@@ -239,19 +239,6 @@ fn append_before_trailer(text: &str, block: &str) -> String {
     out
 }
 
-fn sides(
-    runner: &dyn GitRunner,
-    repo: &Path,
-    probe: &Probe,
-    path: &str,
-) -> (String, String, String) {
-    (
-        read_side(runner, repo, &probe.base, path),
-        read_side(runner, repo, &probe.into, path),
-        read_side(runner, repo, &probe.tip, path),
-    )
-}
-
 pub(crate) fn detect(
     runner: &dyn GitRunner,
     repo: &Path,
@@ -260,7 +247,7 @@ pub(crate) fn detect(
 ) -> Result<(), String> {
     let mut additions = 0usize;
     for path in &probe.conflicted {
-        let (base, ours, theirs) = sides(runner, repo, probe, path);
+        let (base, ours, theirs) = sides(runner, repo, probe, path).map_err(|e| e.to_string())?;
         let plan = union_plan(&base, &ours, &theirs)?;
         additions += plan.added_theirs.len();
     }
@@ -278,7 +265,7 @@ pub(crate) fn resolve(
 ) -> MergeResult<Vec<String>> {
     let mut written = Vec::new();
     for path in &probe.conflicted {
-        let (base, ours, theirs) = sides(runner, preview, probe, path);
+        let (base, ours, theirs) = sides(runner, preview, probe, path)?;
         let plan =
             union_plan(&base, &ours, &theirs).map_err(|reason| template_error(template, reason))?;
         let out = union_text(&ours, &plan);

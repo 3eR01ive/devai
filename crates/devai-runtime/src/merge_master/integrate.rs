@@ -45,7 +45,8 @@ pub struct Probe {
 
 pub fn probe(runner: &dyn GitRunner, repo: &Path, into: &str, branch: &str) -> MergeResult<Probe> {
     let tip = branch_tip(runner, repo, branch)?;
-    let Some(base) = start_point(runner, repo, branch, into) else {
+    // «No common ancestor» is git's answer, not a failed read (rl/error-handling).
+    let Some(base) = start_point(runner, repo, branch, into)? else {
         return Err(MergeError::BranchUnavailable(branch.to_string()));
     };
     let fast_forward = git_ok(runner, repo, &["merge-base", "--is-ancestor", into, &tip]);
@@ -148,15 +149,33 @@ pub fn create_preview(
     let dir = preview_dir(home, run_id);
     let branch = preview_branch(run_id);
     if dir.exists() {
-        let found = current_branch(runner, &dir).unwrap_or_default();
-        if found != branch {
-            return Err(MergeError::Context {
-                what: format!("worktree {}", dir.display()),
-                reason: format!("дерево занято веткой `{found}`, а не подготовкой `{branch}`"),
-            });
-        }
-        return Ok(branch);
+        return reattach(runner, &dir, &branch).map(|()| branch);
     }
+    new_preview(runner, repo, &dir, &branch, base_head)?;
+    Ok(branch)
+}
+
+/// An existing directory may only be THIS run's preview: anything else is
+/// refused with the branch it actually carries.
+fn reattach(runner: &dyn GitRunner, dir: &Path, branch: &str) -> MergeResult<()> {
+    let found = current_branch(runner, dir).unwrap_or_default();
+    if found == branch {
+        return Ok(());
+    }
+    Err(MergeError::Context {
+        what: format!("worktree {}", dir.display()),
+        reason: format!("дерево занято веткой `{found}`, а не подготовкой `{branch}`"),
+    })
+}
+
+/// A fresh preview: its own branch at the baseline, in a directory of its own.
+fn new_preview(
+    runner: &dyn GitRunner,
+    repo: &Path,
+    dir: &Path,
+    branch: &str,
+    base_head: &str,
+) -> MergeResult<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -165,8 +184,8 @@ pub fn create_preview(
     // the preview is reconstructible, so it is deleted when the directory is
     // gone — the same "branch is the durable fact" rule, inverted for a tree
     // that intentionally has no history of its own.
-    if has_branch(runner, repo, &branch) {
-        git_ok(runner, repo, &["branch", "-D", &branch]);
+    if has_branch(runner, repo, branch) {
+        git_ok(runner, repo, &["branch", "-D", branch]);
     }
     git(
         runner,
@@ -176,11 +195,11 @@ pub fn create_preview(
             "add",
             dir.to_str().unwrap_or_default(),
             "-b",
-            &branch,
+            branch,
             base_head,
         ],
     )?;
-    Ok(branch)
+    Ok(())
 }
 
 /// Remove the preview worktree of a run whose preparation failed: no
@@ -485,10 +504,16 @@ pub fn fast_forward(
 
 /// Is this conflicted path additive on both sides (no removal, no same-key
 /// value clash)? The diagnosis names it as data; it never becomes a resolution
-/// by itself.
-pub fn is_additive(runner: &dyn GitRunner, repo: &Path, probe: &Probe, path: &str) -> bool {
-    let (base, ours, theirs) = sides(runner, repo, probe, path);
-    super::union::union_plan(&base, &ours, &theirs).is_ok()
+/// by itself. A side that could not be READ is an error the diagnosis carries,
+/// not an "additive = false" answer (rel/error-handling).
+pub fn is_additive(
+    runner: &dyn GitRunner,
+    repo: &Path,
+    probe: &Probe,
+    path: &str,
+) -> Result<bool, String> {
+    let (base, ours, theirs) = sides(runner, repo, probe, path).map_err(|e| e.to_string())?;
+    Ok(super::union::union_plan(&base, &ours, &theirs).is_ok())
 }
 
 /// Every path a mechanical transform touched must live inside the template's

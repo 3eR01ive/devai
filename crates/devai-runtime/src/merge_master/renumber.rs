@@ -9,7 +9,7 @@ use std::path::Path;
 
 use devai_store::config::MergeTemplateDef;
 
-use super::git::{GitRunner, read_side};
+use super::git::{GitRunner, read_side, sides};
 use super::{MergeError, MergeResult, Probe};
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -83,14 +83,17 @@ fn read_sides(
 ) -> MergeResult<Sides> {
     // The PREPARED side is read from the commit, never from the working file:
     // at this point git has already written conflict markers into the
-    // worktree, and those markers are not a manifest.
+    // worktree, and those markers are not a manifest. The three sides come
+    // through the ONE reader every template shares (mt/dry), so «a side that
+    // does not exist» and «a side that could not be read» mean the same here
+    // as in the union and in the diagnosis (rel/error-handling).
+    let (base, ours, theirs) = sides(runner, preview, probe, manifest)?;
+    let rungs =
+        |text: &str| manifest_rungs(text).map_err(|reason| template_error(template, reason));
     Ok(Sides {
-        base: manifest_rungs(&read_side(runner, preview, &probe.base, manifest))
-            .map_err(|reason| template_error(template, reason))?,
-        ours: manifest_rungs(&read_side(runner, preview, &probe.into, manifest))
-            .map_err(|reason| template_error(template, reason))?,
-        theirs: manifest_rungs(&read_side(runner, preview, &probe.tip, manifest))
-            .map_err(|reason| template_error(template, reason))?,
+        base: rungs(&base)?,
+        ours: rungs(&ours)?,
+        theirs: rungs(&theirs)?,
     })
 }
 
@@ -166,7 +169,8 @@ fn write_steps(
 ) -> MergeResult<Vec<String>> {
     let mut written = Vec::new();
     for rename in renamed {
-        let content = read_side(runner, preview, &probe.tip, &rename.old);
+        let content = read_side(runner, preview, &probe.tip, &rename.old)
+            .map_err(|e| e.context(format!("чтение ступени {}", rename.old)))?;
         let target = preview.join(&rename.new);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
@@ -271,7 +275,8 @@ pub(crate) fn resolve(
             "в ветке нет добавленной ступени, которую можно перенумеровать",
         ));
     }
-    let ours_text = read_side(runner, preview, &probe.into, &manifest);
+    let ours_text = read_side(runner, preview, &probe.into, &manifest)
+        .map_err(|e| e.context(format!("чтение {manifest}")))?;
     let merged =
         insert_rungs(&ours_text, &added).map_err(|reason| template_error(template, reason))?;
     std::fs::write(preview.join(&manifest), merged.as_bytes())

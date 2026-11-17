@@ -4761,4 +4761,32 @@ mod merge_template_tests {
         assert!(loaded.checks.is_empty());
         assert!(loaded.templates.is_empty());
     }
+
+    /// corr/spec-fidelity: the SHIPPED project data (the file `devai init`
+    /// seeds) declares a real gate and all three templates. With `checks: []`
+    /// the signature and the «влить» button would be unreachable on a fresh
+    /// home, so the promised end of the merge would never arrive without
+    /// hand-editing project data.
+    #[test]
+    fn the_shipped_declaration_declares_a_gate_and_three_templates() {
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/workflow/merge-templates.yaml");
+        let d = tempfile::tempdir().unwrap();
+        fs::copy(&shipped, d.path().join("merge-templates.yaml")).unwrap();
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert!(
+            !loaded.checks.is_empty(),
+            "the shipped gate must be declared, not empty"
+        );
+        for name in [
+            "renumber-step",
+            "union-additive-entries",
+            "regenerate-snapshot",
+        ] {
+            assert!(
+                loaded.templates.iter().any(|t| t.name == name),
+                "the shipped declaration names `{name}`"
+            );
+        }
+    }
 }

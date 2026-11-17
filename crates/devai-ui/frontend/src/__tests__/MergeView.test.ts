@@ -253,6 +253,7 @@ describe("merge_view rules", () => {
   it("words the classes and statuses a human reads", () => {
     expect(classWord("clean")).toBe("без столкновений");
     expect(classWord(null)).toBe("не ставился");
+    expect(classWord("mystery")).toBe("неизвестный класс");
     expect(statusWord("STOPPED")).toBe("остановлено");
     expect(statusWord("NEEDS_REBUILD")).toBe("нужна пересборка");
   });

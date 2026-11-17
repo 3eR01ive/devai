@@ -54,22 +54,18 @@ impl Api {
         let preview = PathBuf::from(&run.preview_dir);
         let into_before = merge_master::head_of(&GitRepo, &preview)
             .map_err(super::git_refusal("точка подготовленного дерева"))?;
-        if let Some((choice, question)) = self.answered_choice(source.task.id)? {
-            return self.place_answered(
-                run,
-                ord,
-                source,
-                templates,
-                prepared,
-                choice,
-                question,
-                into_before,
-            );
-        }
         let probe = match merge_master::probe(&GitRepo, &preview, &into_before, &source.branch) {
             Ok(probe) => probe,
             Err(e) => return self.unavailable_stop(run, ord, source, into_before, e),
         };
+        // An answer is executed only for the collision it was given about
+        // (same branch point, same conflicted paths). A word the operator said
+        // about another collision is not a licence to place this one.
+        if !probe.clean {
+            if let Some((choice, question)) = self.answered_choice(source, &probe)? {
+                return self.place_choice(run, ord, source, &probe, choice, question, into_before);
+            }
+        }
         self.place_probed(run, ord, source, templates, prepared, probe, into_before)
     }
 
@@ -295,41 +291,6 @@ impl Api {
         )
     }
 
-    /// Execute the operator's choice: the human decided between two readings,
-    /// the platform places that decision and records it as a decision row.
-    #[allow(clippy::too_many_arguments)]
-    fn place_answered(
-        &self,
-        run: &MergeRun,
-        ord: u32,
-        source: &QueueRow,
-        templates: &MergeTemplates,
-        prepared: &[MergeRunItem],
-        choice: HumanChoice,
-        question: MergeRunQuestion,
-        into_before: String,
-    ) -> ApiResult<MergeRunItem> {
-        let preview = PathBuf::from(&run.preview_dir);
-        let probe = match merge_master::probe(&GitRepo, &preview, &into_before, &source.branch) {
-            Ok(probe) if probe.clean => {
-                // The collision dissolved between the answer and this run: the
-                // branch now applies as-is, without a second question.
-                return self.place_probed(
-                    run,
-                    ord,
-                    source,
-                    templates,
-                    prepared,
-                    probe,
-                    into_before,
-                );
-            }
-            Ok(probe) => probe,
-            Err(e) => return self.choice_unavailable_stop(run, ord, source, into_before, e),
-        };
-        self.place_choice(run, ord, source, &probe, choice, question, into_before)
-    }
-
     /// The choice itself: execute it in the tree and place the case — or stop
     /// the case with the failure after restoring the tree exactly.
     #[allow(clippy::too_many_arguments)]
@@ -358,32 +319,6 @@ impl Api {
                 self.choice_failed_stop(run, ord, source, into_before, question, e)
             }
         }
-    }
-
-    fn choice_unavailable_stop(
-        &self,
-        run: &MergeRun,
-        ord: u32,
-        source: &QueueRow,
-        into_before: String,
-        error: merge_master::MergeError,
-    ) -> ApiResult<MergeRunItem> {
-        self.stopped_case(
-            run,
-            StopSpec {
-                ord,
-                source,
-                class: None,
-                into_before: Some(into_before),
-                reason: error.to_string(),
-                explanation: format!(
-                    "Ветка «{}» стала недоступна между ответом и укладкой: {error}. Выбор человека не исполнен.",
-                    source.name
-                ),
-                diagnosis: serde_json::json!({ "reason": error.to_string() }),
-                ask: false,
-            },
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,20 +388,75 @@ impl Api {
         )
     }
 
-    /// The latest ANSWERED question of this task, with its executable choice.
-    fn answered_choice(&self, task: Id) -> ApiResult<Option<(HumanChoice, MergeRunQuestion)>> {
-        for question in self.store.merge_questions_for_task(task)?.into_iter().rev() {
+    /// The latest ANSWERED question of this task whose collision is THIS
+    /// collision: the same branch point measured against the same conflicted
+    /// paths. A word given about another collision is NOT executed here — the
+    /// operator is asked about the state they actually see.
+    fn answered_choice(
+        &self,
+        source: &QueueRow,
+        probe: &Probe,
+    ) -> ApiResult<Option<(HumanChoice, MergeRunQuestion)>> {
+        let mut conflicted = probe.conflicted.clone();
+        conflicted.sort();
+        for question in self
+            .store
+            .merge_questions_for_task(source.task.id)?
+            .into_iter()
+            .rev()
+        {
             if question.status != merge_question_status::ANSWERED {
                 continue;
             }
             let Some(answer) = question.answer.as_deref() else {
                 continue;
             };
-            if let Some(choice) = HumanChoice::from_answer(answer) {
+            let Some(choice) = HumanChoice::from_answer(answer) else {
+                continue;
+            };
+            if self.asked_about(&question, source, probe, &conflicted)? {
                 return Ok(Some((choice, question)));
             }
         }
         Ok(None)
+    }
+
+    /// Is this question about exactly the collision now in front of us? Read
+    /// from the stored stop that raised it: the branch, its point and the
+    /// conflicted paths the operator was shown.
+    fn asked_about(
+        &self,
+        question: &MergeRunQuestion,
+        source: &QueueRow,
+        probe: &Probe,
+        conflicted: &[String],
+    ) -> ApiResult<bool> {
+        let Some(task_id) = question.task_id else {
+            return Ok(false);
+        };
+        let Some(item) = self
+            .store
+            .merge_run_items(question.run_id)?
+            .into_iter()
+            .find(|item| item.task_id == task_id)
+        else {
+            return Ok(false);
+        };
+        if item.branch != source.branch {
+            return Ok(false);
+        }
+        let mut asked: Vec<String> = item
+            .diagnosis
+            .get("conflicted")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        asked.sort();
+        let asked_at = item
+            .diagnosis
+            .get("probed_tip")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        Ok(asked_at == probe.tip && asked == conflicted)
     }
 
     /// Restore the prepared tree exactly where it stood before a failed attempt.
@@ -548,32 +538,46 @@ impl Api {
         case_task: Id,
         prepared: &[MergeRunItem],
     ) -> ApiResult<serde_json::Value> {
-        let mut sides = Vec::new();
-        for path in &probe.conflicted {
-            let prepared =
-                merge_master::diff_between(&GitRepo, preview, &probe.base, &probe.into, path);
-            let branch =
-                merge_master::diff_between(&GitRepo, preview, &probe.base, &probe.tip, path);
-            sides.push(serde_json::json!({
-                "path": path,
-                // A diff that could not be read names WHY: an empty string
-                // must never stand for "no changes".
-                "prepared": prepared.as_ref().ok().cloned().unwrap_or_default(),
-                "prepared_error": prepared.as_ref().err().map(|e| e.to_string()),
-                "branch": branch.as_ref().ok().cloned().unwrap_or_default(),
-                "branch_error": branch.as_ref().err().map(|e| e.to_string()),
-                "additive": merge_master::is_additive(&GitRepo, preview, probe, path),
-            }));
-        }
+        let sides: Vec<serde_json::Value> = probe
+            .conflicted
+            .iter()
+            .map(|path| self.side_of(preview, probe, path))
+            .collect();
         let mut involved: Vec<Id> = prepared.iter().map(|item| item.task_id).collect();
         involved.push(case_task);
         Ok(serde_json::json!({
             "reason": reason,
             "conflicted": probe.conflicted,
+            // The branch point the collision was measured at: the answer to
+            // this question is bound to THIS collision, not to the task.
+            "probed_tip": probe.tip,
             "sides": sides,
             "ratifications": self.ratifications_of(&involved)?,
             "prepared_cases": prepared.len(),
         }))
+    }
+
+    /// ONE conflicted path as the human's diagnosis shows it. A side that could
+    /// not be READ is named next to its diff: an empty string never stands for
+    /// «no changes», and «could not be read» never for «not additive».
+    fn side_of(&self, preview: &std::path::Path, probe: &Probe, path: &str) -> serde_json::Value {
+        let prepared =
+            merge_master::diff_between(&GitRepo, preview, &probe.base, &probe.into, path);
+        let branch = merge_master::diff_between(&GitRepo, preview, &probe.base, &probe.tip, path);
+        let (additive, additive_error) =
+            match merge_master::is_additive(&GitRepo, preview, probe, path) {
+                Ok(value) => (Some(value), None),
+                Err(reason) => (None, Some(reason)),
+            };
+        serde_json::json!({
+            "path": path,
+            "prepared": prepared.as_ref().ok().cloned().unwrap_or_default(),
+            "prepared_error": prepared.as_ref().err().map(|e| e.to_string()),
+            "branch": branch.as_ref().ok().cloned().unwrap_or_default(),
+            "branch_error": branch.as_ref().err().map(|e| e.to_string()),
+            "additive": additive,
+            "additive_error": additive_error,
+        })
     }
 
     /// The stored human ratifications of the tasks involved — ONE batch query

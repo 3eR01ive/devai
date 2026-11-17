@@ -97,41 +97,100 @@ pub fn branch_tip(runner: &dyn GitRunner, repo: &Path, branch: &str) -> MergeRes
 }
 
 /// The point a branch started from, in the CURRENT baseline: the merge base.
-/// `None` when the histories are unrelated — the caller stops the row instead
-/// of guessing (ratified Q5: «ветка недоступна» with a diagnosis).
+/// `Ok(None)` is git's OWN answer «no common ancestor» — the caller stops the
+/// row instead of guessing (ratified Q5: «ветка недоступна» with a diagnosis).
+/// A failed command is an ERROR: «no common history» must never stand for
+/// «git could not answer» (rl/error-handling).
 pub fn start_point(
     runner: &dyn GitRunner,
     repo: &Path,
     branch: &str,
     base: &str,
-) -> Option<String> {
-    git(runner, repo, &["merge-base", base, branch])
-        .ok()
-        .filter(|s| !s.is_empty())
+) -> MergeResult<Option<String>> {
+    let (code, stdout, stderr) = git_out(runner, repo, &["merge-base", base, branch])?;
+    let found = stdout.trim();
+    match code {
+        Some(0) if !found.is_empty() => Ok(Some(found.to_string())),
+        // Exit 1 with no output is the documented «unrelated histories».
+        Some(1) if found.is_empty() => Ok(None),
+        _ => Err(MergeError::Git {
+            cmd: format!("git merge-base {base} {branch}"),
+            reason: stderr.trim().to_string(),
+        }),
+    }
 }
 
 /// One side's file content. A path that does not exist on one side is an EMPTY
 /// side, not a failure: both sides of an addition are legitimate three-way
-/// inputs.
-pub(crate) fn read_side(runner: &dyn GitRunner, repo: &Path, rev: &str, path: &str) -> String {
-    match git_out(runner, repo, &["show", &format!("{rev}:{path}")]) {
-        Ok((Some(0), stdout, _)) => stdout,
-        _ => String::new(),
+/// inputs. A READ that failed is a failure, not an empty side — the two are
+/// told apart by asking the object database whether the path is there at all
+/// (rel/error-handling).
+pub(crate) fn read_side(
+    runner: &dyn GitRunner,
+    repo: &Path,
+    rev: &str,
+    path: &str,
+) -> MergeResult<String> {
+    let object = format!("{rev}:{path}");
+    let (code, stdout, stderr) = git_out(runner, repo, &["show", &object])?;
+    if code == Some(0) {
+        return Ok(stdout);
+    }
+    let reason = stderr.trim().to_string();
+    if object_state(runner, repo, rev, path) == ObjectState::Absent {
+        return Ok(String::new());
+    }
+    Err(MergeError::Git {
+        cmd: format!("git show {object}"),
+        reason: if reason.is_empty() {
+            "сторона не прочитана".into()
+        } else {
+            reason
+        },
+    })
+}
+
+/// What the object database says about `rev:path` — the distinction a failed
+/// `show` cannot carry by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectState {
+    /// The path exists at that revision, so a failed read is a real failure.
+    Present,
+    /// The path is genuinely not part of that revision (a legitimate empty side).
+    Absent,
+    /// The revision itself does not resolve — never reported as "no file".
+    Unknown,
+}
+
+fn object_state(runner: &dyn GitRunner, repo: &Path, rev: &str, path: &str) -> ObjectState {
+    if !git_ok(
+        runner,
+        repo,
+        &["cat-file", "-e", &format!("{rev}^{{commit}}")],
+    ) {
+        return ObjectState::Unknown;
+    }
+    if git_ok(runner, repo, &["cat-file", "-e", &format!("{rev}:{path}")]) {
+        ObjectState::Present
+    } else {
+        ObjectState::Absent
     }
 }
 
-/// The three sides of one conflicted path: base, prepared, incoming.
+/// The three sides of one conflicted path: base, prepared, incoming. ONE
+/// implementation for every template (mt/dry): each side is read through
+/// [`read_side`], so absence and failure mean the same everywhere.
 pub(crate) fn sides(
     runner: &dyn GitRunner,
     repo: &Path,
     probe: &super::Probe,
     path: &str,
-) -> (String, String, String) {
-    (
-        read_side(runner, repo, &probe.base, path),
-        read_side(runner, repo, &probe.into, path),
-        read_side(runner, repo, &probe.tip, path),
-    )
+) -> MergeResult<(String, String, String)> {
+    Ok((
+        read_side(runner, repo, &probe.base, path)?,
+        read_side(runner, repo, &probe.into, path)?,
+        read_side(runner, repo, &probe.tip, path)?,
+    ))
 }
 
 /// Every path whose content differs from HEAD in the worktree, including

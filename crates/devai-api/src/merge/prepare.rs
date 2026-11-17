@@ -47,20 +47,21 @@ impl Api {
         ordered: &[OrderedRow],
         templates: &MergeTemplates,
     ) -> ApiResult<Option<MergeRun>> {
-        // The prepared set is the ATTEMPTED rows: a row whose dependency is not
-        // merged was never placed and has no case.
-        let mut wanted: Vec<Id> = ordered
-            .iter()
-            .filter(|row| row.wait_on.is_empty())
-            .map(|row| row.candidate.task_id)
-            .collect();
-        wanted.sort();
-        let declared: Vec<(String, String)> = templates
-            .checks
-            .iter()
-            .map(|check| (check.name.clone(), check.command.clone()))
-            .collect();
-        let mut candidates: Vec<MergeRun> = self
+        let wanted = attempted_rows(ordered);
+        let declared = declared_checks(templates);
+        let mut candidates = self.prepared_runs(repo, facts)?;
+        candidates.reverse();
+        for run in candidates {
+            if self.same_set(&run, &wanted, &declared)? {
+                return Ok(Some(run));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every PREPARED/SIGNED run of THIS repository sitting on THIS baseline.
+    fn prepared_runs(&self, repo: &Path, facts: &QueueFacts) -> ApiResult<Vec<MergeRun>> {
+        Ok(self
             .store
             .list_merge_runs()?
             .into_iter()
@@ -73,14 +74,7 @@ impl Api {
                         merge_run_status::PREPARED | merge_run_status::SIGNED
                     )
             })
-            .collect();
-        candidates.reverse();
-        for run in candidates {
-            if self.same_set(&run, &wanted, &declared)? {
-                return Ok(Some(run));
-            }
-        }
-        Ok(None)
+            .collect())
     }
 
     /// Is THIS run the same prepared set: the same attempted rows, the same
@@ -311,4 +305,26 @@ impl Api {
         )?;
         self.view_of_run(&run, false)
     }
+}
+
+/// The prepared set is the ATTEMPTED rows: a row whose dependency is not
+/// merged was never placed and has no case.
+fn attempted_rows(ordered: &[OrderedRow]) -> Vec<Id> {
+    let mut rows: Vec<Id> = ordered
+        .iter()
+        .filter(|row| row.wait_on.is_empty())
+        .map(|row| row.candidate.task_id)
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The DECLARED gate as two runs compare it: the name and the command, in
+/// declaration order.
+fn declared_checks(templates: &MergeTemplates) -> Vec<(String, String)> {
+    templates
+        .checks
+        .iter()
+        .map(|check| (check.name.clone(), check.command.clone()))
+        .collect()
 }

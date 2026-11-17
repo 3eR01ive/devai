@@ -3795,7 +3795,11 @@ fn merge_class_word(class: Option<&str>) -> &'static str {
         Some("clean") => "без столкновений",
         Some("mechanical") => "механическое",
         Some("semantic") => "смысловое",
-        _ => "не ставился",
+        // An unknown class is NOT "no class was assigned": a value this
+        // console does not know must read as unknown, or a new class would
+        // hide behind an honest absence (log/completeness).
+        Some(_) => "неизвестный класс",
+        None => "не ставился",
     }
 }
 

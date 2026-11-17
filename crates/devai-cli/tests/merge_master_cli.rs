@@ -504,6 +504,33 @@ impl Fixture {
         );
     }
 
+    /// Commit a NEW edit on the BASELINE — the point the set was prepared
+    /// against moves, exactly like a parallel manual push would move it.
+    fn move_baseline(&self, rel: &str) -> String {
+        write(self.r(), rel, "moved\n");
+        git_ok(self.r(), &["add", "-A"]);
+        commit(self.r(), "baseline moved");
+        git(self.r(), &["rev-parse", "HEAD"])
+    }
+
+    /// The worktree a seeded branch is checked out in.
+    fn branch_dir(&self, branch: &str) -> PathBuf {
+        self.branches
+            .iter()
+            .map(|wt| wt.path().to_path_buf())
+            .find(|dir| git(dir, &["branch", "--show-current"]) == branch)
+            .unwrap_or_else(|| panic!("no worktree for branch {branch}"))
+    }
+
+    /// Commit a NEW edit on a seeded BRANCH — its content and point move, and
+    /// so does the collision it brings to the prepared state.
+    fn edit_branch(&self, branch: &str, rel: &str, content: &str) {
+        let dir = self.branch_dir(branch);
+        write(&dir, rel, content);
+        git_ok(&dir, &["add", "-A"]);
+        commit(&dir, &format!("edit {branch}"));
+    }
+
     fn queue(&self) -> serde_json::Value {
         devai_json(
             self.h(),
@@ -704,6 +731,21 @@ fn the_queue_prepares_three_templates_and_stops_a_red_gate() {
             "no protocol tokens: {explanation}"
         );
     }
+
+    // REQ-MM-11: a semantic stop is a fact about the MERGE — the task that
+    // brought the work is not sent back, not re-queued and not touched. The
+    // question belongs to the run (it names the run's id), never to the task.
+    let store = fixture.store();
+    let stopped_task = store.get_task(&fixture.meaning.id.to_string()).unwrap();
+    assert_eq!(
+        stopped_task.state,
+        devai_core::types::TaskState::Accepted,
+        "a stopped merge leaves the accepted task exactly where it was"
+    );
+    assert_eq!(
+        semantic["question"]["run_id"], run_id,
+        "the question is addressed to the run, not to the task"
+    );
 
     let tips_after: Vec<String> = [
         &fixture.clean,
@@ -1013,6 +1055,293 @@ fn the_merge_help_and_the_human_rendering_are_pinned() {
             "the human text names {needle}: {text}"
         );
     }
+}
+
+/// REQ-MM-06 AC4 / corr: an answer is about ONE collision. A word given for
+/// one set of conflicted paths is not a licence to place the branch when it
+/// later collides elsewhere — the operator is asked about the state they see.
+/// The SAME collision, answered, is still executed on the next preparation.
+#[test]
+fn an_answer_does_not_licence_a_different_collision() {
+    let fixture = Fixture::new();
+    fixture.green_gate();
+    let first = fixture.prepare();
+    let first_run = first["run"]["id"].as_str().unwrap().to_string();
+    let first_show = devai_json(fixture.h(), &["merge", "show", &first_run]);
+    let stopped = item(&first_show, "Смысл");
+    assert_eq!(stopped["status"], "STOPPED", "{stopped}");
+    let first_question = stopped["question"]["id"].as_str().unwrap().to_string();
+    devai_json(
+        fixture.h(),
+        &[
+            "merge",
+            "answer",
+            &first_run,
+            "--task",
+            &fixture.meaning.id.to_string(),
+            "--answer",
+            "оставить прочтение ветки",
+        ],
+    );
+
+    // The branch moves and now collides on TWO paths: a different collision
+    // than the one the operator answered.
+    fixture.edit_branch(&fixture.meaning.branch, "docs/clean.txt", "meaning\n");
+    let second = fixture.prepare();
+    let second_run = second["run"]["id"].as_str().unwrap().to_string();
+    assert_ne!(second_run, first_run, "an answered set is not reused");
+    let second_show = devai_json(fixture.h(), &["merge", "show", &second_run]);
+    let again = item(&second_show, "Смысл");
+    assert_eq!(
+        again["status"], "STOPPED",
+        "a DIFFERENT collision is stopped, not silently resolved: {again}"
+    );
+    let second_question = again["question"]["id"].as_str().unwrap().to_string();
+    assert_ne!(
+        second_question, first_question,
+        "the operator is asked anew about the collision they actually see"
+    );
+    assert_ne!(
+        again["diagnosis"]["answer"], "оставить прочтение ветки",
+        "the old answer is not attributed to this collision: {again}"
+    );
+    let resolutions = fixture
+        .store()
+        .list_decisions(fixture.meaning.id)
+        .unwrap()
+        .into_iter()
+        .filter(|decision| decision.kind == devai_core::types::decision_kind::MERGE_CASE_RESOLVED)
+        .count();
+    assert_eq!(
+        resolutions, 0,
+        "nothing was decided behind the operator's back"
+    );
+
+    // Now the operator answers THIS collision: the next preparation executes it.
+    devai_json(
+        fixture.h(),
+        &[
+            "merge",
+            "answer",
+            &second_run,
+            "--task",
+            &fixture.meaning.id.to_string(),
+            "--answer",
+            "оставить прочтение ветки",
+        ],
+    );
+    let third = fixture.prepare();
+    let resolved = item(&third, "Смысл");
+    assert_eq!(resolved["status"], "PREPARED", "{resolved}");
+    assert_eq!(
+        resolved["diagnosis"]["answer"], "оставить прочтение ветки",
+        "the answer given for THIS collision is the one executed: {resolved}"
+    );
+    assert_eq!(
+        resolved["diagnosis"]["question"], second_question,
+        "the trace names the question the operator answered: {resolved}"
+    );
+}
+
+/// REQ-MM-09 AC1/AC2/AC4 and REQ-MM-07 AC1: the signature binds POINTS. Every
+/// way a point can move after it was measured is refused with its reason, and
+/// a fast-forward that lands away from the signed point is rolled back —
+/// no half-merged baseline is ever left behind.
+#[test]
+fn a_moved_point_refuses_the_signature_and_the_application_rolls_back() {
+    // (1) the BASELINE moved after preparation: no signature, run needs rebuild.
+    let baseline = Fixture::new();
+    baseline.green_gate();
+    let prepared = baseline.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    baseline.move_baseline("docs/later.txt");
+    let refused = devai_fail(
+        baseline.h(),
+        &[
+            "merge",
+            "sign",
+            &run,
+            "--rationale",
+            "подписываю сдвинувшуюся базу",
+        ],
+    );
+    assert!(
+        refused.contains("сдвинулась после подготовки"),
+        "the refusal names the moved baseline: {refused}"
+    );
+    let after = devai_json(baseline.h(), &["merge", "show", &run]);
+    assert_eq!(after["run"]["status"], "NEEDS_REBUILD", "{after}");
+
+    // (2) the PREPARED TREE moved after preparation: no signature either.
+    let tree = Fixture::new();
+    tree.green_gate();
+    let prepared = tree.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    let show = devai_json(tree.h(), &["merge", "show", &run]);
+    let preview = PathBuf::from(show["preview_dir"].as_str().unwrap());
+    write(&preview, "docs/drift.txt", "drift\n");
+    git_ok(&preview, &["add", "-A"]);
+    commit(&preview, "preview moved");
+    let refused = devai_fail(
+        tree.h(),
+        &[
+            "merge",
+            "sign",
+            &run,
+            "--rationale",
+            "подписываю сдвинутый предпросмотр",
+        ],
+    );
+    assert!(
+        refused.contains("подготовленное дерево сдвинулось"),
+        "the refusal names the moved prepared tree: {refused}"
+    );
+
+    // (3) the BASELINE moved after the signature: the application refuses.
+    let signed = Fixture::new();
+    signed.green_gate();
+    let prepared = signed.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    devai_json(
+        signed.h(),
+        &["merge", "sign", &run, "--rationale", "разбор прочитан"],
+    );
+    let moved = signed.move_baseline("docs/later.txt");
+    let refused = devai_fail(
+        signed.h(),
+        &[
+            "merge",
+            "apply",
+            &run,
+            "--rationale",
+            "вливаю в сдвинувшуюся базу",
+        ],
+    );
+    assert!(
+        refused.contains("сдвинулась после подписи"),
+        "the refusal names the moved baseline: {refused}"
+    );
+    assert_eq!(
+        git(signed.r(), &["rev-parse", "HEAD"]),
+        moved,
+        "a refused application merged nothing"
+    );
+
+    // (4) the PREPARED TREE moved after the signature: the application refuses.
+    let dragged = Fixture::new();
+    dragged.green_gate();
+    let prepared = dragged.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    devai_json(
+        dragged.h(),
+        &["merge", "sign", &run, "--rationale", "разбор прочитан"],
+    );
+    let show = devai_json(dragged.h(), &["merge", "show", &run]);
+    let preview = PathBuf::from(show["preview_dir"].as_str().unwrap());
+    write(&preview, "docs/drift.txt", "drift\n");
+    git_ok(&preview, &["add", "-A"]);
+    commit(&preview, "preview moved after the signature");
+    let refused = devai_fail(
+        dragged.h(),
+        &[
+            "merge",
+            "apply",
+            &run,
+            "--rationale",
+            "вливаю сдвинутый предпросмотр",
+        ],
+    );
+    assert!(
+        refused.contains("подготовленное дерево сдвинулось после подписи"),
+        "the refusal names the moved prepared tree: {refused}"
+    );
+
+    // (5) the prepared tree STANDS STILL but its branch moved: the
+    //     fast-forward lands away from the signed point and is rolled back.
+    let raced = Fixture::new();
+    raced.green_gate();
+    let prepared = raced.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    let show = devai_json(raced.h(), &["merge", "show", &run]);
+    let preview = PathBuf::from(show["preview_dir"].as_str().unwrap());
+    let preview_branch = show["run"]["preview_branch"].as_str().unwrap().to_string();
+    let signed_point = git(&preview, &["rev-parse", "HEAD"]);
+    devai_json(
+        raced.h(),
+        &["merge", "sign", &run, "--rationale", "разбор прочитан"],
+    );
+    // The worktree keeps standing on the signed point; only the BRANCH moves.
+    git_ok(&preview, &["checkout", "-q", "--detach"]);
+    write(&preview, "docs/raced.txt", "raced\n");
+    git_ok(&preview, &["add", "-A"]);
+    commit(&preview, "branch moved on its own");
+    let raced_head = git(&preview, &["rev-parse", "HEAD"]);
+    git_ok(&preview, &["reset", "--hard", &signed_point]);
+    assert_eq!(
+        git(&preview, &["rev-parse", "HEAD"]),
+        signed_point,
+        "the prepared tree itself still stands on the signed point"
+    );
+    git_ok(raced.r(), &["branch", "-f", &preview_branch, &raced_head]);
+    let refused = devai_fail(
+        raced.h(),
+        &[
+            "merge",
+            "apply",
+            &run,
+            "--rationale",
+            "вливаю, пока ветка уехала",
+        ],
+    );
+    assert!(
+        refused.contains("откатано") && refused.contains("ничего не изменено"),
+        "the mismatch is rolled back and said in words: {refused}"
+    );
+    assert_eq!(
+        git(raced.r(), &["rev-parse", "HEAD"]),
+        raced.base,
+        "the baseline is exactly where it was before the refused application"
+    );
+
+    // (6) the SIGNED SET changed after the signature: a case's trace moved, so
+    //     the signature no longer describes this set — the application refuses.
+    let changed = Fixture::new();
+    changed.green_gate();
+    let prepared = changed.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    devai_json(
+        changed.h(),
+        &["merge", "sign", &run, "--rationale", "разбор прочитан"],
+    );
+    let store = changed.store();
+    let run_id = devai_core::types::Id::parse_str(&run).unwrap();
+    let mut case = store
+        .merge_run_items(run_id)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.status == "PREPARED")
+        .expect("the signed set has a prepared case");
+    case.commit = Some("0000000000000000000000000000000000000000".into());
+    store.put_merge_run_item(&case).unwrap();
+    let refused = devai_fail(
+        changed.h(),
+        &[
+            "merge",
+            "apply",
+            &run,
+            "--rationale",
+            "вливаю изменившийся набор",
+        ],
+    );
+    assert!(
+        refused.contains("состав подготовленного набора изменился после подписи"),
+        "the refusal names the changed set: {refused}"
+    );
+    assert_eq!(
+        git(changed.r(), &["rev-parse", "HEAD"]),
+        changed.base,
+        "a refused application merged nothing"
+    );
 }
 
 mod common;

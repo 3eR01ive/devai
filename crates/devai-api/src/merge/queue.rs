@@ -59,26 +59,35 @@ impl Api {
             }
             let branch = devai_runtime::worktree::branch_name(task.id);
             if !merge_master::has_branch(&GitRepo, repo, &branch) {
-                // No branch — nothing can be placed. Not a queue row (the queue
-                // is "accepted WITH work"), but never silent either: the view
-                // names it with the missing branch (ratified Q5).
-                unavailable.push(UnavailableRow {
-                    task_id: task.id,
-                    name: task.display_sign(),
-                    branch,
-                    reason: "ветка этой задачи не найдена в репозитории — вливать нечего; строка не ставится в очередь и не угадывается".into(),
-                });
+                unavailable.push(missing_branch(task));
                 continue;
             }
-            rows.push(QueueRow {
-                name: task.display_sign(),
-                start_point: merge_master::start_point(&GitRepo, repo, &branch, base_ref),
-                branch,
-                accepted_at: accepted.get(&task.id).copied().unwrap_or(task.updated_at),
-                task: task.clone(),
-            });
+            rows.push(self.queue_row(repo, base_ref, task, branch, accepted)?);
         }
         Ok((rows, unavailable))
+    }
+
+    /// One placeable row: the start point read from git, the acceptance time
+    /// from the map.
+    fn queue_row(
+        &self,
+        repo: &Path,
+        base_ref: &str,
+        task: &devai_core::types::Task,
+        branch: String,
+        accepted: &BTreeMap<Id, Timestamp>,
+    ) -> ApiResult<QueueRow> {
+        Ok(QueueRow {
+            name: task.display_sign(),
+            // A git that cannot answer is an error here, not a row without a
+            // start point (rl/error-handling); only «нет общей истории»
+            // leaves the point unnamed.
+            start_point: merge_master::start_point(&GitRepo, repo, &branch, base_ref)
+                .map_err(super::git_refusal("точка старта ветки"))?,
+            branch,
+            accepted_at: accepted.get(&task.id).copied().unwrap_or(task.updated_at),
+            task: task.clone(),
+        })
     }
 
     pub(crate) fn ordered(
@@ -228,6 +237,18 @@ impl Api {
             cycle,
             note,
         })
+    }
+}
+
+/// A task with no branch: not a queue row (the queue is «accepted WITH work»),
+/// but never silent either — the view names it with the missing branch
+/// (ratified Q5). Nothing is guessed about a point it might have started from.
+fn missing_branch(task: &devai_core::types::Task) -> UnavailableRow {
+    UnavailableRow {
+        task_id: task.id,
+        name: task.display_sign(),
+        branch: devai_runtime::worktree::branch_name(task.id),
+        reason: "ветка этой задачи не найдена в репозитории — вливать нечего; строка не ставится в очередь и не угадывается".into(),
     }
 }
 

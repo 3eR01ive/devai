@@ -6,14 +6,18 @@ import type { MergePreviewView, MergeQueueRow, MergeRunQuestion } from "./types"
 /** Класс случая словами — оператор читает, а не разбирает токены. */
 export function classWord(cls: string | null): string {
   switch (cls) {
+    case null:
+      return "не ставился";
     case "clean":
       return "без столкновений";
     case "mechanical":
       return "механическое";
     case "semantic":
       return "смысловое";
+    // Неизвестный класс — это НЕ «класс не назначался»: иначе новый класс
+    // спрятался бы за честным отсутствием (log/completeness).
     default:
-      return "не ставился";
+      return "неизвестный класс";
   }
 }
 

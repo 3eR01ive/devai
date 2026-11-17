@@ -201,10 +201,10 @@ fn a_changed_or_removed_entry_is_semantic_not_additive() {
     assert!(structure.contains("не только запись"), "{structure}");
 }
 
-/// REQ-MM-05: the vocabulary is ONE table, and every incomplete declaration
-/// fails LOUDLY naming the key.
+/// REQ-MM-05: the vocabulary is ONE table — a name that is not declared is not
+/// a marker, and the two tables never accept each other's words.
 #[test]
-fn the_declaration_vocabulary_is_one_table_and_fails_loudly() {
+fn the_declaration_vocabulary_parses_only_known_names() {
     assert_eq!(
         Marker::parse(Marker::CollidingRank.name()),
         Some(Marker::CollidingRank)
@@ -215,7 +215,11 @@ fn the_declaration_vocabulary_is_one_table_and_fails_loudly() {
     );
     assert!(Marker::parse("guess").is_none());
     assert!(Transform::parse("guess").is_none());
+}
 
+/// REQ-MM-05: every incomplete declaration fails LOUDLY, naming the key.
+#[test]
+fn an_incomplete_declaration_fails_loudly() {
     let mut declared = MergeTemplates::default();
     declared
         .templates
@@ -283,11 +287,137 @@ impl GitRunner for BrokenGit {
     }
 }
 
-/// REQ-MM-04 AC1/2: the colliding step is renumbered against the PREPARED
-/// numbering, the branch's old file is gone, and the prepared rung is byte for
-/// byte untouched.
+/// A seam that separates the TWO reasons a `git show` can fail: the path is
+/// genuinely absent at that revision, or the object could not be read.
+struct SideGit;
+
+impl GitRunner for SideGit {
+    fn run(&self, _dir: &Path, args: &[&str]) -> io::Result<Output> {
+        let out = |code: i32, stdout: &str, stderr: &str| Output {
+            status: exit(code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let object = args.get(1).copied().unwrap_or_default();
+        Ok(match args.first().copied() {
+            Some("show") => match object {
+                "tip:known.txt" => out(0, "known\n", ""),
+                "base:absent.txt" | "into:absent.txt" | "tip:absent.txt" => {
+                    out(1, "", "fatal: path 'absent.txt' does not exist")
+                }
+                _ => out(1, "", "fatal: could not read object"),
+            },
+            Some("cat-file") => {
+                let object = args.get(2).copied().unwrap_or_default();
+                if object.ends_with("^{commit}") {
+                    out(0, "", "")
+                } else if object.ends_with("absent.txt") {
+                    out(1, "", "")
+                } else {
+                    out(0, "", "")
+                }
+            }
+            _ => out(1, "", "unexpected command"),
+        })
+    }
+}
+
+/// A seam whose `merge-base` answers with a chosen exit code and streams.
+struct MergeBaseGit {
+    code: i32,
+    stdout: &'static str,
+    stderr: &'static str,
+}
+
+impl GitRunner for MergeBaseGit {
+    fn run(&self, _dir: &Path, _args: &[&str]) -> io::Result<Output> {
+        Ok(Output {
+            status: exit(self.code),
+            stdout: self.stdout.as_bytes().to_vec(),
+            stderr: self.stderr.as_bytes().to_vec(),
+        })
+    }
+}
+
+/// rl/error-handling: «общей истории нет» (git's OWN answer) and «git не
+/// ответил» are two facts. The first leaves the point unnamed so the row can
+/// stop as unavailable; the second must travel as an error with its cause.
 #[test]
-fn the_colliding_step_is_renumbered_and_proven() {
+fn an_unrelated_history_is_an_answer_and_a_failed_merge_base_is_an_error() {
+    let unrelated = MergeBaseGit {
+        code: 1,
+        stdout: "",
+        stderr: "",
+    };
+    assert_eq!(
+        super::git::start_point(&unrelated, Path::new("."), "b", "main").unwrap(),
+        None,
+        "no common ancestor is git's answer, not a failed read"
+    );
+    let broken = MergeBaseGit {
+        code: 128,
+        stdout: "",
+        stderr: "fatal: not a git repository\n",
+    };
+    let err = super::git::start_point(&broken, Path::new("."), "b", "main").unwrap_err();
+    assert!(
+        err.to_string().contains("not a git repository"),
+        "a failed merge-base keeps its cause: {err}"
+    );
+    let found = MergeBaseGit {
+        code: 0,
+        stdout: "abc123\n",
+        stderr: "",
+    };
+    assert_eq!(
+        super::git::start_point(&found, Path::new("."), "b", "main").unwrap(),
+        Some("abc123".into())
+    );
+}
+
+/// rel/error-handling: «файла нет на этой стороне» and «чтение упало» are two
+/// different facts. The first is a legitimate empty side, the second is an
+/// error that must travel instead of becoming an empty side.
+#[test]
+fn an_absent_side_is_empty_and_a_failed_read_is_an_error() {
+    let fake = SideGit;
+    let repo = Path::new(".");
+    assert_eq!(
+        super::git::read_side(&fake, repo, "base", "absent.txt").unwrap(),
+        "",
+        "a path that is not in the revision is an empty side"
+    );
+    assert_eq!(
+        super::git::read_side(&fake, repo, "tip", "known.txt").unwrap(),
+        "known\n"
+    );
+    let err = super::git::read_side(&fake, repo, "tip", "broken.txt").unwrap_err();
+    assert!(
+        err.to_string().contains("could not read object"),
+        "a failed read names its cause: {err}"
+    );
+    // The three-side reader is ONE implementation of that rule (mt/dry).
+    let probe = Probe {
+        into: "into".into(),
+        base: "base".into(),
+        tip: "tip".into(),
+        clean: false,
+        fast_forward: false,
+        conflicted: vec!["absent.txt".into()],
+    };
+    let (base, into, tip) = super::git::sides(&fake, repo, &probe, "absent.txt").unwrap();
+    assert_eq!((base.as_str(), into.as_str(), tip.as_str()), ("", "", ""));
+    let err = super::git::sides(&fake, repo, &probe, "broken.txt").unwrap_err();
+    assert!(
+        err.to_string().contains("could not read object"),
+        "the shared reader keeps the failure: {err}"
+    );
+}
+
+/// The renumbering scenario: two branches added the SAME rung on one shared
+/// base. The seam replays the three sides; the prepared tree already holds the
+/// first branch's file and its manifest.
+fn colliding_step() -> (FakeGit, tempfile::TempDir, Probe, MergeTemplateDef) {
     let preview = tempfile::tempdir().unwrap();
     let base = "{\"rungs\":[{\"id\":\"002_init\",\"from\":1,\"to\":2,\"script\":\"migrations/002_init.sql\"}]}";
     let ours = "{\"rungs\":[{\"id\":\"002_init\",\"from\":1,\"to\":2,\"script\":\"migrations/002_init.sql\"},{\"id\":\"003_a\",\"from\":2,\"to\":3,\"script\":\"migrations/003_a.sql\"}]}";
@@ -314,7 +444,15 @@ fn the_colliding_step_is_renumbered_and_proven() {
         .insert("manifest".into(), "migrations/manifest.json".into());
     def.parameters
         .insert("script_dir".into(), "migrations".into());
+    (fake, preview, probe, def)
+}
 
+/// REQ-MM-04 AC1/2: the colliding step is renumbered against the PREPARED
+/// numbering, the branch's old file is gone, and the prepared rung is byte for
+/// byte untouched.
+#[test]
+fn the_colliding_step_is_renumbered_and_proven() {
+    let (fake, preview, probe, def) = colliding_step();
     let written = super::renumber::resolve(&fake, preview.path(), &probe, &def).unwrap();
     assert!(
         written.contains(&"migrations/004_b.sql".to_string()),
