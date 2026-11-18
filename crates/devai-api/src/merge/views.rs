@@ -1,16 +1,20 @@
 //! The reads (REQ-MM-08): the prepared set as data — the worktree path, every
 //! case's files and diffs, the explanation of every case (clean ones included),
 //! a stop's diagnosis and question, the checks and the ONE button.
+//!
+//! Every human word in these views is computed ONCE — the status and class
+//! words in `devai_core::types` beside their dictionaries, the sign gate in
+//! `words` — and carried as data, so the console and the window cannot drift
+//! (mt/dry).
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use devai_core::types::*;
 use devai_runtime::merge_master::{self, GitRepo};
 
 use super::{
     Api, ApiError, ApiResult, MergeButtonView, MergeCaseFileView, MergeCaseView, MergePrepareView,
-    MergePreviewReq, MergePreviewView, MergeQueueRowView, MergeTotals,
+    MergePreviewReq, MergePreviewView, MergeQueueRowView, MergeTotals, words,
 };
 
 /// How much of one file's diff the window and the console carry: the operator
@@ -45,95 +49,61 @@ impl Api {
         }
     }
 
-    pub(crate) fn merge_totals(&self, run: &MergeRun, items: &[MergeRunItem]) -> MergeTotals {
+    pub(crate) fn merge_totals(
+        &self,
+        run: &MergeRun,
+        items: &[MergeRunItem],
+    ) -> ApiResult<MergeTotals> {
         let count = |status: &str| items.iter().filter(|item| item.status == status).count() as u32;
         let prepared = count(merge_row_status::PREPARED);
         let merged = count(merge_row_status::MERGED);
         let stopped = count(merge_row_status::STOPPED);
-        let waiting = run
-            .report
-            .get("waiting")
-            .and_then(|value| value.as_array())
-            .map(|list| list.len())
-            .unwrap_or(0) as u32;
-        let unavailable = same_len(run, "unavailable");
-        MergeTotals {
+        let waiting = report_list_len(run, "waiting")?;
+        let unavailable = report_list_len(run, "unavailable")?;
+        Ok(MergeTotals {
             prepared,
             merged,
             stopped,
             waiting,
             unavailable,
             total: prepared + merged + stopped + waiting + unavailable,
-        }
+        })
     }
 
     /// The button's one sentence: what pressing it does, whether it can be
-    /// pressed, and — when it cannot — the reason in human words. Every run
-    /// status has its OWN arm: an answered set is told to rebuild the preview,
-    /// never to sign a set the sign door would refuse (log/completeness).
+    /// pressed, and — when it cannot — the reason in human words. The rule
+    /// behind the reason is `words::sign_block`, the same one the signature
+    /// itself refuses with (mt/dry): the surface never restates it.
     pub(crate) fn merge_button(&self, run: &MergeRun, totals: &MergeTotals) -> MergeButtonView {
         let label = format!(
             "влить: {} ветк(и) в основную ветку «{}»",
             totals.prepared.max(totals.merged),
             run.base_ref
         );
-        match run.status.as_str() {
-            merge_run_status::APPLIED => self.button(
-                "влито",
-                Some("этот набор уже влит в основную ветку"),
-            ),
-            merge_run_status::NEEDS_REBUILD => self.button(
-                label,
-                Some("основная ветка сдвинулась после подготовки — подпись больше не действует; пересоберите предпросмотр"),
-            ),
-            merge_run_status::ANSWERED => self.button(
-                label,
-                Some("ответ получен; пересоберите предпросмотр, чтобы увидеть итог исполненного выбора"),
-            ),
-            merge_run_status::SIGNED => MergeButtonView {
+        // A SIGNED set is refused a SECOND signature but is exactly what may be
+        // applied, so its gate is the apply gate, not the sign gate.
+        if run.status == merge_run_status::SIGNED {
+            return MergeButtonView {
                 label,
                 available: true,
                 reason: None,
-            },
-            _ => self.prepared_button(run, totals, label),
+            };
         }
-    }
-
-    fn button(&self, label: impl Into<String>, reason: Option<&str>) -> MergeButtonView {
-        MergeButtonView {
-            label: label.into(),
-            available: false,
-            reason: reason.map(str::to_string),
-        }
-    }
-
-    /// A PREPARED set: only something with prepared cases and a green declared
-    /// gate can be signed.
-    fn prepared_button(
-        &self,
-        run: &MergeRun,
-        totals: &MergeTotals,
-        label: String,
-    ) -> MergeButtonView {
-        if run.status != merge_run_status::PREPARED {
-            return self.button(
+        match words::sign_block(run, totals) {
+            Some(reason) => MergeButtonView {
                 label,
-                Some(&format!(
-                    "набор в состоянии {}, действие недоступно",
-                    run.status
+                available: false,
+                reason: Some(reason),
+            },
+            None => MergeButtonView {
+                label,
+                available: false,
+                reason: Some(format!(
+                    "проверки зелёные; сначала подпишите набор: devai merge sign {} --rationale ...",
+                    run.id
                 )),
-            );
+            },
         }
-        if let Some(reason) = prepared_block(run, totals) {
-            return self.button(label, Some(&reason));
-        }
-        self.button(
-            label,
-            Some(&format!(
-                "проверки зелёные; сначала подпишите набор: devai merge sign {} --rationale ...",
-                run.id
-            )),
-        )
     }
 
     fn case_files(&self, repo: &Path, item: &MergeRunItem) -> Vec<MergeCaseFileView> {
@@ -176,6 +146,8 @@ impl Api {
             name: item.name.clone(),
             branch: item.branch.clone(),
             status: item.status.clone(),
+            status_word: merge_status_word(&item.status).to_string(),
+            class_word: merge_class_word(item.class.as_deref()).to_string(),
             class: item.class.clone(),
             template: item.template.clone(),
             explanation: item.explanation.clone(),
@@ -193,7 +165,7 @@ impl Api {
     pub(crate) fn view_of_run(&self, run: &MergeRun, reused: bool) -> ApiResult<MergePrepareView> {
         let items = self.store.merge_run_items(run.id)?;
         let questions = self.store.merge_run_questions(run.id)?;
-        let totals = self.merge_totals(run, &items);
+        let totals = self.merge_totals(run, &items)?;
         let button = self.merge_button(run, &totals);
         let note = if reused {
             "подготовленный набор для этой же основной ветки уже существует — он возвращён без второго прогона".to_string()
@@ -205,6 +177,8 @@ impl Api {
         };
         Ok(MergePrepareView {
             run: run.clone(),
+            run_status_word: merge_status_word(&run.status).to_string(),
+            sign_block: words::sign_block(run, &totals),
             items,
             questions,
             unavailable: self.unavailable_rows(run)?,
@@ -243,6 +217,7 @@ impl Api {
                     .to_string(),
                 start_point: None,
                 status: merge_row_status::STOPPED.into(),
+                status_word: merge_status_word(merge_row_status::STOPPED).to_string(),
                 wait_on: Vec::new(),
                 reason: row
                     .get("reason")
@@ -258,31 +233,21 @@ impl Api {
     /// the button. Nothing is written and nothing is recomputed as a verdict.
     pub fn merge_preview(&self, req: MergePreviewReq) -> ApiResult<MergePreviewView> {
         let run = self.merge_run_at(req.run.as_deref())?;
-        let repo = PathBuf::from(&run.repo);
         let items = self.store.merge_run_items(run.id)?;
         let questions = self.store.merge_run_questions(run.id)?;
-        let cases: Vec<MergeCaseView> = items
-            .iter()
-            .map(|item| self.case_view(&repo, item, &questions))
-            .collect();
-        let preview_head = merge_master::head_of(&GitRepo, Path::new(&run.preview_dir)).ok();
-        let waiting = run
-            .report
-            .get("waiting")
-            .and_then(|value| value.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let totals = self.merge_totals(&run, &items);
+        let cases = self.case_views(&items, &questions, Path::new(&run.repo));
+        let (preview_head, preview_head_error) = prepared_point(&run);
+        let waiting = report_list(&run, "waiting")?;
+        let totals = self.merge_totals(&run, &items)?;
         let button = self.merge_button(&run, &totals);
         let unavailable = self.unavailable_rows(&run)?;
-        let note = format!(
-            "рабочее дерево подготовленного набора: {}. Файлы и диффы читаются без правок; основная ветка не тронута.",
-            run.preview_dir
-        );
         Ok(MergePreviewView {
+            run_status_word: merge_status_word(&run.status).to_string(),
+            sign_block: words::sign_block(&run, &totals),
             base_ref: run.base_ref.clone(),
             base_head: run.base_head.clone(),
             preview_head,
+            preview_head_error,
             preview_dir: run.preview_dir.clone(),
             items: cases,
             unavailable,
@@ -292,46 +257,61 @@ impl Api {
             button,
             totals,
             report: run.report.clone(),
+            note: format!(
+                "рабочее дерево подготовленного набора: {}. Файлы и диффы читаются без правок; основная ветка не тронута.",
+                run.preview_dir
+            ),
             run,
-            note,
         })
     }
+
+    /// Every case as the operator reads it — one view per stored item, with the
+    /// diffs it brought.
+    fn case_views(
+        &self,
+        items: &[MergeRunItem],
+        questions: &[MergeRunQuestion],
+        repo: &Path,
+    ) -> Vec<MergeCaseView> {
+        items
+            .iter()
+            .map(|item| self.case_view(repo, item, questions))
+            .collect()
+    }
 }
 
-/// The length of one array field of the run report, read once.
-fn same_len(run: &MergeRun, field: &str) -> u32 {
-    run.report
-        .get(field)
-        .and_then(|value| value.as_array())
-        .map(|list| list.len())
-        .unwrap_or(0) as u32
+/// The point of the prepared tree, and — when the tree EXISTS but its point
+/// cannot be read — the reason. An absent tree is an honest absence (a run that
+/// never produced a set); a failed read is not «—» (rel/error-context).
+fn prepared_point(run: &MergeRun) -> (Option<String>, Option<String>) {
+    let dir = Path::new(&run.preview_dir);
+    match merge_master::head_of(&GitRepo, dir) {
+        Ok(head) => (Some(head), None),
+        Err(_) if !dir.exists() => (None, None),
+        Err(e) => (None, Some(e.to_string())),
+    }
 }
 
-const _: fn() = || {
-    // Keeps the map import honest for the report's own ordering helper.
-    let _: BTreeMap<u8, u8> = BTreeMap::new();
-};
+/// One list of the run report, read ONCE. A field that is not a list is
+/// REFUSED instead of read as «nothing»; a run whose preparation refused
+/// carries the refusal (`error`) and has no set, so its lists are empty.
+fn report_list(run: &MergeRun, field: &str) -> ApiResult<Vec<serde_json::Value>> {
+    match run.report.get(field) {
+        Some(value) => value.as_array().cloned().ok_or_else(|| {
+            ApiError::refused(
+                "corrupt",
+                format!("в отчёте набора `{field}` — не список; итог по догадке не считается"),
+            )
+        }),
+        None if run.report.get("error").is_some() => Ok(Vec::new()),
+        None => Err(ApiError::refused(
+            "corrupt",
+            format!("в отчёте набора нет `{field}`; итог по догадке не считается"),
+        )),
+    }
+}
 
-/// Why a PREPARED set cannot be signed/filled yet, in the order the operator
-/// would hit the refusals; `None` when the set is ready for the signature.
-fn prepared_block(run: &MergeRun, totals: &MergeTotals) -> Option<String> {
-    if totals.prepared == 0 {
-        return Some("нечего вливать: все строки остановлены и ждут человека".into());
-    }
-    if run.checks.is_empty() {
-        return Some(
-            "проверки не объявлены в перечне шаблонов — подпись недоступна, пока гейт не объявлен"
-                .into(),
-        );
-    }
-    let red: Vec<&str> = run
-        .checks
-        .iter()
-        .filter(|check| !check.ok)
-        .map(|check| check.name.as_str())
-        .collect();
-    if !red.is_empty() {
-        return Some(format!("не зелёные проверки: {}", red.join(", ")));
-    }
-    None
+/// The length of one report list as a count.
+fn report_list_len(run: &MergeRun, field: &str) -> ApiResult<u32> {
+    Ok(report_list(run, field)?.len() as u32)
 }

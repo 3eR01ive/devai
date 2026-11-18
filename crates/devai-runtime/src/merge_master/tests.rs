@@ -533,6 +533,68 @@ fn a_resolved_case_says_whose_choice_it_was() {
     );
 }
 
+/// log/completeness: a marker the executor cannot word is a REFUSAL, not a
+/// sentence claiming the template did something — the declaration is
+/// validated before a probe runs, so this can only be a contradiction.
+#[test]
+fn an_unwordable_marker_is_refused_not_narrated() {
+    let def = template("чужой", "mystery-marker", "union");
+    let probe = Probe {
+        into: "into".into(),
+        base: "base".into(),
+        tip: "tip".into(),
+        clean: false,
+        fast_forward: false,
+        conflicted: vec!["config/deps.yaml".into()],
+    };
+    let err = super::explain_mechanical("Ветка", &def, &probe)
+        .expect_err("an unrecognised marker must not produce a sentence");
+    assert!(err.to_string().contains("не разобран"), "{err}");
+    assert!(err.to_string().contains("mystery-marker"), "{err}");
+}
+
+/// rl/edge-cases + rel/error-context: the uncommitted-work read the rollback
+/// guard stands on — it names the paths, and a FAILED read is an error rather
+/// than «clean».
+#[test]
+fn uncommitted_work_is_named_and_a_failed_read_is_an_error() {
+    let dirty = StatusGit {
+        stdout: " M docs/base.txt\n?? docs/unsaved.txt\n".into(),
+        ok: true,
+    };
+    assert_eq!(
+        super::uncommitted_paths(&dirty, Path::new(".")).unwrap(),
+        vec!["docs/base.txt".to_string(), "docs/unsaved.txt".to_string()]
+    );
+    let broken = StatusGit {
+        stdout: String::new(),
+        ok: false,
+    };
+    let err = super::uncommitted_paths(&broken, Path::new("."))
+        .expect_err("a failed status read must not read as a clean tree");
+    assert!(err.to_string().contains("git status"), "{err}");
+}
+
+/// A seam answering `git status --porcelain`; everything else is not this
+/// test's business.
+struct StatusGit {
+    stdout: String,
+    ok: bool,
+}
+
+impl GitRunner for StatusGit {
+    fn run(&self, _dir: &Path, args: &[&str]) -> io::Result<Output> {
+        match args.first() {
+            Some(&"status") => Ok(Output {
+                status: exit(if self.ok { 0 } else { 128 }),
+                stdout: self.stdout.clone().into_bytes(),
+                stderr: b"not a repository".to_vec(),
+            }),
+            other => panic!("StatusGit answers `status` only, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn globs_cover_the_declared_scopes() {
     use devai_store::config::glob_match;

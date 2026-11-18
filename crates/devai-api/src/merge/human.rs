@@ -53,48 +53,16 @@ impl Api {
     }
 
     /// What may be signed: a PREPARED set with at least one case and a green
-    /// DECLARED gate. Every refusal names the reason in words.
+    /// DECLARED gate. The rule is `words::sign_block` — the same sentence the
+    /// «влить» button and both surfaces show — so the refusal and the disabled
+    /// button cannot disagree (mt/dry).
     fn assert_signable(&self, run: &MergeRun) -> ApiResult<()> {
-        if run.status != merge_run_status::PREPARED {
-            return Err(ApiError::refused(
-                "conflict",
-                format!(
-                    "набор в состоянии {}, а подписать можно только подготовленный",
-                    run.status
-                ),
-            ));
-        }
         let items = self.store.merge_run_items(run.id)?;
-        let totals = self.merge_totals(run, &items);
-        if totals.prepared == 0 {
-            return Err(ApiError::refused(
-                "conflict",
-                "нечего подписывать: все строки набора остановлены",
-            ));
+        let totals = self.merge_totals(run, &items)?;
+        match super::words::sign_block(run, &totals) {
+            Some(reason) => Err(ApiError::refused("conflict", reason)),
+            None => Ok(()),
         }
-        self.assert_green_gate(run)
-    }
-
-    /// The DECLARED gate of a prepared set: an empty declaration and a red check
-    /// both refuse, each naming its reason in words.
-    fn assert_green_gate(&self, run: &MergeRun) -> ApiResult<()> {
-        if run.checks.is_empty() {
-            return Err(ApiError::refused(
-                "conflict",
-                "проверки не объявлены в перечне шаблонов — набор нельзя назвать готовым",
-            ));
-        }
-        let red = red_checks(run);
-        if !red.is_empty() {
-            return Err(ApiError::refused(
-                "conflict",
-                format!(
-                    "не зелёные проверки: {} — подпись недоступна",
-                    red.join(", ")
-                ),
-            ));
-        }
-        Ok(())
     }
 
     /// The signature binds the POINTS; a moved baseline or a moved prepared
@@ -250,8 +218,15 @@ impl Api {
 
     /// Move the baseline and PROVE it landed exactly on the prepared point; a
     /// surprise is rolled back to the signed point before the refusal.
+    ///
+    /// The rollback is `reset --hard` + `clean -fd` IN THE OPERATOR'S OWN
+    /// directory, so it may only run on a tree with no uncommitted work: the
+    /// guard refuses BEFORE the baseline moves, naming what it found. Silent
+    /// destruction of the operator's uncommitted files is not an acceptable
+    /// price of a rollback (rl/edge-cases).
     fn advance(&self, run: &mut MergeRun, signed_base: &str) -> ApiResult<(String, String)> {
         let repo = Path::new(&run.repo);
+        self.assert_clean_baseline_tree(repo, &run.base_ref)?;
         let (before, after) = devai_runtime::merge_master::fast_forward(
             &GitRepo,
             repo,
@@ -261,6 +236,8 @@ impl Api {
         .map_err(super::git_refusal("вливание в основную ветку"))?;
         let expected = run.signed_preview_head.clone().unwrap_or_default();
         if after != expected {
+            // The tree was proven clean above and a fast-forward commits what
+            // it wrote, so the rollback cannot destroy work that existed before.
             devai_runtime::merge_master::reset_hard(&GitRepo, repo, &before).map_err(|e| {
                 ApiError::refused(
                     "merge_failed",
@@ -277,6 +254,34 @@ impl Api {
             ));
         }
         Ok((before, after))
+    }
+
+    /// The operator's tree must hold no uncommitted work before an act whose
+    /// worst case is a hard reset of it. A failed read is the same refusal, not
+    /// «clean».
+    fn assert_clean_baseline_tree(&self, repo: &Path, base_ref: &str) -> ApiResult<()> {
+        let dirty =
+            devai_runtime::merge_master::uncommitted_paths(&GitRepo, repo).map_err(|e| {
+                ApiError::refused(
+                    "git",
+                    format!(
+                        "не удалось прочитать состояние рабочего дерева {} перед вливанием: {e}",
+                        repo.display()
+                    ),
+                )
+            })?;
+        if dirty.is_empty() {
+            return Ok(());
+        }
+        Err(ApiError::refused(
+            "dirty_worktree",
+            format!(
+                "в рабочем дереве «{}» (ветка «{}») есть незакоммиченные правки или неотслеживаемые файлы: {}; вливание не начинается, потому что при сбое откат вернул бы ветку на прежнюю точку и стёр бы их. Закоммитьте или уберите их и повторите.",
+                repo.display(),
+                base_ref,
+                super::words::named_paths(&dirty, 8)
+            ),
+        ))
     }
 
     /// One decision + one event per applied case, then the run's own verdict.
@@ -483,13 +488,4 @@ fn declared_choice(answer: &str) -> ApiResult<&'static str> {
             ),
         )
     })
-}
-
-/// The names of the DECLARED checks that are red, in declaration order.
-fn red_checks(run: &MergeRun) -> Vec<&str> {
-    run.checks
-        .iter()
-        .filter(|check| !check.ok)
-        .map(|check| check.name.as_str())
-        .collect()
 }

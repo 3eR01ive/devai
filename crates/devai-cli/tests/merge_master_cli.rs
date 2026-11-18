@@ -1046,6 +1046,11 @@ fn the_merge_help_and_the_human_rendering_are_pinned() {
     for needle in [
         "Ветка «Основа»",
         "Ветка «Ранг»",
+        // Статус и класс печатаются ГОТОВЫМ словом сервера (mt/dry): консоль
+        // больше не держит своей таблицы, и эти слова — её единственный
+        // источник на обеих плоскостях.
+        "подготовлено",
+        "механическое",
         "кнопка «",
         "проверки:",
         "недоступна —",
@@ -1341,6 +1346,55 @@ fn a_moved_point_refuses_the_signature_and_the_application_rolls_back() {
         git(changed.r(), &["rev-parse", "HEAD"]),
         changed.base,
         "a refused application merged nothing"
+    );
+}
+
+/// rl/edge-cases: the rollback after a surprise is a `reset --hard` +
+/// `clean -fd` in the OPERATOR'S directory. A tree with uncommitted work is
+/// refused BEFORE the baseline moves, naming what it found — the operator's
+/// unsaved file survives and nothing is merged.
+#[test]
+fn an_uncommitted_baseline_tree_refuses_the_application_and_keeps_the_files() {
+    let fixture = Fixture::new();
+    fixture.green_gate();
+    let prepared = fixture.prepare();
+    let run = prepared["run"]["id"].as_str().unwrap().to_string();
+    devai_json(
+        fixture.h(),
+        &["merge", "sign", &run, "--rationale", "разбор прочитан"],
+    );
+    // One tracked edit and one untracked file: exactly what the rollback would
+    // destroy, and what the guard must name.
+    write(fixture.r(), "docs/base.txt", "edited but not committed\n");
+    write(fixture.r(), "docs/unsaved.txt", "unsaved\n");
+    let refused = devai_fail(
+        fixture.h(),
+        &[
+            "merge",
+            "apply",
+            &run,
+            "--rationale",
+            "вливаю в грязное дерево",
+        ],
+    );
+    assert!(
+        refused.contains("незакоммиченные правки") && refused.contains("docs/unsaved.txt"),
+        "the refusal names the uncommitted work: {refused}"
+    );
+    assert_eq!(
+        git(fixture.r(), &["rev-parse", "HEAD"]),
+        fixture.base,
+        "a refused application merged nothing"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.r().join("docs/unsaved.txt")).unwrap(),
+        "unsaved\n",
+        "the operator's untracked file is still there"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.r().join("docs/base.txt")).unwrap(),
+        "edited but not committed\n",
+        "the operator's uncommitted edit is still there"
     );
 }
 

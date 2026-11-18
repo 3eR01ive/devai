@@ -184,7 +184,15 @@ pub struct OpDescriptor {
 /// задача больше не требует ручной разборки: очередь выстраивается по графу,
 /// класс ставится до правки, механические шаблоны объявлены данными, подпись
 /// человека открывает одно вливание. Задача о вливании не узнаёт.
-pub const SURFACE_VERSION: &str = "api-surface@23";
+///
+/// `@24` — ТЕ ЖЕ ОПЕРАЦИИ, ГОТОВЫЕ СЛОВА (rework задачи 01a1a40a, mt/dry):
+/// `MergeQueueRowView.status_word`, `MergeCaseView.status_word`/`class_word`,
+/// `MergePrepareView.run_status_word`/`MergePreviewView.run_status_word` —
+/// слово оператора считается плоскостью протокола, а консоль и окно его
+/// печатают. Плюс `MergePreviewView.preview_head_error`: нечитаемая точка
+/// подготовленного дерева едет фактом, а не «—». Потребители старых полей не
+/// сломаны — поля добавлены.
+pub const SURFACE_VERSION: &str = "api-surface@24";
 
 /// The published registry as ONE machine-readable artifact: the surface
 /// version beside the full operation table. `devai api registry --json`
@@ -378,7 +386,11 @@ mod tests {
         // @23: очередь вливания — шесть операций (queue/prepare/preview/
         // sign/apply/answer), человеческие подпись и вливание остаются
         // дверями человека.
-        assert_eq!(SURFACE_VERSION, "api-surface@23");
+        // @24 (rework mt/dry): те же операции, но человеческие слова и
+        // нечитаемая точка подготовленного дерева приходят ПОЛЯМИ ответа —
+        // окно и консоль перестали держать свои копии словаря (они уже
+        // разошлись: «готовится» против «готова»).
+        assert_eq!(SURFACE_VERSION, "api-surface@24");
         assert!(
             operations().iter().any(|o| o.name == "task.unreturn"),
             "@22 must publish task.unreturn: без него возврат — билет в один конец"

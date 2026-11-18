@@ -200,7 +200,10 @@ impl Api {
     }
 
     /// A mechanical template rewrites ONLY its declared area, then the case is
-    /// committed with a trace that names the template.
+    /// committed with a trace that names the template. The human sentence is
+    /// built BEFORE the tree is touched: a declaration whose marker the
+    /// executor cannot word is a refusal, not a rewrite followed by a guess
+    /// (log/completeness).
     fn try_mechanical(
         &self,
         run: &MergeRun,
@@ -209,12 +212,33 @@ impl Api {
         probe: &Probe,
         template: &MergeTemplateDef,
     ) -> ApiResult<Placement> {
+        let explanation = match merge_master::explain_mechanical(&source.name, template, probe) {
+            Ok(text) => text,
+            Err(e) => return Ok(Placement::Refused(e.to_string())),
+        };
         let preview = PathBuf::from(&run.preview_dir);
         let paths = match self.rewrite_mechanically(&preview, probe, template) {
             Ok(paths) => paths,
             Err(reason) => return Ok(Placement::Refused(reason)),
         };
-        match merge_master::commit_mechanical(
+        self.place_mechanical(run, ord, source, probe, template, explanation, paths)
+    }
+
+    /// Commit the rewritten case with its trace and record it as placed; a
+    /// refused commit is a placement refusal, not an error of the whole run.
+    #[allow(clippy::too_many_arguments)]
+    fn place_mechanical(
+        &self,
+        run: &MergeRun,
+        ord: u32,
+        source: &QueueRow,
+        probe: &Probe,
+        template: &MergeTemplateDef,
+        explanation: String,
+        paths: Vec<String>,
+    ) -> ApiResult<Placement> {
+        let preview = PathBuf::from(&run.preview_dir);
+        let points = match merge_master::commit_mechanical(
             &GitRepo,
             &preview,
             &source.branch,
@@ -222,14 +246,22 @@ impl Api {
             run.id,
             &paths,
         ) {
-            Ok((before, after)) => {
-                let item =
-                    self.mechanical_item(run, ord, source, probe, template, paths, before, after);
-                self.integrated_event(&item, probe, false)?;
-                Ok(Placement::Placed(item))
-            }
-            Err(e) => Ok(Placement::Refused(e.to_string())),
-        }
+            Ok(points) => points,
+            Err(e) => return Ok(Placement::Refused(e.to_string())),
+        };
+        let item = self.mechanical_item(
+            run,
+            ord,
+            source,
+            probe,
+            template,
+            explanation,
+            paths,
+            points.0,
+            points.1,
+        );
+        self.integrated_event(&item, probe, false)?;
+        Ok(Placement::Placed(item))
     }
 
     /// Start the merge, apply the declared transform and prove what it touched.
@@ -264,6 +296,7 @@ impl Api {
         source: &QueueRow,
         probe: &Probe,
         template: &MergeTemplateDef,
+        explanation: String,
         paths: Vec<String>,
         before: String,
         after: String,
@@ -284,7 +317,7 @@ impl Api {
             probe,
             merge_class::MECHANICAL,
             Some(template.name.clone()),
-            merge_master::explain_mechanical(&source.name, template, probe),
+            explanation,
             diagnosis,
             Some(before),
             Some(after),

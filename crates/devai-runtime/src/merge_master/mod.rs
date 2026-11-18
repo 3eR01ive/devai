@@ -45,7 +45,7 @@ pub use explain::{
 };
 pub use git::{
     GitRepo, GitRunner, base_head, branch_tip, current_branch, diff_between, has_branch, head_of,
-    is_git_repo, start_point, worktree_changes,
+    is_git_repo, start_point, uncommitted_paths, worktree_changes,
 };
 pub use integrate::{
     Class, HumanChoice, Probe, abort_merge, assert_no_markers, begin_mechanical, classify,

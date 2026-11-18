@@ -9,12 +9,9 @@ import { api, toUiError } from "../api";
 import { useHoldToConfirm } from "../components/signature/useHoldToConfirm";
 import {
   applyGate,
-  classWord,
   hasWork,
   queueLine,
   shortSha,
-  signBlock,
-  statusWord,
   totalsLine,
 } from "../merge_view";
 import type { MergePreviewView, MergeQueueView, UiError } from "../types";
@@ -186,7 +183,7 @@ onMounted(async () => {
     <div v-if="view" class="merge-preview" data-testid="merge-preview">
       <div class="rowflex">
         <span class="mono muted">
-          набор {{ shortSha(view.run.id) }} · {{ statusWord(view.run.status) }} · {{ totalsLine(view) }}
+          набор {{ shortSha(view.run.id) }} · {{ view.run_status_word }} · {{ totalsLine(view) }}
         </span>
         <div class="spacer" />
       </div>
@@ -195,12 +192,16 @@ onMounted(async () => {
         подготовкой · дерево: <span class="mono">{{ view.preview_dir }}</span>
         (ветка {{ view.run.preview_branch }} @ {{ shortSha(view.preview_head) }})
       </div>
+      <div v-if="view.preview_head_error" class="errorbox">
+        <span class="code">merge_git</span>точка подготовленного дерева не прочитана:
+        {{ view.preview_head_error }}
+      </div>
 
       <div v-for="c in view.items" :key="c.task_id" class="merge-case" :data-status="c.status">
         <div class="merge-case-head">
           <b>{{ c.name }}</b>
           <span class="muted">
-            {{ classWord(c.class) }} · {{ statusWord(c.status)
+            {{ c.class_word }} · {{ c.status_word
             }}<template v-if="c.template"> · шаблон «{{ c.template }}»</template>
           </span>
           <span v-if="c.probed_against" class="mono muted">
@@ -272,8 +273,7 @@ onMounted(async () => {
         </button>
       </div>
       <div class="muted hint">
-        <template v-if="signBlock(view)">{{ signBlock(view) }}</template>
-        <template v-else-if="gate.why">{{ gate.why }}</template>
+        <template v-if="gate.why">{{ gate.why }}</template>
         <template v-else>удержите кнопку — одно движение подписывает и вливает</template>
       </div>
     </div>

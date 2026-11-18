@@ -1590,6 +1590,38 @@ pub mod merge_row_status {
     pub const STOPPED: &str = "STOPPED";
 }
 
+/// The row/run status in the operator's words — ONE dictionary beside the
+/// tokens themselves (`status_word` above is its task-state sibling), read by
+/// the protocol plane and CARRIED in the views, so the console and the window
+/// print it instead of keeping a copy each. A token this dictionary does not
+/// know reads as «неизвестно»: an unknown value is not an absent one.
+pub fn merge_status_word(status: &str) -> &'static str {
+    match status {
+        merge_row_status::WAITING => "ждёт",
+        merge_row_status::READY => "готовится",
+        merge_row_status::PREPARED => "подготовлено",
+        merge_row_status::MERGED => "влито",
+        merge_row_status::STOPPED => "остановлено",
+        merge_run_status::SIGNED => "подписано",
+        merge_run_status::APPLIED => "влито",
+        merge_run_status::ANSWERED => "ответ получен",
+        merge_run_status::NEEDS_REBUILD => "нужна пересборка",
+        _ => "неизвестно",
+    }
+}
+
+/// The class of a case in the operator's words; `None` is «класс не ставился»,
+/// and an unknown class never reads as an absence (log/completeness).
+pub fn merge_class_word(class: Option<&str>) -> &'static str {
+    match class {
+        None => "не ставился",
+        Some(merge_class::CLEAN) => "без столкновений",
+        Some(merge_class::MECHANICAL) => "механическое",
+        Some(merge_class::SEMANTIC) => "смысловое",
+        Some(_) => "неизвестный класс",
+    }
+}
+
 /// The status tokens of a run question: a stop leaves it OPEN; the operator's
 /// answer closes it (and a second answer is refused). Named, never a bare
 /// literal at the SQL and the reader (arch/no-magic).

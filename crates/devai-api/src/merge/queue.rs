@@ -138,6 +138,7 @@ impl Api {
                 branch: row.branch.clone(),
                 start_point: None,
                 status: merge_row_status::STOPPED.into(),
+                status_word: merge_status_word(merge_row_status::STOPPED).to_string(),
                 wait_on: Vec::new(),
                 reason: Some(row.reason.clone()),
             })
@@ -180,6 +181,7 @@ impl Api {
             name: source.name.clone(),
             branch: source.branch.clone(),
             start_point: source.start_point.clone(),
+            status_word: merge_status_word(&status).to_string(),
             status,
             wait_on: row.wait_on.clone(),
             reason,

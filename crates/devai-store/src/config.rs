@@ -2410,13 +2410,6 @@ pub struct MergeTemplates {
 }
 
 impl MergeTemplates {
-    /// The template a conflict path may belong to, if any was declared for it.
-    pub fn for_path(&self, path: &str) -> Option<&MergeTemplateDef> {
-        self.templates
-            .iter()
-            .find(|t| t.scope.iter().any(|g| crate::config::glob_match(g, path)))
-    }
-
     /// The SHAPE both declarations obey: names non-empty and unique, a proof,
     /// a non-empty scope, a command that runs. The vocabulary itself (which
     /// markers/transforms exist and what parameters each needs) lives with the

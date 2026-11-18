@@ -3772,35 +3772,13 @@ fn merge_workspace(workspace: Option<&Path>) -> Result<String> {
     Ok(repo.display().to_string())
 }
 
-fn merge_row_word(status: &str) -> &'static str {
-    match status {
-        "WAITING" => "ждёт",
-        "READY" => "готовится",
-        "PREPARED" => "подготовлено",
-        "MERGED" => "влито",
-        "STOPPED" => "остановлено",
-        "APPLIED" => "влито",
-        "SIGNED" => "подписано",
-        "NEEDS_REBUILD" => "нужна пересборка",
-        "ANSWERED" => "ответ получен",
-        other => {
-            let _ = other;
-            "неизвестно"
-        }
-    }
-}
-
-fn merge_class_word(class: Option<&str>) -> &'static str {
-    match class {
-        Some("clean") => "без столкновений",
-        Some("mechanical") => "механическое",
-        Some("semantic") => "смысловое",
-        // An unknown class is NOT "no class was assigned": a value this
-        // console does not know must read as unknown, or a new class would
-        // hide behind an honest absence (log/completeness).
-        Some(_) => "неизвестный класс",
-        None => "не ставился",
-    }
+/// The first eight CHARACTERS of a point — a byte slice would panic on a
+/// non-ASCII value read from a stored diagnosis (rl/crash-free).
+fn short_sha(value: &str) -> &str {
+    value
+        .char_indices()
+        .nth(8)
+        .map_or(value, |(index, _)| &value[..index])
 }
 
 fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
@@ -3822,24 +3800,20 @@ fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
                     "очередь вливания: {} (основная ветка «{}» @ {})",
                     view.repo,
                     view.base_ref,
-                    &view.base_head[..view.base_head.len().min(8)]
+                    short_sha(&view.base_head)
                 );
                 if let Some(cycle) = &view.cycle {
                     outln!("  остановка: {cycle}");
                     return Ok(());
                 }
                 for (i, row) in view.rows.iter().enumerate() {
-                    let start = row
-                        .start_point
-                        .as_deref()
-                        .map(|s| &s[..s.len().min(8)])
-                        .unwrap_or("—");
+                    let start = row.start_point.as_deref().map(short_sha).unwrap_or("—");
                     outln!(
                         "  {}. {} — {}  [{}]  {}  от {}",
                         i + 1,
                         row.name,
                         row.branch,
-                        merge_row_word(&row.status),
+                        row.status_word,
                         row.task_id,
                         start
                     );
@@ -3854,7 +3828,7 @@ fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
                             "   • {} — {} [{}] {}",
                             row.name,
                             row.branch,
-                            merge_row_word(&row.status),
+                            row.status_word,
                             row.task_id
                         );
                         if let Some(reason) = &row.reason {
@@ -3916,10 +3890,7 @@ fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
                 outln!(
                     "влито: основная ветка «{}» теперь @ {}",
                     view.base_ref,
-                    view.preview_head
-                        .as_deref()
-                        .map(|s| &s[..s.len().min(8)])
-                        .unwrap_or("—")
+                    view.preview_head.as_deref().map(short_sha).unwrap_or("—")
                 );
             }
             merge_render_view(ctx, &run, json)
@@ -3970,11 +3941,11 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
         outln!("{}", serde_json::to_string_pretty(&view)?);
         return Ok(());
     }
-    let head = |s: &str| s[..s.len().min(8)].to_string();
+    let head = short_sha;
     outln!(
         "набор {}: {} ({})",
         head(&view.run.id.to_string()),
-        merge_row_word(&view.run.status),
+        view.run_status_word,
         view.run.id
     );
     outln!(
@@ -3986,11 +3957,11 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
         "подготовленное дерево: {} (ветка {}, @ {})",
         view.preview_dir,
         view.run.preview_branch,
-        view.preview_head
-            .as_deref()
-            .map(head)
-            .unwrap_or_else(|| "—".into())
+        view.preview_head.as_deref().map(head).unwrap_or("—")
     );
+    if let Some(error) = &view.preview_head_error {
+        outln!("  точка подготовленного дерева не прочитана: {error}");
+    }
     if view.run.status == "APPLIED" {
         outln!(
             "итог: влито {}, остановлено {}, ждёт {}",
@@ -4010,8 +3981,8 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
         outln!(
             "\n  • {} — {} [{}]{}",
             item.name,
-            merge_class_word(item.class.as_deref()),
-            merge_row_word(&item.status),
+            item.class_word,
+            item.status_word,
             item.template
                 .as_deref()
                 .map(|t| format!(", шаблон «{t}»"))
@@ -4021,7 +3992,7 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
         if let Some(against) = &item.probed_against {
             outln!(
                 "    класс поставлен против состояния {}",
-                &against[..against.len().min(8)]
+                short_sha(against)
             );
         }
         for file in &item.files {
@@ -4079,7 +4050,7 @@ fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
     }
     outln!("\nпроверки:");
     if view.checks.is_empty() {
-        outln!("  не объявлены — подпись недоступна, пока гейт не объявлен");
+        outln!("  не объявлены (причина — в строке кнопки ниже)");
     }
     for check in &view.checks {
         outln!(

@@ -27,6 +27,7 @@ mod prepare;
 mod queue;
 mod report;
 mod views;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -55,6 +56,9 @@ pub struct MergeQueueRowView {
     pub branch: String,
     pub start_point: Option<String>,
     pub status: String,
+    /// `status` in the operator's words — computed once, by this plane
+    /// (`devai_core::types::merge_status_word`), and printed verbatim by every surface (mt/dry).
+    pub status_word: String,
     pub wait_on: Vec<Id>,
     pub reason: Option<String>,
 }
@@ -103,6 +107,11 @@ pub struct MergeTotals {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MergePrepareView {
     pub run: MergeRun,
+    /// The run's status in the operator's words (`devai_core::types::merge_status_word`).
+    pub run_status_word: String,
+    /// Why the set cannot be SIGNED right now, in words; `None` — it can. A
+    /// SIGNED set is refused a second signature and is applied from here.
+    pub sign_block: Option<String>,
     pub items: Vec<MergeRunItem>,
     pub questions: Vec<MergeRunQuestion>,
     pub unavailable: Vec<MergeQueueRowView>,
@@ -132,6 +141,10 @@ pub struct MergeCaseView {
     pub name: String,
     pub branch: String,
     pub status: String,
+    /// `status` and `class` in the operator's words, computed HERE — the
+    /// console and the window print them and keep no copy of their own.
+    pub status_word: String,
+    pub class_word: String,
     pub class: Option<String>,
     pub template: Option<String>,
     pub explanation: String,
@@ -148,9 +161,18 @@ pub struct MergeCaseView {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MergePreviewView {
     pub run: MergeRun,
+    /// The run's status in the operator's words (`devai_core::types::merge_status_word`).
+    pub run_status_word: String,
+    /// Why the set cannot be SIGNED right now, in words; `None` — it can (the
+    /// ONE rule, `words::sign_block`: the hold button, the signature's own
+    /// refusal and both surfaces read it).
+    pub sign_block: Option<String>,
     pub base_ref: String,
     pub base_head: String,
     pub preview_head: Option<String>,
+    /// Set when the prepared tree's point could not be read while the tree
+    /// itself exists: an unreadable point is a fact, not «—» (rel/error-context).
+    pub preview_head_error: Option<String>,
     pub preview_dir: String,
     pub items: Vec<MergeCaseView>,
     pub unavailable: Vec<MergeQueueRowView>,

@@ -1384,6 +1384,9 @@ export interface MergeQueueRow {
   branch: string;
   start_point: string | null;
   status: string;
+  /** `status` словами оператора — считает сервер (`merge_status_word`),
+   * окно печатает как есть и своей копии словаря не держит (mt/dry). */
+  status_word: string;
   wait_on: string[];
   reason: string | null;
 }
@@ -1475,6 +1478,11 @@ export interface MergeRunItem {
 
 export interface MergePrepareView {
   run: MergeRun;
+  /** Статус набора словами оператора — поле сервера, не пересчёт окна. */
+  run_status_word: string;
+  /** Почему набор нельзя подписать прямо сейчас, словами; null — можно.
+   * Это же правило называет и отказ самой подписи (mt/dry). */
+  sign_block: string | null;
   items: MergeRunItem[];
   questions: MergeRunQuestion[];
   unavailable: MergeQueueRow[];
@@ -1496,6 +1504,9 @@ export interface MergeCaseView {
   name: string;
   branch: string;
   status: string;
+  /** Статус и класс словами — приходят с сервера; окно их только печатает. */
+  status_word: string;
+  class_word: string;
   class: string | null;
   template: string | null;
   explanation: string;
@@ -1508,9 +1519,17 @@ export interface MergeCaseView {
 
 export interface MergePreviewView {
   run: MergeRun;
+  /** Статус набора словами оператора — поле сервера, не пересчёт окна. */
+  run_status_word: string;
+  /** Почему набор нельзя подписать прямо сейчас, словами; null — можно.
+   * Это же правило называет и отказ самой подписи (mt/dry). */
+  sign_block: string | null;
   base_ref: string;
   base_head: string;
   preview_head: string | null;
+  /** Причина, по которой точка подготовленного дерева не прочитана: пустая
+   * строка `preview_head` не значит «изменений нет» (rel/error-context). */
+  preview_head_error: string | null;
   preview_dir: string;
   items: MergeCaseView[];
   unavailable: MergeQueueRow[];

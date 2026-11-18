@@ -59,6 +59,26 @@ pub fn head_of(runner: &dyn GitRunner, dir: &Path) -> MergeResult<String> {
     git(runner, dir, &["rev-parse", "HEAD"])
 }
 
+/// Every path with uncommitted work — a modified tracked file or an untracked
+/// one — as `git status --porcelain` sees it (ignored files are not listed,
+/// and `git clean -fd` does not remove them either).
+///
+/// A FAILED read is an error, never «clean»: this answer decides whether a
+/// `reset --hard` + `clean -fd` in that tree may run, and a swallowed failure
+/// would authorise an act that destroys the operator's work
+/// (rel/error-context).
+pub fn uncommitted_paths(runner: &dyn GitRunner, dir: &Path) -> MergeResult<Vec<String>> {
+    let out = git(runner, dir, &["status", "--porcelain"])?;
+    Ok(out
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        // `XY <path>`: the two status columns and one space are not the path,
+        // so the prefix is dropped BEFORE trimming — a leading space is part
+        // of `--porcelain`, not padding.
+        .map(|line| line.get(3..).unwrap_or(line).trim().to_string())
+        .collect())
+}
+
 pub fn current_branch(runner: &dyn GitRunner, dir: &Path) -> MergeResult<String> {
     let branch = git(runner, dir, &["branch", "--show-current"])?;
     if branch.is_empty() {

@@ -2764,6 +2764,9 @@
               "null"
             ]
           },
+          "class_word": {
+            "type": "string"
+          },
           "commit": {
             "type": [
               "string",
@@ -2803,6 +2806,10 @@
           "status": {
             "type": "string"
           },
+          "status_word": {
+            "description": "`status` and `class` in the operator's words, computed HERE — the console and the window print them and keep no copy of their own.",
+            "type": "string"
+          },
           "task_id": {
             "format": "uuid",
             "type": "string"
@@ -2816,11 +2823,13 @@
         },
         "required": [
           "branch",
+          "class_word",
           "diagnosis",
           "explanation",
           "files",
           "name",
           "status",
+          "status_word",
           "task_id"
         ],
         "type": "object"
@@ -2879,6 +2888,10 @@
           "status": {
             "type": "string"
           },
+          "status_word": {
+            "description": "`status` in the operator's words — computed once, by this plane (`devai_core::types::merge_status_word`), and printed verbatim by every surface (mt/dry).",
+            "type": "string"
+          },
           "task_id": {
             "format": "uuid",
             "type": "string"
@@ -2895,6 +2908,7 @@
           "branch",
           "name",
           "status",
+          "status_word",
           "task_id",
           "wait_on"
         ],
@@ -7293,7 +7307,7 @@
   "info": {
     "description": "Единственный API платформы. Клиенты (окно, телефон, консоль) называют операцию и рисуют ответ; дом, стор и единственная запись принадлежат серверу `devai demon`. Класс операции и право записи решает сервер; без сервера клиент отвечает кодом `no_server` и не открывает дом сам.",
     "title": "Devai platform API",
-    "version": "api-surface@23"
+    "version": "api-surface@24"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -11475,6 +11489,17 @@
                         "run": {
                           "$ref": "#/components/schemas/MergeRun"
                         },
+                        "run_status_word": {
+                          "description": "The run's status in the operator's words (`devai_core::types::merge_status_word`).",
+                          "type": "string"
+                        },
+                        "sign_block": {
+                          "description": "Why the set cannot be SIGNED right now, in words; `None` — it can. A SIGNED set is refused a second signature and is applied from here.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
                         },
@@ -11492,6 +11517,7 @@
                         "questions",
                         "reused",
                         "run",
+                        "run_status_word",
                         "totals",
                         "unavailable"
                       ],
@@ -11623,6 +11649,13 @@
                             "null"
                           ]
                         },
+                        "preview_head_error": {
+                          "description": "Set when the prepared tree's point could not be read while the tree itself exists: an unreadable point is a fact, not «—» (rel/error-context).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "questions": {
                           "items": {
                             "$ref": "#/components/schemas/MergeRunQuestion"
@@ -11632,6 +11665,17 @@
                         "report": true,
                         "run": {
                           "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "run_status_word": {
+                          "description": "The run's status in the operator's words (`devai_core::types::merge_status_word`).",
+                          "type": "string"
+                        },
+                        "sign_block": {
+                          "description": "Why the set cannot be SIGNED right now, in words; `None` — it can (the ONE rule, `words::sign_block`: the hold button, the signature's own refusal and both surfaces read it).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
@@ -11658,6 +11702,7 @@
                         "questions",
                         "report",
                         "run",
+                        "run_status_word",
                         "totals",
                         "unavailable",
                         "waiting"
@@ -11776,6 +11821,17 @@
                         "run": {
                           "$ref": "#/components/schemas/MergeRun"
                         },
+                        "run_status_word": {
+                          "description": "The run's status in the operator's words (`devai_core::types::merge_status_word`).",
+                          "type": "string"
+                        },
+                        "sign_block": {
+                          "description": "Why the set cannot be SIGNED right now, in words; `None` — it can. A SIGNED set is refused a second signature and is applied from here.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
                         },
@@ -11793,6 +11849,7 @@
                         "questions",
                         "reused",
                         "run",
+                        "run_status_word",
                         "totals",
                         "unavailable"
                       ],
@@ -11919,6 +11976,13 @@
                             "null"
                           ]
                         },
+                        "preview_head_error": {
+                          "description": "Set when the prepared tree's point could not be read while the tree itself exists: an unreadable point is a fact, not «—» (rel/error-context).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "questions": {
                           "items": {
                             "$ref": "#/components/schemas/MergeRunQuestion"
@@ -11928,6 +11992,17 @@
                         "report": true,
                         "run": {
                           "$ref": "#/components/schemas/MergeRun"
+                        },
+                        "run_status_word": {
+                          "description": "The run's status in the operator's words (`devai_core::types::merge_status_word`).",
+                          "type": "string"
+                        },
+                        "sign_block": {
+                          "description": "Why the set cannot be SIGNED right now, in words; `None` — it can (the ONE rule, `words::sign_block`: the hold button, the signature's own refusal and both surfaces read it).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
@@ -11954,6 +12029,7 @@
                         "questions",
                         "report",
                         "run",
+                        "run_status_word",
                         "totals",
                         "unavailable",
                         "waiting"
@@ -12208,6 +12284,17 @@
                         "run": {
                           "$ref": "#/components/schemas/MergeRun"
                         },
+                        "run_status_word": {
+                          "description": "The run's status in the operator's words (`devai_core::types::merge_status_word`).",
+                          "type": "string"
+                        },
+                        "sign_block": {
+                          "description": "Why the set cannot be SIGNED right now, in words; `None` — it can. A SIGNED set is refused a second signature and is applied from here.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "totals": {
                           "$ref": "#/components/schemas/MergeTotals"
                         },
@@ -12225,6 +12312,7 @@
                         "questions",
                         "reused",
                         "run",
+                        "run_status_word",
                         "totals",
                         "unavailable"
                       ],

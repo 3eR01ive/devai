@@ -4,7 +4,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MergeView from "../views/MergeView.vue";
-import { applyGate, classWord, queueLine, signBlock, statusWord, totalsLine } from "../merge_view";
+import { applyGate, queueLine, totalsLine } from "../merge_view";
 import type { MergePreviewView, MergeQueueView } from "../types";
 
 const mocks = vi.hoisted(() => ({
@@ -42,6 +42,7 @@ function queue(): MergeQueueView {
         branch: "rework/t1",
         start_point: "0123456789abcdef",
         status: "READY",
+        status_word: "готовится",
         wait_on: [],
         reason: null,
       },
@@ -51,6 +52,7 @@ function queue(): MergeQueueView {
         branch: "rework/t2",
         start_point: null,
         status: "STOPPED",
+        status_word: "остановлено",
         wait_on: [],
         reason: "столкновение в docs/message.txt",
       },
@@ -62,6 +64,7 @@ function queue(): MergeQueueView {
         branch: "rework/t3",
         start_point: null,
         status: "STOPPED",
+        status_word: "остановлено",
         wait_on: [],
         reason: "ветка не найдена — вливать нечего",
       },
@@ -96,9 +99,12 @@ function preview(overrides: Partial<MergePreviewView> = {}): MergePreviewView {
   };
   return {
     run,
+    run_status_word: "подготовлено",
+    sign_block: null,
     base_ref: "master",
     base_head: "0123456789abcdef",
     preview_head: "fedcba9876543210",
+    preview_head_error: null,
     preview_dir: "/tmp/home/merge-runs/run-1",
     items: [
       {
@@ -106,6 +112,8 @@ function preview(overrides: Partial<MergePreviewView> = {}): MergePreviewView {
         name: "Ранг",
         branch: "rework/t1",
         status: "PREPARED",
+        status_word: "подготовлено",
+        class_word: "механическое",
         class: "mechanical",
         template: "renumber-step",
         explanation:
@@ -128,6 +136,8 @@ function preview(overrides: Partial<MergePreviewView> = {}): MergePreviewView {
         name: "Смысл",
         branch: "rework/t2",
         status: "STOPPED",
+        status_word: "остановлено",
+        class_word: "смысловое",
         class: "semantic",
         template: null,
         explanation: "Ветка «Смысл» меняет те же места — выбор остаётся за человеком.",
@@ -171,6 +181,8 @@ beforeEach(() => {
   mocks.mergeQueue.mockResolvedValue(queue());
   mocks.mergePrepare.mockResolvedValue({
     run: preview().run,
+    run_status_word: "подготовлено",
+    sign_block: null,
     items: [],
     questions: [],
     unavailable: [],
@@ -250,33 +262,37 @@ describe("MergeView", () => {
 });
 
 describe("merge_view rules", () => {
-  it("words the classes and statuses a human reads", () => {
-    expect(classWord("clean")).toBe("без столкновений");
-    expect(classWord(null)).toBe("не ставился");
-    expect(classWord("mystery")).toBe("неизвестный класс");
-    expect(statusWord("STOPPED")).toBe("остановлено");
-    expect(statusWord("NEEDS_REBUILD")).toBe("нужна пересборка");
+  it("prints the words the server sent instead of keeping its own dictionary", () => {
+    // Токен, которого окно не знает: слово приходит с сервера и печатается
+    // как есть — своей копии словаря у окна больше нет (mt/dry).
+    const row = {
+      ...queue().rows[0],
+      status: "FUTURE_TOKEN",
+      status_word: "слово сервера",
+    };
+    expect(queueLine(row)).toContain("слово сервера · от 01234567");
   });
 
   it("summarises the run on one line", () => {
     expect(totalsLine(preview())).toBe("влито 0 · подготовлено 1 · остановлено 1 · ждёт 0");
   });
 
-  it("refuses the signature on red checks and allows it with a reason when green", () => {
+  it("keeps the hold closed on the server's own sign_block and allows it with a reason", () => {
     const red = preview();
-    red.checks = [{ name: "тесты", command: "sh t", ok: false, exit_code: 1, tail: "boom" }];
-    red.run.checks = red.checks;
-    expect(signBlock(red)).toContain("тесты");
+    red.sign_block = "не зелёные проверки: тесты";
     expect(applyGate(red, "причина").enabled).toBe(false);
+    expect(applyGate(red, "причина").why).toBe("не зелёные проверки: тесты");
     expect(applyGate(preview(), "").enabled).toBe(false);
     expect(applyGate(preview(), "прочитал").enabled).toBe(true);
-    const applied = preview();
-    applied.run.status = "APPLIED";
-    expect(signBlock(applied)).toContain("влито");
+    // Подписанный набор вливается: запрет второй подписи не закрывает кнопку.
+    const signed = preview();
+    signed.run.status = "SIGNED";
+    signed.sign_block = "набор уже подписан — подпись не выдаётся второй раз";
+    expect(applyGate(signed, "прочитал").enabled).toBe(true);
   });
 
   it("renders a queue row without inventing a start point", () => {
-    expect(queueLine(queue().rows[0])).toContain("готова · от 01234567");
+    expect(queueLine(queue().rows[0])).toContain("готовится · от 01234567");
     expect(queueLine(queue().rows[1])).toContain("остановлено · от —");
   });
 });

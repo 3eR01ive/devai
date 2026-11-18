@@ -4,7 +4,7 @@
 //! tokens: the operator reads what happened and why it was mechanical. The same
 //! words feed the console and the window, so the two surfaces cannot drift.
 
-use super::{HumanChoice, Probe, templates::Marker};
+use super::{HumanChoice, MergeError, MergeResult, Probe, templates::Marker};
 use devai_store::config::MergeTemplateDef;
 
 /// How much of one side's diff a diagnosis carries: the operator reads it, no
@@ -23,8 +23,18 @@ pub fn explain_clean(name: &str, fast_forward: bool) -> String {
     }
 }
 
-pub fn explain_mechanical(name: &str, template: &MergeTemplateDef, probe: &Probe) -> String {
-    match Marker::parse(&template.marker) {
+/// The sentence about one mechanical resolution. The marker is validated when
+/// the declaration is loaded (`validate_declared`) and dispatched by the same
+/// vocabulary when the transform runs, so an unrecognised marker is a
+/// CONTRADICTION of the declaration, not a case with a default word: it is
+/// refused by name here instead of a sentence claiming the template did
+/// something it never did (log/completeness).
+pub fn explain_mechanical(
+    name: &str,
+    template: &MergeTemplateDef,
+    probe: &Probe,
+) -> MergeResult<String> {
+    let sentence = match Marker::parse(&template.marker) {
         Some(Marker::CollidingRank) => format!(
             "Ветка «{name}» добавила миграцию с номером, который в подготовленном наборе уже занят другой веткой. Номер сдвинут на свободный, вместе с ним переименованы файл ступени и запись в перечне миграций; тело чужой ступени не тронуто. Проверено: номера идут подряд и не повторяются."
         ),
@@ -34,12 +44,18 @@ pub fn explain_mechanical(name: &str, template: &MergeTemplateDef, probe: &Probe
         Some(Marker::SnapshotDrift) => format!(
             "Снимок в ветке «{name}» и в подготовленном наборе разошёлся. Он пересобран штатным генератором проекта, а не поправлен руками; повторный прогон генератора дал тот же файл."
         ),
-        None => format!(
-            "Ветка «{name}» столкнулась в {paths}, и объявленный шаблон «{template_name}» разобрал столкновение по своему правилу.",
-            paths = probe.conflicted.join(", "),
-            template_name = template.name
-        ),
-    }
+        None => {
+            return Err(MergeError::Template {
+                template: template.name.clone(),
+                reason: format!(
+                    "признак `{}` не разобран исполнителем, хотя шаблон объявлен — объяснение не выдумывается, столкновение в {} остаётся без шаблона",
+                    template.marker,
+                    probe.conflicted.join(", ")
+                ),
+            });
+        }
+    };
+    Ok(sentence)
 }
 
 pub fn explain_semantic(name: &str, probe: &Probe, reason: &str) -> String {
