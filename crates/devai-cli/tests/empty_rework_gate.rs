@@ -143,6 +143,7 @@ fn unchanged_rework_parks_loudly_and_only_a_human_ratifies_the_no_op() {
             "--wait",
         ],
     );
+    common::sign_off_if_asked(home.path(), &id);
     devai(
         home.path(),
         &["task", "approve", &id, "--rationale", "gate test"],
@@ -420,6 +421,7 @@ fn rework_that_actually_changes_something_is_never_touched_by_the_gate() {
             "--wait",
         ],
     );
+    common::sign_off_if_asked(home.path(), &id);
     devai(
         home.path(),
         &["task", "approve", &id, "--rationale", "gate test"],

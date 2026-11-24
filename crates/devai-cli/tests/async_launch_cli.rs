@@ -111,10 +111,12 @@ fn task_run_returns_a_handle_and_the_detached_runner_finishes_the_chain() {
         serde_json::from_str(&ok(devai(home.path(), &["exec", "list", "--run", &run_id]))).unwrap();
     assert_eq!(by_run.as_array().unwrap().len(), rows.len());
 
-    // The task reached the human gate; nothing is left RUNNING by design.
+    // The chain ends on the REVIEW GATE: ревью больше не уводит в подпись само,
+    // дело ждёт решения человека; ничего не остаётся RUNNING.
     let state: Value =
         serde_json::from_str(&ok(devai(home.path(), &["task", "get", &id]))).unwrap();
-    assert_eq!(state["state"].as_str(), Some("APPROVAL"), "{state}");
+    assert_eq!(state["state"].as_str(), Some("WAITING_FOR_INPUT"), "{state}");
+    assert_eq!(state["return_state"].as_str(), Some("REVIEW"), "{state}");
 
     // The runner's own log lives in the evidence tree, not in a checkout.
     let ev = home.path().join("evidence").join(&id).join(&run_id);
@@ -137,7 +139,18 @@ fn the_wait_flag_is_the_only_thing_that_stays() {
     let v: Value = serde_json::from_str(&out).unwrap();
     // With --wait the caller receives the SETTLED run report (the same shape
     // a synchronous `task run --json` produced), not a handle.
-    assert_eq!(v["gate"].as_str(), Some("WAITING_APPROVAL"), "{v}");
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только «на подпись» открывает гейт подписи.
+    assert_eq!(v["gate"]["HOLD"], "WAITING_FOR_INPUT", "{v}");
+    // Человек отвечает «на подпись» — только после этого открыт гейт подписи.
+    common::sign_off_if_asked(home.path(), &id);
+    let after: Value =
+        serde_json::from_str(&ok(devai(home.path(), &["task", "get", &id]))).unwrap();
+    assert_eq!(
+        after["state"].as_str(),
+        Some("APPROVAL"),
+        "«на подпись» — единственная дверь в подпись: {after}"
+    );
     assert!(
         v["steps"]
             .as_array()

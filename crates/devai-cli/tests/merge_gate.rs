@@ -137,6 +137,7 @@ fn merge_gate_is_the_only_path_into_the_baseline() {
             "--wait",
         ],
     );
+    common::sign_off_if_asked(home.path(), &id);
     devai(
         home.path(),
         &["task", "approve", &id, "--rationale", "merge-gate test"],

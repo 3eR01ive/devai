@@ -636,7 +636,10 @@ pub fn write_home_budgets(
 ) -> Result<std::path::PathBuf, std::io::Error> {
     let dir = config_dir.join("workflow");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join("usage.yaml");
+    // Бюджеты — настройка ЧЕЛОВЕКА, а не файл сборки: пишем в
+    // `usage.local.yaml`, который лоадер читает ПОСЛЕ базового `usage.yaml`.
+    // Обновление софта трогает только базовый файл, и настройки не теряются.
+    let path = dir.join("usage.local.yaml");
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

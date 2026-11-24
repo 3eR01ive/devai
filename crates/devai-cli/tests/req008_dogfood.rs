@@ -151,7 +151,16 @@ fn dogfood_full_cycle_fresh_then_forced_reaudit() {
             "--wait",
         ],
     );
-    assert_eq!(r1["gate"], "WAITING_APPROVAL", "{r1}");
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только «на подпись» открывает гейт подписи.
+    assert_eq!(r1["gate"]["HOLD"], "WAITING_FOR_INPUT", "{r1}");
+    common::sign_off_if_asked(home.path(), &id);
+    // «на подпись» — единственная дверь в подпись: состояние читается заново,
+    // а не из снимка, снятого ДО ответа человека.
+    let st: serde_json::Value =
+        serde_json::from_str(&devai(home.path(), &["--json", "task", "get", &id])).unwrap();
+    assert_eq!(st["state"], "APPROVAL", "{st}");
+    common::sign_off_if_asked(home.path(), &id);
     devai(
         home.path(),
         &["task", "approve", &id, "--rationale", "dogfood approval"],

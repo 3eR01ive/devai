@@ -649,7 +649,7 @@ pub fn load_profiles(dir: &Path) -> StoreResult<Vec<Profile>> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut profiles = Vec::new();
     for p in &paths {
         let mut profile: Profile = parse_yaml(p)?;
@@ -1628,7 +1628,7 @@ pub fn load_response_form_policy(dir: &Path) -> StoreResult<ResponseFormPolicy> 
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -1699,7 +1699,7 @@ pub fn load_agent_failure_policy(dir: &Path) -> StoreResult<AgentFailurePolicy> 
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2140,7 +2140,7 @@ pub fn load_park_reasons(dir: &Path) -> StoreResult<ParkReasons> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2350,7 +2350,7 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2474,7 +2474,7 @@ pub fn load_merge_templates(dir: &Path) -> StoreResult<MergeTemplates> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2664,7 +2664,7 @@ pub fn load_artifact_labels(dir: &Path) -> StoreResult<ArtifactLabels> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut found = false;
     for p in &paths {
         let text =
@@ -2777,7 +2777,7 @@ pub fn load_task_name_policy(dir: &Path) -> StoreResult<TaskNamePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2969,7 +2969,7 @@ pub fn load_usage_policy(dir: &Path) -> StoreResult<UsagePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -3036,7 +3036,7 @@ pub fn load_process_policy(dir: &Path) -> StoreResult<Process> {
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
             .collect();
-        paths.sort();
+        sort_local_last(&mut paths);
         for p in &paths {
             let text =
                 fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -3208,7 +3208,7 @@ pub fn load_inbox_wait_policy(dir: &Path) -> StoreResult<InboxWaitPolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -3250,6 +3250,12 @@ pub struct ReworkTrigger {
     /// quality report as data (the QA→REWORK flow only).
     #[serde(default)]
     pub attach_findings: bool,
+    /// Приложить ТЕКСТ текущего отчёта проверки (замечания ревьюера) как
+    /// данные. Без этого роль на круге видит только слова человека, а
+    /// замечания, ради которых круг и начат, остаются на другом экране
+    /// (жалоба 19.11).
+    #[serde(default)]
+    pub attach_review: bool,
 }
 
 /// One row of the delivery table: which triggers feed which role.
@@ -3339,7 +3345,7 @@ pub fn load_rework_policies(dir: &Path) -> StoreResult<Vec<ReworkPolicy>> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut by_role: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut policies = Vec::new();
     for p in &paths {
@@ -3411,7 +3417,7 @@ pub fn load(dir: &Path) -> StoreResult<Config> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut roles = Vec::new();
     for p in &paths {
         roles.push(parse_yaml::<RoleFile>(p)?);
@@ -4781,5 +4787,240 @@ mod merge_template_tests {
                 "the shipped declaration names `{name}`"
             );
         }
+    }
+}
+
+
+// ── Платформенные файлы конфигурации: обновление дома ──────────────────────
+//
+// Софт обновился — дом не должен падать. Часть дерева принадлежит ПЛАТФОРМЕ
+// (объявленный процесс и его компаньоны: их версия обязана совпадать со
+// сборкой), часть — ЧЕЛОВЕКУ (бюджеты, профили оценки, роли, модели).
+// Платформенные файлы обновляются при `init`/`upgrade`; человечьи не
+// перетираются никогда — рядом кладётся `.platform-new` для сравнения.
+
+/// Кому принадлежит файл в дереве дома.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformFileOwner {
+    /// Версионированная декларация платформы: без её обновления сборка
+    /// откажется работать. Обновляется молча.
+    Platform,
+    /// Настройка человека: не трогаем, предлагаем сравнить.
+    Human,
+}
+
+/// Один файл, который сборка несёт с собой.
+#[derive(Clone, Copy, Debug)]
+pub struct PlatformFile {
+    pub rel: &'static str,
+    pub bytes: &'static str,
+    pub owner: PlatformFileOwner,
+}
+
+/// Что обновилось и что осталось решить человеку.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Записано (добавлено или обновлено платформенное).
+    pub written: Vec<String>,
+    /// Без изменений (байт в байт).
+    pub unchanged: Vec<String>,
+    /// Человечьи файлы, отличающиеся от сборки: рядом лежит `.platform-new`.
+    pub pending: Vec<String>,
+}
+
+/// Порядок чтения файлов каталога: `*.local.yaml` — ПОСЛЕДНИМИ.
+///
+/// Разделение слоёв: базовый файл принадлежит платформе (его заменяет
+/// обновление), `<имя>.local.yaml` — настройка человека (его обновление не
+/// трогает). Кто читает каталог по принципу «последнее объявление побеждает»,
+/// обязан положить пользовательский слой последним — иначе слой молчит.
+pub fn sort_local_last(paths: &mut [std::path::PathBuf]) {
+    paths.sort_by_key(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        (name.ends_with(".local.yaml") || name.ends_with(".local.yml"), name)
+    });
+}
+
+/// Полный перечень файлов, которые сборка несёт в дом.
+pub fn platform_files() -> &'static [PlatformFile] {
+    use PlatformFileOwner::{Human, Platform};
+    const FILES: &[PlatformFile] = &[
+        PlatformFile { rel: "workflow/process.yaml", bytes: include_str!("../../../config/workflow/process.yaml"), owner: Platform },
+        PlatformFile { rel: "workflow/artifact-kinds.yaml", bytes: include_str!("../../../config/workflow/artifact-kinds.yaml"), owner: Platform },
+        PlatformFile { rel: "workflow/inbox-waits.yaml", bytes: include_str!("../../../config/workflow/inbox-waits.yaml"), owner: Platform },
+        // `workflow/usage.yaml` намеренно НЕ в списке: его пишет акт человека
+        // (`devai usage budget`) — это настройка дома, а не файл сборки.
+        PlatformFile { rel: "workflow/humanize.yaml", bytes: include_str!("../../../config/workflow/humanize.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/task-name.yaml", bytes: include_str!("../../../config/workflow/task-name.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/rework-context.yaml", bytes: include_str!("../../../config/workflow/rework-context.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/response-form-loop.yaml", bytes: include_str!("../../../config/workflow/response-form-loop.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/agent-failure.yaml", bytes: include_str!("../../../config/workflow/agent-failure.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/park-reasons.yaml", bytes: include_str!("../../../config/workflow/park-reasons.yaml"), owner: Human },
+        PlatformFile { rel: "workflow/merge-templates.yaml", bytes: include_str!("../../../config/workflow/merge-templates.yaml"), owner: Human },
+        PlatformFile { rel: "evaluation/base.yaml", bytes: include_str!("../../../config/evaluation/base.yaml"), owner: Human },
+        PlatformFile { rel: "evaluation/quality.yaml", bytes: include_str!("../../../config/evaluation/quality.yaml"), owner: Human },
+        PlatformFile { rel: "prompts/common.yaml", bytes: include_str!("../../../config/prompts/common.yaml"), owner: Human },
+        PlatformFile { rel: "criteria/review.yaml", bytes: include_str!("../../../config/criteria/review.yaml"), owner: Human },
+        PlatformFile { rel: "models.yaml", bytes: include_str!("../../../config/models.yaml"), owner: Human },
+    ];
+    FILES
+}
+
+/// Свести дерево дома с тем, что несёт сборка.
+///
+/// `apply = false` — только посчитать (dry-run): ничего не пишется, отчёт
+/// показывает, что было бы сделано.
+pub fn sync_platform_config(home: &std::path::Path, apply: bool) -> std::io::Result<SyncReport> {
+    let dir = home.join("config");
+    let mut report = SyncReport::default();
+    for f in platform_files() {
+        let path = dir.join(f.rel);
+        let current = std::fs::read(&path).ok();
+        match current {
+            None => match f.owner {
+                // Недостающая платформенная декларация — без неё сборка не
+                // стартует: добавляем.
+                PlatformFileOwner::Platform => {
+                    report.written.push(f.rel.to_string());
+                    if apply {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(&path, f.bytes.as_bytes())?;
+                    }
+                }
+                // Отсутствие настройки человека — это «она не задана», а не
+                // повод навязать ей дефолт сборки (решает `devai init`/seed).
+                PlatformFileOwner::Human => report.unchanged.push(f.rel.to_string()),
+            },
+            Some(bytes) if bytes == f.bytes.as_bytes() => {
+                report.unchanged.push(f.rel.to_string());
+            }
+            Some(_) => match f.owner {
+                PlatformFileOwner::Platform => {
+                    // Версия объявленного процесса — не предпочтение человека:
+                    // без неё сборка откажется стартовать. Обновляем.
+                    report.written.push(f.rel.to_string());
+                    if apply {
+                        std::fs::write(&path, f.bytes.as_bytes())?;
+                    }
+                }
+                PlatformFileOwner::Human => {
+                    // Настройку человека не перетираем: кладём вариант рядом.
+                    report.pending.push(f.rel.to_string());
+                    if apply {
+                        let side = path.with_extension("yaml.platform-new");
+                        std::fs::write(side, f.bytes.as_bytes())?;
+                    }
+                }
+            },
+        }
+    }
+    Ok(report)
+}
+
+
+#[cfg(test)]
+mod platform_sync_tests {
+    use super::*;
+
+    /// Дом от прошлой сборки: старая декларация процесса + своя настройка
+    /// бюджета. После свода — процесс догнан, бюджет человека цел, а рядом
+    /// лежит вариант сборки для сравнения.
+    #[test]
+    fn a_platform_declaration_is_updated_and_a_human_setting_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let wf = home.join("config/workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("process.yaml"), "process:\n  version: 8\n").unwrap();
+        // Настройка человека: профиль оценки, поправленный вручную.
+        let ev = home.join("config/evaluation");
+        std::fs::create_dir_all(&ev).unwrap();
+        std::fs::write(ev.join("base.yaml"), "name: base\nmy: tuning\n").unwrap();
+
+        let r = sync_platform_config(home, true).unwrap();
+
+        let process = std::fs::read_to_string(wf.join("process.yaml")).unwrap();
+        assert!(
+            !process.contains("version: 8"),
+            "платформенная декларация догоняется до версии сборки"
+        );
+        let mine = std::fs::read_to_string(ev.join("base.yaml")).unwrap();
+        assert!(
+            mine.contains("my: tuning"),
+            "настройка человека не перетёрта: {mine}"
+        );
+        assert!(
+            ev.join("base.yaml.platform-new").exists(),
+            "рядом лежит вариант сборки для сравнения"
+        );
+        assert!(
+            wf.join("artifact-kinds.yaml").exists(),
+            "недостающие платформенные файлы добавлены"
+        );
+        assert!(r.pending.iter().any(|p| p == "evaluation/base.yaml"));
+        assert!(r.written.iter().any(|p| p == "workflow/process.yaml"));
+    }
+
+    /// Просмотр ничего не пишет.
+    #[test]
+    fn a_dry_run_touches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join("config/workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("process.yaml"), "old").unwrap();
+
+        let r = sync_platform_config(dir.path(), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wf.join("process.yaml")).unwrap(),
+            "old"
+        );
+        assert!(!wf.join("artifact-kinds.yaml").exists());
+        assert!(r.written.iter().any(|p| p == "workflow/process.yaml"));
+    }
+}
+
+
+#[cfg(test)]
+mod config_layers_tests {
+    use super::*;
+
+    /// Слои: `usage.yaml` — база платформы, `usage.local.yaml` — настройка
+    /// человека. Лоадер обязан положить пользовательский слой ПОСЛЕДНИМ,
+    /// иначе «последнее объявление побеждает» выберет базу и настройка молчит.
+    #[test]
+    fn a_local_file_overrides_the_platform_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join("workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("usage.yaml"),
+            "usage:\n  budgets:\n    run: 1000\n    task: 2000\n    day: 3000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            wf.join("usage.local.yaml"),
+            "usage:\n  budgets:\n    run: 9999\n",
+        )
+        .unwrap();
+
+        let policy = load_usage_policy(&wf).unwrap();
+        assert_eq!(
+            policy.budgets.run,
+            Some(9999),
+            "local wins over the platform base"
+        );
+    }
+
+    /// Порядок: файл человека идёт последним независимо от алфавита.
+    #[test]
+    fn local_files_are_sorted_last() {
+        let mut paths = vec![
+            std::path::PathBuf::from("workflow/usage.local.yaml"),
+            std::path::PathBuf::from("workflow/usage.yaml"),
+        ];
+        sort_local_last(&mut paths);
+        assert!(paths[1].to_string_lossy().contains(".local."));
     }
 }

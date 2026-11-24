@@ -761,7 +761,15 @@ const tabsFor = (s: any) => {
     if (execs0.length) t.push(["term", "консоль"]);
     return t;
   }
-  if (s.state === "APPROVAL") return [["sign", "что подписываешь"]] as [string, string][];
+  // Подпись — не единственное, что видно на гейте: замечания проверяющего и
+  // сама спека лежат РЯДОМ, иначе человек подписывает вслепую (жалоба 19.11:
+  // «в анализе есть мажорные замечания, а мне предлагают подписать сразу»).
+  if (s.state === "APPROVAL") {
+    const t: [string, string][] = [["sign", "что подписываешь"]];
+    if (signature.value?.spec) t.push(["spec", "спецификация"]);
+    if (signature.value?.review) t.push(["review", "замечания проверки"]);
+    return t;
+  }
 
   const execs = execs0;
   const art = artOf(s);
@@ -836,6 +844,9 @@ function openStep(s: any) {
   stopTerm();
   term.value = null;
   openTab.value = t.length ? t[0][0] : "";
+  // вход прогона нужен на самом шаге (что роль получила), а не только во
+  // вкладке консоли — читаем сразу при раскрытии.
+  void termOnce();
 }
 
 // ── приёмка ─────────────────────────────────────────────────────────────
@@ -1080,6 +1091,149 @@ function stopLive() {
 // работает, поток растёт и окно перечитывает его раз в секунду. Ничего не
 // пересказываем и не буферизуем «своё» — на экране ровно то, что на диске.
 const term = ref<ExecTranscriptView | null>(null);
+/** Раскрыт ли вход прогона (по умолчанию свёрнут: это длинный промпт). */
+const promptOpen = ref(false);
+/** Вход выбранного прогона как строки — шаблон не должен разыменовывать null. */
+const runPrompt = computed(() => term.value?.prompt ?? "");
+
+/** ВЫЖИМКА входа: что роль реально получила — пункты, файлы, слова, версия.
+ *  Полный промпт остаётся за «раскрыть полностью»: читать 80 КиБ глазами
+ *  бессмысленно, а знать состав — обязательно. */
+const promptSummary = computed(() => {
+  const t = runPrompt.value;
+  if (!t) return null;
+  const files = new Set(
+    (t.match(/[\w./-]+\.(?:rs|ts|tsx|js|vue|json|ya?ml|toml|sql|md|py|sh)/g) ?? []).map((s) => s),
+  );
+  const rationales = (t.match(/^\[R\d+\]/gm) ?? []).length;
+  const severities = (t.match(/\b(blocker|major|minor|info)\b/gi) ?? []).length;
+  const reworkAt = t.indexOf("REWORK CONTEXT");
+  const preview =
+    reworkAt >= 0
+      ? t.slice(reworkAt, reworkAt + 600).split("\n").filter((l) => l.trim()).slice(0, 4).join("\n")
+      : "";
+  return {
+    rework: reworkAt >= 0,
+    files: files.size,
+    rationales,
+    severities,
+    preview,
+  };
+});
+
+// ── отчёт проверки как ЧИТАЕМЫЙ разбор: вердикт, вывод, пункты ──────────────
+// ВАЖНО: это принадлежит ТОЛЬКО шагу «ревью» и его собственному прогону.
+// Каждый прогон получает свой вариант отчёта, поэтому общий (по подписи) разбор
+// рендерился в чужих шагах — приёмке и реализации (жалоба 19.11).
+type ReviewPoint = { sev: string; ref: string; text: string };
+
+function digestFrom(doc: any): { verdict: string; conclusion: string; points: ReviewPoint[] } {
+  if (!doc || typeof doc !== "object") return { verdict: "", conclusion: "", points: [] };
+  const verdict = String(doc.verdict ?? "");
+  const conclusion = String(doc.human_paragraph ?? doc.summary ?? "").trim();
+  const points: ReviewPoint[] = [];
+  const findings = doc.findings ?? doc.items;
+  if (Array.isArray(findings)) {
+    for (const f of findings) {
+      if (typeof f === "string") {
+        points.push({ sev: "", ref: "", text: f });
+      } else if (f && typeof f === "object") {
+        const o = f as Record<string, unknown>;
+        const text = String(o["description"] ?? o["text"] ?? o["claim"] ?? "").trim();
+        if (!text) continue;
+        points.push({
+          sev: String(o["severity"] ?? o["level"] ?? "").trim(),
+          ref: String(o["requirement_ref"] ?? o["ref"] ?? o["requirement"] ?? "").trim(),
+          text,
+        });
+      }
+    }
+  }
+  if (!points.length) points.push(...splitNumbered(conclusion));
+  return { verdict, conclusion, points };
+}
+
+/** Разбор проверки ОТКРЫТОГО шага: тело берётся у его выбранного прогона. */
+/** Разбор отчёта конкретного шага — по ЕГО выбранному прогону. */
+function digestOf(s: any): { verdict: string; conclusion: string; points: ReviewPoint[] } | null {
+  const body = reviewBody(s);
+  if (!body) return null;
+  let doc: any = body;
+  if (typeof body === "string") {
+    try { doc = JSON.parse(body); } catch { return null; }
+  }
+  const d = digestFrom(doc);
+  return d.conclusion || d.points.length ? d : null;
+}
+
+/** Пункты для гейта «круг или подпись»: из текущего отчёта проверки. */
+const gateFindings = computed(() => {
+  const s = steps.value.find((x: any) => x.state === "REVIEW");
+  const d = s ? digestOf(s) : null;
+  if (d?.points.length) return d.points;
+  return stepDigest.value?.points ?? [];
+});
+
+const stepDigest = computed(() => {
+  const s = steps.value.find((x: any) => x.state === openState.value);
+  if (!s) return null;
+  // Гейт подписи подписывает ТОТ ЖЕ отчёт проверки — там он тоже уместен
+  // (вкладка так и называется «замечания проверки»), но берётся из подписи.
+  if (s.state === "APPROVAL") {
+    const rev = signature.value?.review;
+    if (!rev) return null;
+    const conclusion = String(rev.human_paragraph ?? "").trim();
+    const verdict = String(rev.verdict ?? "").trim();
+    return conclusion || verdict ? { verdict, conclusion, points: [] } : null;
+  }
+  if (s.state !== "REVIEW") return null;
+  return digestOf(s);
+});
+
+/** «1. … 2. … 3. …» → пункты. Нет нумерации — пусто (тогда остаётся вывод). */
+function splitNumbered(text: string): { sev: string; ref: string; text: string }[] {
+  const marked = text.split(/(?:^|\s)(?=\d{1,2}[.)]\s)/).map((s) => s.trim()).filter(Boolean);
+  const numbered = marked.filter((s) => /^\d{1,2}[.)]\s/.test(s));
+  if (numbered.length < 2) return [];
+  return numbered.map((s) => ({ sev: "", ref: "", text: s.replace(/^\d{1,2}[.)]\s*/, "").trim() }));
+}
+const runPromptSize = computed(() => Math.round((term.value?.prompt_bytes ?? 0) / 1024));
+const runPromptHasRework = computed(() => runPrompt.value.includes("REWORK CONTEXT"));
+/** Причина запуска, разложенная по строкам: шаблон не вызывает функцию дважды. */
+const whyNow = computed(() => {
+  const s = steps.value.find((x: any) => x.state === openState.value);
+  return s ? whyStarted(s) : null;
+});
+
+/** Почему ЭТОТ прогон вообще начался: ближайшее решение/событие человека
+ *  перед его стартом (возврат, отклонение спеки, возврат с приёмки, ревью).
+ *  Без этой строки человек видит работающую роль и не понимает, зачем. */
+const RUN_TRIGGERS: Record<string, string> = {
+  "requirements.rejected": "спеку отклонили",
+  "task.rewound": "путь прогнали заново",
+  "quality.returned": "задачу вернули с приёмки",
+  "review.recorded": "ревью записало вердикт",
+  "task.unreturned": "возврат сняли",
+  "execution.continue": "прогон продолжили",
+};
+
+function whyStarted(s: any): { kind: string; what: string; words: string } | null {
+  const run = runOf(s);
+  if (!run) return null;
+  const start = String(run.started_at ?? "");
+  if (!start) return null;
+  let found: { kind: string; what: string; words: string } | null = null;
+  for (const e of events.value ?? []) {
+    const kind = String((e as any).kind ?? "");
+    const label = RUN_TRIGGERS[kind];
+    if (!label) continue;
+    if (String((e as any).created_at ?? "") > start) continue;
+    const p = ((e as any).payload ?? {}) as Record<string, unknown>;
+    const words = String(p.rationale ?? p.summary ?? p.reason ?? "").trim();
+    found = { kind, what: label, words };
+  }
+  return found;
+}
 const termErr = ref<string | null>(null);
 const termFollow = ref(true);
 const termEl = ref<HTMLElement | null>(null);
@@ -1269,6 +1423,9 @@ async function load() {
       steps.value.filter((x: any) => (x.execs ?? []).length).pop();
     if (cur) {
       void loadRunRow(cur);
+      // Вход прогона читаем и без клика: шаг уже раскрыт по умолчанию, а
+      // «что получила роль» — такая же часть шага, как его прогоны.
+      void termOnce();
       // Открытый по умолчанию шаг должен открыться на СВОЁМ первом действии:
       // упавший прогон — на «отказе», а не на пустой панели.
       if (!openTab.value) {
@@ -1311,16 +1468,27 @@ async function doRun(step?: { state?: string }) {
   busy.value = true;
   runNotice.value = null;
   try {
+    // Остановленную задачу нельзя «запустить»: платформа честно отвечает
+    // «state BLOCKED is executed by none — nothing to launch» (жалоба 18.11).
+    // Поэтому из остановки сначала возвращаем задачу в работу, потом запускаем.
+    if (String(currentState.value) === "BLOCKED") {
+      await api.taskResume(id.value);
+      await load();
+    }
     // Исход запуска — ответ, а НЕ только исключение: платформа отвечает
     // «отказано» с причиной (бюджет суток, нет места, задача не на стадии).
     // Игнорировать его — значит получить «кнопка не реагирует» (16.11).
     const out = await api.taskRun(id.value, null, false);
     if (out && out.outcome && out.outcome !== "started") {
+      const text = out.line || out.reason || `запуск не состоялся: ${out.outcome}`;
       runNotice.value = {
-        // Отказ печатается на том шаге, где нажали, — там же ссылка на бюджеты.
+        // Отказ печатается на том шаге, где нажали. Ссылка на бюджеты — ТОЛЬКО
+        // когда отказ и правда про бюджет: иначе человек идёт править цифры
+        // вместо того, чтобы снять остановку (жалоба 18.11).
         step: step?.state ?? String(nowState.value ?? ""),
         refused: true,
-        text: out.line || out.reason || `запуск не состоялся: ${out.outcome}`,
+        budget: isBudgetWord(text),
+        text,
       };
     }
     await load();
@@ -1334,7 +1502,13 @@ async function doRun(step?: { state?: string }) {
 const continueBusy = ref<string | null>(null);
 // Исход запуска — это ФРАЗА ПЛАТФОРМЫ, а не тишина: отказ («бюджет прогона
 // исчерпан: ~26.7 млн при лимите 8 млн») обязан быть виден там, где нажали.
-const runNotice = ref<{ step: string; text: string; refused: boolean } | null>(null);
+const runNotice = ref<{ step: string; text: string; refused: boolean; budget: boolean } | null>(null);
+
+/** Отказ про токены (лимит прогона/задачи/суток) — только он даёт право звать
+ *  человека в «Расход». Всё остальное (остановка, провайдер, стадия) — не про деньги. */
+function isBudgetWord(text: string): boolean {
+  return /бюджет|token|токен|лимит/i.test(text || "");
+}
 async function continueRun(s: any) {
   const e = runOf(s);
   if (!e) return;
@@ -1345,6 +1519,7 @@ async function continueRun(s: any) {
       step: s.state,
       text: out.line,
       refused: out.outcome !== "started",
+      budget: isBudgetWord(out.line || ""),
     };
     await load();
   } catch (err) {
@@ -1703,6 +1878,7 @@ onMounted(load);
       </header>
 
       <QuestionsBlock
+        :findings="gateFindings"
         :questions="questions"
         :events="events"
         :busy="answerBusy"
@@ -1788,9 +1964,39 @@ onMounted(load);
                 :class="{ bad: runNotice.refused }"
               >
                 {{ runNotice.text }}
-                <RouterLink v-if="runNotice.refused" to="/usage" class="p-refuse-link">править бюджеты →</RouterLink>
+                <RouterLink v-if="runNotice.budget" to="/usage" class="p-refuse-link">поднять бюджет →</RouterLink>
+                <button v-else-if="runNotice.refused && currentState === 'BLOCKED'" class="p-refuse-link act" @click="doResume">вернуть в работу →</button>
               </div>
               <!-- прогоны шага: засечка = прогон, по умолчанию выбран последний -->
+              <!-- почему этот прогон начался: решение человека или вердикт -->
+              <div v-if="whyNow" class="p-why">
+                <span class="p-why-k">почему запущено:</span>
+                <span class="p-why-what">{{ whyNow.what }}</span>
+                <span
+                  v-if="whyNow.words && whyNow.kind !== 'review.recorded'"
+                  class="p-why-words"
+                >«{{ whyNow.words }}»</span>
+              </div>
+              <!-- ВХОД прогона: что именно получила роль, включая раздел
+                   замечаний предыдущего круга — рядом с причиной запуска. -->
+              <div v-if="runPrompt && promptSummary" class="p-prompt">
+                <button class="p-prompt-head" @click="promptOpen = !promptOpen">
+                  {{ promptOpen ? "▾" : "▸" }} вход прогона — что получила роль
+                  <span v-if="promptSummary.rework" class="p-prompt-chip">с замечаниями прошлого круга</span>
+                  <span v-if="promptSummary.severities" class="p-prompt-chip">
+                    пунктов {{ promptSummary.severities }}
+                  </span>
+                  <span v-if="promptSummary.files" class="p-prompt-chip">
+                    файлов {{ promptSummary.files }}
+                  </span>
+                  <span v-if="promptSummary.rationales" class="p-prompt-chip">
+                    решений {{ promptSummary.rationales }}
+                  </span>
+                  <span class="p-prompt-size">{{ runPromptSize }} КиБ</span>
+                </button>
+                <pre v-if="promptOpen" class="p-prompt-body">{{ runPrompt }}</pre>
+                <pre v-else-if="promptSummary.preview" class="p-prompt-peek">{{ promptSummary.preview }}</pre>
+              </div>
               <div v-if="s.execs.length" class="p-runs">
                 <span class="p-rlabel">прогоны</span>
                 <button
@@ -2111,6 +2317,23 @@ onMounted(load);
 
               <!-- проверка (шаг ревью) -->
               <div v-if="openTab === 'review'" class="p-panel">
+                <!-- разбор этого прогона: вердикт, вывод, пункты — сверху -->
+                <div v-if="stepDigest" class="p-rdig">
+                  <div class="p-rdig-head">
+                    <span v-if="stepDigest.verdict" class="p-rdig-verdict" :class="{ bad: !/APPROVED/i.test(stepDigest.verdict) }">
+                      {{ stepDigest.verdict }}
+                    </span>
+                    <span class="p-rdig-title">разбор этого прогона</span>
+                  </div>
+                  <p v-if="stepDigest.conclusion" class="p-rdig-lead">{{ stepDigest.conclusion }}</p>
+                  <ol v-if="stepDigest.points.length" class="p-rdig-list">
+                    <li v-for="(pt, k) in stepDigest.points" :key="k">
+                      <span v-if="pt.sev" class="p-rdig-sev" :class="{ bad: !/minor/i.test(pt.sev) }">{{ pt.sev }}</span>
+                      <span v-if="pt.ref" class="p-rdig-ref">{{ pt.ref }}</span>
+                      <span class="p-rdig-text">{{ pt.text }}</span>
+                    </li>
+                  </ol>
+                </div>
                 <div v-if="!reviewBody(s)" class="p-empty" style="padding: 4px 0">
                   у этого прогона отчёта проверки нет
                 </div>

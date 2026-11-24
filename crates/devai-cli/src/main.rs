@@ -42,6 +42,14 @@ enum Cmd {
         #[arg(long)]
         config: Option<std::path::PathBuf>,
     },
+    /// Догнать дом после обновления софта: платформенные декларации (процесс и
+    /// его компаньоны) обновляются до версии сборки, настройки человека не
+    /// перетираются — рядом кладётся `<файл>.platform-new` для сравнения.
+    Upgrade {
+        /// Применить (по умолчанию — только показать, что изменится)
+        #[arg(long)]
+        apply: bool,
+    },
     #[command(subcommand)]
     Project(ProjectCmd),
     /// Project RULES ratification (task 01a1bacf): a HUMAN act that gives a

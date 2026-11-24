@@ -7307,7 +7307,7 @@
   "info": {
     "description": "Единственный API платформы. Клиенты (окно, телефон, консоль) называют операцию и рисуют ответ; дом, стор и единственная запись принадлежат серверу `devai demon`. Класс операции и право записи решает сервер; без сервера клиент отвечает кодом `no_server` и не открывает дом сам.",
     "title": "Devai platform API",
-    "version": "api-surface@24"
+    "version": "api-surface@25"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10335,6 +10335,15 @@
                             "null"
                           ]
                         },
+                        "prompt": {
+                          "description": "ВХОД прогона — промпт, который получила роль (в том числе раздел `REWORK CONTEXT` с замечаниями предыдущего круга). Пустая строка — прогон шёл до того, как вход начали записывать; это сказано в `note`.",
+                          "type": "string"
+                        },
+                        "prompt_bytes": {
+                          "format": "uint64",
+                          "minimum": 0.0,
+                          "type": "integer"
+                        },
                         "role": {
                           "type": "string"
                         },
@@ -10373,6 +10382,8 @@
                       },
                       "required": [
                         "execution",
+                        "prompt",
+                        "prompt_bytes",
                         "role",
                         "running",
                         "started_at",
@@ -15731,6 +15742,7 @@
                 "description": "`task.create` — the creation input of `task new`. `project_id` is the caller-resolved project row (resolving the name is the `project.get` READ, so the not-found refusal text keeps its exact position in the command's error order); parent/blocked_by are task refs registered as edges at the moment of creation (REQ-DEP-07). `idempotency_key` (REQ-API-02, ratified OQ-1): the caller-declared identity of THIS CREATE COMMAND. A repeated call with a key whose commit is already registered returns the original task and its edges — the recovery path when a successful create's response was lost. `None` keeps the plain every-call-creates semantics.",
                 "properties": {
                   "blocked_by": {
+                    "default": [],
                     "items": {
                       "type": "string"
                     },
@@ -15746,6 +15758,8 @@
                     ]
                   },
                   "parent": {
+                    "default": [],
+                    "description": "Зависимости при создании (REQ-DEP-07). Пропущенный список — это «зависимостей нет», а не сломанная форма: клиент, которому зависимости не нужны, не обязан знать про них, чтобы поставить задачу.",
                     "items": {
                       "type": "string"
                     },
@@ -15763,9 +15777,7 @@
                   }
                 },
                 "required": [
-                  "blocked_by",
                   "description",
-                  "parent",
                   "title"
                 ],
                 "title": "TaskCreateReq",
@@ -19052,6 +19064,8 @@
               "schema": {
                 "properties": {
                   "agent": {
+                    "default": "",
+                    "description": "Агент, которым идёт прогон. Пустая строка или `null` — «агент по умолчанию дома»: окно не обязано знать имя, чтобы нажать «запустить», и не имеет права падать на разборе формы из-за отсутствия выбора.",
                     "type": "string"
                   },
                   "force_reaudit": {
@@ -19068,7 +19082,6 @@
                   }
                 },
                 "required": [
-                  "agent",
                   "force_reaudit",
                   "id"
                 ],

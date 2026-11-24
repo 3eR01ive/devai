@@ -13,6 +13,8 @@
 
 use std::path::Path;
 
+use chrono::Utc;
+
 use devai_api::{
     Api, AskReq, ReviseReq, RunLaunch, RunReq, SessionKind, SupervisedRunReq, TaskCreateReq,
 };
@@ -76,8 +78,14 @@ fn the_supervisor_opens_the_row_hands_a_handle_and_drives_the_chain() {
     assert!(ack.starts_with("started "), "handshake: {ack:?}");
     assert!(ack.contains(&run), "handshake names the run: {ack:?}");
 
-    // The mock chain reached the human approval gate.
-    assert_eq!(report.gate, devai_runtime::Gate::WaitingApproval);
+    // Цепочка остановилась на гейте КРУГА: подпись открывает только человек.
+    let st = api.task_status(&id).unwrap();
+    assert_eq!(
+        st.task.state,
+        TaskState::WaitingForInput,
+        "the chain ends on the review gate"
+    );
+    assert_eq!(st.task.return_state, Some(TaskState::Review));
 
     // ONE run number for every execution of the chain (REQ-AR-04/07), and
     // nothing is left RUNNING after the driver returns.
@@ -144,6 +152,17 @@ fn a_second_launch_is_a_typed_refusal_naming_the_owner_and_touches_nothing() {
     assert_eq!(row.status, ExecutionStatus::Running);
 }
 
+/// Гейт круга: ревью больше не уводит в подпись само — человек отвечает
+/// «на подпись», и только это открывает гейт подписи.
+fn sign_off(api: &Api, id: &str) {
+    let st = api.task_status(id).unwrap();
+    let q = st
+        .open_questions
+        .first()
+        .expect("the review gate asks the human");
+    api.question_answer(&q.id.to_string(), "на подпись").unwrap();
+}
+
 #[test]
 fn a_human_executed_state_is_refused_with_its_reason() {
     let (dir, api) = home();
@@ -157,8 +176,14 @@ fn a_human_executed_state_is_refused_with_its_reason() {
     .unwrap();
     assert_eq!(
         api.task_get(&id).unwrap().state,
+        TaskState::WaitingForInput,
+        "the chain stops on the REVIEW gate, not on the signature gate"
+    );
+    sign_off(&api, &id);
+    assert_eq!(
+        api.task_get(&id).unwrap().state,
         TaskState::Approval,
-        "the inline driver stopped at the human gate"
+        "the human's «на подпись» opens the signature gate"
     );
     let ack = dir.path().join("ack");
     let out = api
@@ -409,7 +434,9 @@ fn signing_the_gate_from_the_window_starts_the_implementation_itself() {
         reason: None,
     })
     .unwrap(); // -> REVIEW (launch 2)
-    api.task_review(&id, Verdict::Approved, None).unwrap(); // -> APPROVAL
+    api.task_review(&id, Verdict::Approved, None).unwrap(); // -> гейт круга
+    assert_eq!(api.task_get(&id).unwrap().state, TaskState::WaitingForInput);
+    sign_off(&api, &id);
     assert_eq!(api.task_get(&id).unwrap().state, TaskState::Approval);
 
     // Forget the earlier launches; only the SIGNATURE may write here.
@@ -524,5 +551,148 @@ fn continue_refuses_a_run_that_left_no_session() {
     assert!(
         running.is_empty(),
         "a refused continue leaves no run behind: {running:?}"
+    );
+}
+
+/// One completed run of `role` with its measured spend — the history the
+/// expected cost of the NEXT run is read from.
+fn measured_run(store: &devai_store::Store, task_id: Id, role: &str, prompt: i64, completion: i64) {
+    let e = RoleExecution {
+        id: new_id(),
+        task_id,
+        role_slug: role.to_string(),
+        role_version: 1,
+        agent_name: Some("mock".into()),
+        status: ExecutionStatus::Running,
+        inputs: Vec::new(),
+        summary: None,
+        error: None,
+        started_at: Utc::now(),
+        finished_at: None,
+        workspace_revision: None,
+        attempt: 1,
+        parent_execution: None,
+        failure_class: None,
+        owner_pid: None,
+        owner_host: None,
+        owner_process_start: None,
+        bundle: None,
+        run_id: Some(new_id()),
+    };
+    store.start_execution(&e).unwrap();
+    store
+        .finish_execution(&e, ExecutionStatus::Completed, None, None, Utc::now())
+        .unwrap();
+    store
+        .record_execution_usage(&devai_store::UsageRecord {
+            execution_id: e.id,
+            task_id,
+            role_slug: role.to_string(),
+            run_id: None,
+            provider: Some("hermes".into()),
+            model: Some("m".into()),
+            prompt_tokens: Some(prompt),
+            completion_tokens: Some(completion),
+            total_tokens: Some(prompt + completion),
+            duration_ms: Some(5),
+            cost_usd: None,
+            measured: true,
+            unknown_reason: None,
+        })
+        .unwrap();
+}
+
+/// REQ-USG-05/06 — the defect this fixes: a launch refused on the RUN budget
+/// must leave the human ONE blocking question. The run used to be refused and
+/// the task simply stood still; now the supervisor's own admission gate parks
+/// it on the stage it stood on, and the question («поднять до N» /
+/// «остановиться») sits in the task's own feed. Whoever asked for the run
+/// reaches this gate, so no initiator can leave a task standing still.
+#[test]
+fn a_launch_refused_on_the_run_budget_asks_one_question() {
+    let (dir, api) = home();
+    // The handle reads THIS home's config tree, so the budget below lands on
+    // the next read whatever `DEVAI_CONFIG` the host exports.
+    let api = api.with_config_dir(dir.path().join("config"));
+    let id = task(&api, "run budget door");
+    api.task_start(&id).unwrap();
+    api.statement_approve_for_tests(&id).unwrap(); // DRAFT -> ANALYSIS
+
+    let store = devai_store::Store::open(dir.path()).unwrap();
+    let t = store.resolve_task(&id).unwrap();
+    // The pair's history: the next run of this role costs ~1000 tokens.
+    measured_run(&store, t.id, "requirements-analyst", 900, 100);
+    // The declared run budget cannot pay for it.
+    std::fs::create_dir_all(dir.path().join("config/workflow")).unwrap();
+    std::fs::write(
+        dir.path().join("config/workflow/usage.yaml"),
+        "usage:\n  budgets:\n    run: 500\n    task: 50000000\n    day: 0\n",
+    )
+    .unwrap();
+
+    let ack = dir.path().join("ack");
+    let refused = api
+        .task_run_supervised(&SupervisedRunReq {
+            task_id: id.clone(),
+            agent: "mock".into(),
+            workspace: None,
+            force_reaudit: false,
+            run_id: new_id().to_string(),
+            ack: ack.clone(),
+            resume: None,
+        })
+        .unwrap();
+    assert!(refused.is_none(), "the run is refused before any row");
+    let ack = ack_text(&ack);
+    assert!(ack.starts_with("refused "), "the handshake: {ack:?}");
+    assert!(
+        ack.contains("бюджет прогона"),
+        "the refusal names the level that ran out: {ack:?}"
+    );
+    let rows = store.list_executions(Some(t.id)).unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the only row is the measured history run — no new execution was opened"
+    );
+    assert!(
+        rows.iter().all(|e| e.status != ExecutionStatus::Running),
+        "nothing was left RUNNING by the refused launch"
+    );
+
+    // The human is asked ONCE, in the task's own feed, and the task is parked
+    // on the stage it stood on — the stage «поднять до N» returns to.
+    let questions = store.list_questions(t.id).unwrap();
+    assert_eq!(questions.len(), 1, "one question per exhaustion fact");
+    assert_eq!(questions[0].status, QuestionStatus::Open);
+    assert!(questions[0].blocking, "the task waits for the answer");
+    assert!(
+        questions[0]
+            .options
+            .contains(&"поднять до 1000".to_string()),
+        "the raise is the cost of the refused run: {:?}",
+        questions[0].options
+    );
+    assert!(
+        questions[0].options.iter().any(|o| o == "остановиться"),
+        "{:?}",
+        questions[0].options
+    );
+    // One language for one fact: the refusal that ASKED is not also reported as
+    // a failed launch (the defect: «launch_failed» with no question to answer).
+    assert!(
+        store
+            .events(t.id, None)
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != event_kind::EXECUTION_LAUNCH_FAILED),
+        "a refusal that parked the task is not spoken of as a failed launch"
+    );
+    let parked = store.get_task(&id).unwrap();
+    assert_eq!(parked.state, TaskState::WaitingForInput);
+    assert_eq!(
+        parked.return_state,
+        Some(TaskState::Analysis),
+        "the stage it was stopped on is remembered"
     );
 }

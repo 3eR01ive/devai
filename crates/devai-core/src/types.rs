@@ -1849,6 +1849,17 @@ pub mod decision_kind {
     /// verbatim and the class it resolved. It is NOT a rework_merge: the work
     /// was already accepted, only its placement was decided.
     pub const MERGE_CASE_RESOLVED: &str = "merge_case_resolved";
+    /// Ответ человека на ГЕЙТ КРУГА «анализ ↔ проверка»: «вернуть в анализ …»
+    /// (с номерами выбранных пунктов отчёта) или «на подпись». `payload`
+    /// называет выбор, номера пунктов, номер круга и числа отчёта; `rationale`
+    /// хранит ответ дословно. Именно `payload.selected` — то, что уезжает на
+    /// вход аналитика следующим кругом (доставка контекста читает факт один
+    /// раз у продюсера, а не выводит его заново).
+    pub const REVIEW_CYCLE_SELECTION: &str = "review_cycle_selection";
+    /// Настройка задачи «мажорные тоже крутят круг»: решение с булевым флагом
+    /// в `payload` (по умолчанию её нет, и мажорные круг не открывают).
+    /// Хранится данными, чтобы политика читалась из журнала, а не из кода.
+    pub const REVIEW_CYCLE_POLICY: &str = "review_cycle_policy";
     /// Полный перечень видов решений — та же дисциплина, что у `event_kind::ALL`:
     /// читатель, который перечисляет виды (например отбор подписи), сверяется с
     /// ним, а не с собственной памятью.
@@ -1863,6 +1874,8 @@ pub mod decision_kind {
         ATTEMPT_LIMIT_ANSWER,
         USAGE_BUDGET,
         MERGE_CASE_RESOLVED,
+        REVIEW_CYCLE_SELECTION,
+        REVIEW_CYCLE_POLICY,
     ];
 }
 
@@ -1884,6 +1897,99 @@ pub mod attempt_limit_answer {
     pub fn parse(text: &str) -> Option<&'static str> {
         let asked = text.trim().to_lowercase();
         ALL.into_iter().find(|option| *option == asked)
+    }
+}
+
+/// The answer vocabulary of the REVIEW-CYCLE gate: the two options the human
+/// sees («вернуть в анализ» / «на подпись») and the reply syntax the answer
+/// path accepts. ONE dictionary — the question's stored `options`, the words
+/// the window recognises and the parser live here, so a rename cannot leave
+/// the human reading an option the platform no longer takes.
+///
+/// A return names the items of the review report it wants worked on, in the
+/// report's own order and numbered from 1 (`вернуть в анализ 1,3` — commas
+/// with or without spaces), or says «все» — every item. An empty list, a
+/// number outside the report or an unknown phrase is a TYPED refusal: the
+/// platform never guesses a selection.
+pub mod review_cycle_answer {
+    /// The two options a review-cycle question carries, in the order the
+    /// human reads them.
+    pub const BACK_TO_ANALYSIS: &str = "вернуть в анализ";
+    pub const SIGN_OFF: &str = "на подпись";
+    pub const ALL: [&str; 2] = [BACK_TO_ANALYSIS, SIGN_OFF];
+    /// The word that selects every item of the report.
+    pub const ALL_ITEMS: &str = "все";
+
+    /// What the human chose, typed.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Answer {
+        /// Take these report items back into analysis (1-based, ascending,
+        /// de-duplicated — report order).
+        BackToAnalysis(Vec<usize>),
+        /// Send the requirements to the signature gate.
+        SignOff,
+    }
+
+    /// The stored tokens, as the decision row records them.
+    pub fn word(answer: &Answer) -> &'static str {
+        match answer {
+            Answer::BackToAnalysis(_) => BACK_TO_ANALYSIS,
+            Answer::SignOff => SIGN_OFF,
+        }
+    }
+
+    /// The human's reply, parsed against the report it answers.
+    ///
+    /// `report_items` is the number of items in the report being decided, and
+    /// it is the ONLY bound a number is checked against: a number the report
+    /// does not have is refused with that number named, never clamped or
+    /// dropped. `Err` carries the refusal text a human reads — the allowed
+    /// forms plus what was wrong with this one.
+    pub fn parse(text: &str, report_items: usize) -> Result<Answer, String> {
+        let asked = text.trim().to_lowercase();
+        if asked == SIGN_OFF {
+            return Ok(Answer::SignOff);
+        }
+        let Some(rest) = asked.strip_prefix(BACK_TO_ANALYSIS) else {
+            return Err(format!(
+                "ответ `{}` не распознан; допустимые ответы: `{} 1,2,3` (номера пунктов отчёта, с 1), `{} {}`, `{}`",
+                text.trim(),
+                BACK_TO_ANALYSIS,
+                BACK_TO_ANALYSIS,
+                ALL_ITEMS,
+                SIGN_OFF
+            ));
+        };
+        let rest = rest.trim();
+        if rest == ALL_ITEMS {
+            return Ok(Answer::BackToAnalysis((1..=report_items).collect()));
+        }
+        if rest.is_empty() {
+            return Err(format!(
+                "ответ `{} …` назвал пустой список пунктов; допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+            ));
+        }
+        let mut picks: Vec<usize> = Vec::new();
+        for raw in rest.split(',') {
+            let raw = raw.trim();
+            let n: usize = raw.parse().map_err(|_| {
+                format!(
+                    "`{raw}` — не номер пункта отчёта; допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                    BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+                )
+            })?;
+            if n == 0 || n > report_items {
+                return Err(format!(
+                    "пункта {n} в отчёте нет (в отчёте пунктов: {report_items}); допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                    BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+                ));
+            }
+            picks.push(n);
+        }
+        picks.sort_unstable();
+        picks.dedup();
+        Ok(Answer::BackToAnalysis(picks))
     }
 }
 
@@ -1968,6 +2074,15 @@ pub mod event_kind {
     pub const REQUIREMENTS_PUBLISHED: &str = "requirements.published";
     pub const REQUIREMENTS_REVISED: &str = "requirements.revised";
     pub const REVIEW_RECORDED: &str = "review.recorded";
+    /// Платформа сама открыла следующий круг «анализ → проверка»: в отчёте
+    /// проверки оказались блокирующие замечания (или мажорные, когда это
+    /// включено настройкой задачи). Задача ушла в ANALYSIS, аналитик запускается
+    /// тем же циклом. Payload: номер круга, число замечаний/блокеров/мажоров,
+    /// выбранные человеком пункты (пусто на автокруге) и причина.
+    pub const REVIEW_CYCLE_STARTED: &str = "review.cycle_started";
+    /// Человек отправил требования на подпись: вердикт проверки сам этого не
+    /// делает. Payload: вопрос гейта круга и адреса перехода.
+    pub const REVIEW_SIGNED_OFF: &str = "review.signed_off";
     pub const REQUIREMENTS_APPROVED: &str = "requirements.approved";
     pub const REQUIREMENTS_REJECTED: &str = "requirements.rejected";
     pub const IMPLEMENTATION_REPORTED: &str = "implementation.reported";
@@ -2212,6 +2327,8 @@ pub mod event_kind {
         REQUIREMENTS_PUBLISHED,
         REQUIREMENTS_REVISED,
         REVIEW_RECORDED,
+        REVIEW_CYCLE_STARTED,
+        REVIEW_SIGNED_OFF,
         REQUIREMENTS_APPROVED,
         REQUIREMENTS_REJECTED,
         IMPLEMENTATION_REPORTED,
@@ -2426,6 +2543,15 @@ pub mod json_field {
     // the stored decision.
     pub const LIMIT: &str = "limit";
     pub const ANSWER: &str = "answer";
+    // Гейт круга «анализ ↔ проверка» (номер круга, замечания отчёта по весу,
+    // выбранные человеком пункты и настройка «мажорные тоже крутят круг»):
+    // один словарь на событие, вопрос, решение и доставку контекста.
+    pub const ROUND: &str = "round";
+    pub const FINDINGS: &str = "findings";
+    pub const BLOCKERS: &str = "blockers";
+    pub const MAJORS: &str = "majors";
+    pub const SELECTED: &str = "selected";
+    pub const MAJOR_TRIGGERS_CYCLE: &str = "major_triggers_cycle";
     /// The observation time of the failure itself.
     pub const AT: &str = "at";
     // The STOP surface (task 01a1ca39, REQ-PK-01/02/06): the brake token a
@@ -2546,6 +2672,12 @@ pub mod json_field {
         EXPECTED,
         LEVEL,
         TOKEN_BUDGET,
+        ROUND,
+        FINDINGS,
+        BLOCKERS,
+        MAJORS,
+        SELECTED,
+        MAJOR_TRIGGERS_CYCLE,
     ];
 }
 

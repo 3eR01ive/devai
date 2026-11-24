@@ -52,12 +52,63 @@ Then it finishes the parts a release archive cannot do by itself:
 
 Nothing is written outside `$HOME` and no sudo is used.
 
+### Settings vs platform base
+
+The config tree is layered, and the layers never mix:
+
+- `<area>/<file>.yaml` — **platform base**. It carries the version the build
+  expects; `devai upgrade` replaces it as a whole.
+- `<area>/<file>.local.yaml` — **your settings**. The loader reads it *after*
+  the base (last declaration wins), and no update ever touches it.
+
+Anything the window writes for you lands in the `.local.yaml` layer — budgets
+(`devai usage budget` writes `workflow/usage.local.yaml`) included. That is why
+an update can refresh the base without asking about your numbers.
+
+Model bundles (`models.yaml`) are a single-file catalogue by design: the file
+belongs to you, the platform never overwrites it.
+
+### Updating an existing home
+
+New binaries alone do not update the home: the platform declaration carries a
+version (`process.version`) and refuses to run a home written for another one.
+The installer chases the home itself after installing the binaries; the same
+step is available by hand:
+
+```sh
+devai upgrade --dry-run     # what would change (writes nothing)
+devai upgrade --apply       # platform declarations updated, your settings kept
+```
+
+Platform-owned declarations (the process and its companions) are replaced with
+the build's version. Your settings — budgets, evaluation profiles, roles,
+models — are **never** overwritten: when they differ, the build's copy is left
+next to them as `<file>.platform-new` for you to compare and merge.
+
+### Install from your own build
+
+Run from a checkout where `./build.sh` has already produced `bin/devai` and
+`bin/devai-ui`, and the installer takes **those** binaries — no network, no
+release download:
+
+```sh
+./build.sh
+./install.sh            # «ставлю из локальной сборки …» — сеть не нужна
+```
+
+The release tarball is still what happens when there is nothing to install
+locally (piping the script through `curl`, or a checkout without `bin/`).
+`--local` demands the local build and fails with a hint if it is missing;
+`--release` forces the download even when `bin/` is there.
+
 Flags (after `sh -s --` when piping):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/3eR01ive/devai/main/install.sh | sh -s -- --no-init
 ```
 
+- `--local` — install from `./bin` of this checkout (fails if absent)
+- `--release` — always download the release tarball
 - `--no-init` — do not create the home (run `devai init` yourself later)
 - `--no-desktop` — do not add the menu entry
 - `--add-path` — append the `PATH` line to your shell profile

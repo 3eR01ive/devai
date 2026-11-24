@@ -41,7 +41,10 @@ async function createTask() {
   createBusy.value = true;
   error.value = null;
   try {
-    const t = await api.taskNew(newTitle.value.trim(), newBody.value, newProject.value || null);
+    // `task.create` отвечает задачей И связями: id берём у задачи, иначе окно
+    // уходило на `task/undefined` (жалоба 18.11).
+    const created = await api.taskNew(newTitle.value.trim(), newBody.value, newProject.value || null);
+    const t = created.task;
     creating.value = false;
     await router.push(`/proto/task/${t.id}`);
   } catch (e) {

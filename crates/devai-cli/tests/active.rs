@@ -134,6 +134,16 @@ fn task_active_lifecycle_through_the_real_binary() {
         ],
     );
     devai(h, &["task", "review", &id_b, "--verdict", "approved"]);
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только его «на подпись» открывает гейт подписи.
+    let q = devai_json(h, &["question", "list", &id_b]);
+    let qid = q
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["status"] == "OPEN"))
+        .and_then(|x| x["id"].as_str())
+        .expect("the review gate asks the human")
+        .to_string();
+    devai(h, &["question", "answer", &qid, "--text", "на подпись"]);
     devai(h, &["task", "approve", &id_b]); // → IMPLEMENTATION
 
     // REQ-ACT-01: one command, RUNNING rows across ALL tasks, no caller

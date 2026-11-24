@@ -42,6 +42,14 @@ export interface Project {
   updated_at: string;
 }
 
+/** Ответ `task.create`: сама задача И зарегистрированные связи (REQ-DEP-07).
+ *  Различать их обязан клиент: id живёт в `task`, а не в ответе верхним уровнем
+ *  (иначе окно уходит на `task/undefined`). */
+export interface TaskCreated {
+  task: Task;
+  linked: TaskDependency[];
+}
+
 export interface Task {
   id: string;
   project_id: string | null;
@@ -166,6 +174,10 @@ export interface ExecTranscriptView {
   finished_at: string | null;
   stdout: string;
   stderr: string;
+  /** ВХОД прогона: промпт роли, включая раздел REWORK CONTEXT с замечаниями
+   *  предыдущего круга. Пусто — прогон шёл до того, как вход начали писать. */
+  prompt: string;
+  prompt_bytes: number;
   stdout_bytes: number;
   stderr_bytes: number;
   truncated: boolean;

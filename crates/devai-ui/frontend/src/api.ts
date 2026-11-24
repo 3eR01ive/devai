@@ -61,6 +61,7 @@ import type {
   MergePreviewView,
   MergePrepareView,
   MergeQueueView,
+  TaskCreated,
   UiError,
   WaitSnapshot,
   WorkflowEvent,
@@ -200,8 +201,16 @@ export const api = {
   tasksList: () => callOperation<Task[]>("task.list", {}),
   // Постановка задачи из окна — та же операция, что `devai task new`:
   // задача рождается в DRAFT, платформа владеет ею с рождения.
+  // Зависимости объявляются явно пустыми: форма входа их знает, и «я их не
+  // указал» должно означать «их нет», а не «поле забыли».
   taskNew: (title: string, description: string, project_id: string | null) =>
-    callOperation<Task>("task.create", { title, description, project_id }),
+    callOperation<TaskCreated>("task.create", {
+      title,
+      description,
+      project_id,
+      parent: [],
+      blocked_by: [],
+    }),
   // Запуск поставленной задачи: DRAFT → STATEMENT, тот же акт `task start`.
   taskStart: (id_prefix: string) =>
     writeThen("task.start", { id_prefix }, () =>

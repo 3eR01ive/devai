@@ -2147,11 +2147,25 @@ impl<'a> Engine<'a> {
                     .and_then(|v| v.as_str())
                     .and_then(|s| Verdict::parse(s).ok())
                     .unwrap_or(Verdict::NeedsRevision);
-                workflow::review_recorded(
+                // Решение о круге принимает ВЕС замечаний опубликованного
+                // отчёта, а не вердикт: блокер (или мажор при включённой
+                // настройке задачи) — платформа сама открывает следующий
+                // круг и запускает аналитика тем же ходом; блокеров нет —
+                // задача ждёт человека и получает ОДИН вопрос с двумя
+                // вариантами. В APPROVAL вердикт не ведёт никогда.
+                let findings = devai_core::review::parse_findings(&content)?;
+                let major_triggers_cycle =
+                    devai_core::review::major_triggers_cycle(&self.store.list_decisions(task.id)?);
+                let round = devai_core::review::next_round(&self.store.events(task.id, None)?);
+                workflow::review_finished(
                     &self.process,
                     task,
                     verdict,
                     out.summary.as_deref(),
+                    &findings,
+                    major_triggers_cycle,
+                    round,
+                    new_id(),
                     actor,
                     Utc::now(),
                 )?
@@ -2214,11 +2228,12 @@ impl<'a> Engine<'a> {
     /// no money spent. The numbers come from the store (the declared budgets
     /// and the historical average), never from the caller.
     ///
-    /// An exhausted TASK budget is a HUMAN GATE (REQ-USG-06): the task is
-    /// parked with ONE blocking question («поднять до N» / «остановиться»)
-    /// and the refusal is recorded as its own event. The day level refuses
-    /// new runs for the rest of the day without touching the task's state
-    /// (ratified OQ-1: already-started runs finish). The platform raises no
+    /// An exhausted budget is a HUMAN GATE (REQ-USG-06) at EVERY level: the
+    /// task is parked with ONE blocking question («поднять до N» /
+    /// «остановиться») naming the capacity that ran out — the run, the task or
+    /// the day — and the refusal is recorded as its own event. Whoever asked
+    /// for the run (a human command, a button, this chain's autostart) meets
+    /// the same gate, so no run is quietly refused. The platform raises no
     /// budget by itself, ever.
     fn budget_gate(&self, task: &Task, role: &str) -> RuntimeResult<Option<usage::BudgetRefusal>> {
         let Some(refusal) =

@@ -326,6 +326,11 @@ pub struct ExecTranscriptView {
     pub stderr: String,
     pub stdout_bytes: u64,
     pub stderr_bytes: u64,
+    /// ВХОД прогона — промпт, который получила роль (в том числе раздел
+    /// `REWORK CONTEXT` с замечаниями предыдущего круга). Пустая строка —
+    /// прогон шёл до того, как вход начали записывать; это сказано в `note`.
+    pub prompt: String,
+    pub prompt_bytes: u64,
     /// Показан только хвост (потолок чтения) — говорим прямо, а не молчим.
     pub truncated: bool,
     /// Почему потока нет / он обрезан. `None` = поток прочитан целиком.
@@ -598,6 +603,9 @@ impl Api {
             .join(e.id.to_string());
         let (stdout, stdout_bytes, so_cut) = tail_text(&dir.join("role_stdout.txt"));
         let (stderr, stderr_bytes, se_cut) = tail_text(&dir.join("role_stderr.txt"));
+        // Вход пишется с этой сборки; старые прогоны его не имеют — честно
+        // говорим это в `note`, а не делаем вид, что роль получила пустоту.
+        let (prompt, prompt_bytes, p_cut) = tail_text(&dir.join("prompt.txt"));
         let note = transcript_note(stdout_bytes, stderr_bytes, so_cut || se_cut);
         Ok(ExecTranscriptView {
             execution: e.id.to_string(),
@@ -609,9 +617,11 @@ impl Api {
             finished_at: e.finished_at.map(|t| t.to_rfc3339()),
             stdout,
             stderr,
+            prompt,
+            prompt_bytes,
             stdout_bytes,
             stderr_bytes,
-            truncated: so_cut || se_cut,
+            truncated: so_cut || se_cut || p_cut,
             note,
         })
     }

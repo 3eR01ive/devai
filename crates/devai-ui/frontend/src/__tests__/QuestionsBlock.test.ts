@@ -28,19 +28,50 @@ const ev = (payload: unknown): WorkflowEvent => ({
 });
 
 describe("QuestionsBlock", () => {
-  it("вопрос возврата ревью: два хода, каждый — слово человека", async () => {
+  it("гейт круга: выбор пунктов и две двери — в анализ или на подпись", async () => {
+    const findings = [
+      { sev: "blocker", ref: "REQ-1", text: "противоречие в признаке" },
+      { sev: "major", ref: "REQ-2", text: "не записано правило" },
+      { sev: "blocker", ref: "REQ-3", text: "приёмка не обеспечена" },
+    ];
     const w = mount(QuestionsBlock, {
-      props: { questions: [q()], events: [ev({ question_id: "q1", gate: "review-return" })] },
+      props: {
+        questions: [q({ options: ["вернуть в анализ", "на подпись"], context: "gate=review-cycle blockers=2" })],
+        events: [ev({ question_id: "q1", gate: "review-cycle" })],
+        findings,
+      },
     });
-    expect(w.find(".atext").text()).toContain("продолжаем круг или стоим");
-    const [go, stop] = w.findAll(".a");
-    expect(go.text()).toBe("Продолжить круг");
-    expect(stop.text()).toBe("Остановить");
 
-    await go.trigger("click");
-    expect(w.emitted("answer")![0]).toEqual([expect.objectContaining({ id: "q1" }), "продолжить"]);
-    await stop.trigger("click");
-    expect(w.emitted("answer")![1][1]).toBe("остановить");
+    // Все пункты видны, блокеры отмечены по умолчанию.
+    const boxes = w.findAll(".acycle-item input");
+    expect(boxes.length).toBe(3);
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true);
+    expect((boxes[1].element as HTMLInputElement).checked).toBe(false);
+    expect((boxes[2].element as HTMLInputElement).checked).toBe(true);
+
+    const [toAnalysis, toSign] = w.findAll(".a");
+    expect(toAnalysis.text()).toContain("вернуть в анализ");
+    expect(toSign.text()).toBe("на подпись");
+
+    // Блокеры (1 и 3) отмечены сразу; отмечаем мажорный — в ответ идут 1,2,3.
+    await boxes[1].setValue(true);
+    await toAnalysis.trigger("click");
+    expect(w.emitted("answer")![0][1]).toBe("вернуть в анализ 1,2,3");
+
+    await toSign.trigger("click");
+    expect(w.emitted("answer")![1][1]).toBe("на подпись");
+  });
+
+  it("гейт круга: три пункта не отмечены — в анализ уйдёт весь список", async () => {
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [q({ options: ["вернуть в анализ", "на подпись"] })],
+        events: [],
+        findings: [{ sev: "minor", ref: "REQ-9", text: "формулировка" }],
+      },
+    });
+    await w.findAll(".a")[0].trigger("click");
+    expect(w.emitted("answer")![0][1]).toBe("вернуть в анализ все");
   });
 
   it("обычный вопрос: свободный ответ, пустой не отправляется", async () => {

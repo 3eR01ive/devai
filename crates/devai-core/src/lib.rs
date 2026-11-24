@@ -9,6 +9,7 @@ pub mod error;
 pub mod graph;
 pub mod inbox;
 pub mod process;
+pub mod review;
 pub mod types;
 pub mod vocab;
 pub mod workflow;
@@ -22,6 +23,7 @@ pub use types::{
     DependencyKind, DependencyNode, EpicVertex, EventDraft, ExecutionStatus, Id, Project, Question,
     QuestionStatus, RoleDefinition, RoleExecution, Task, TaskDependency, TaskState, Timestamp,
     Verdict, WorkflowEvent, json_array, json_field, json_parse, json_string, new_id,
+    review_cycle_answer,
 };
 pub use workflow::{
     Mutation, allowed_ops, check_execution_allowed, effective_blockers, open_blockers,

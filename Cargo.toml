@@ -31,3 +31,19 @@ schemars = { version = "0.8", features = ["chrono", "uuid1"] }
 sha2 = "0.10"
 thiserror = "2"
 uuid = { version = "1", features = ["v5", "v7", "serde"] }
+
+# Debug builds carry full DWARF (`debug = 2` is the default) for the whole
+# dependency graph, which is what made target/ grow to ~80 GiB: the same type
+# and generic metadata is duplicated into every rlib, every loose .o and every
+# linked test binary. Keep backtraces usable (file/line for our own code), drop
+# the rest: our crates get line tables, dependencies get no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Tests inherit `dev`, so this covers `cargo test` and its binaries too; a
+# per-crate override is available if some crate ever needs full debug info:
+#   [profile.dev.package.devai-ui]
+#   debug = 2

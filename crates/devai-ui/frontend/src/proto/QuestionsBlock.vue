@@ -13,6 +13,9 @@ const props = defineProps<{
   busy?: string | null;
   /** Протокол проверки постановки: чек-лист и вопросы — поля, а не текст. */
   protocol?: StatementReview | null;
+  /** Пункты текущего отчёта проверки: из них человек выбирает, что поедет
+   *  в анализ. Вопрос «круг или подпись» без этого списка — вслепую. */
+  findings?: { sev: string; ref: string; text: string }[];
 }>();
 const emit = defineEmits<{ (e: "answer", q: Question, text: string): void }>();
 
@@ -52,6 +55,46 @@ function composeAnswers(p: StatementReview): string {
     .filter((x) => x.a.length)
     .map((x, k) => `${k + 1}) ${x.q}\nОтвет: ${x.a}`)
     .join("\n\n");
+}
+
+/** Гейт круга: варианты вопроса — «вернуть в анализ» и «на подпись».
+ *  Признак читаем по объявленным вариантам, а не по тексту вопроса. */
+function isCycleGate(q: Question): boolean {
+  const opts = (q.options ?? []).map((o) => o.trim().toLowerCase());
+  return opts.some((o) => o.includes("на подпись")) && opts.some((o) => o.includes("в анализ"));
+}
+
+/** Отмеченные пункты по каждому вопросу: по умолчанию — все блокеры. */
+const picks = ref<Record<string, number[]>>({});
+function picked(qid: string): number[] {
+  return picks.value[qid] ?? defaultPicks();
+}
+function defaultPicks(): number[] {
+  return (props.findings ?? [])
+    .map((f, i) => (/^blocker$/i.test(f.sev) ? i + 1 : 0))
+    .filter((n) => n > 0);
+}
+watch(
+  () => props.findings,
+  () => {
+    // Список пунктов пришёл позже вопроса — догоняем умолчание один раз.
+    for (const q of open.value) {
+      if (isCycleGate(q) && picks.value[q.id] === undefined) {
+        picks.value = { ...picks.value, [q.id]: defaultPicks() };
+      }
+    }
+  },
+  { immediate: true, deep: true },
+);
+function togglePick(qid: string, n: number) {
+  const cur = picked(qid);
+  const next = cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n].sort((a, b) => a - b);
+  picks.value = { ...picks.value, [qid]: next };
+}
+/** Ответ платформе: номера пунктов в её же нумерации отчёта. */
+function sendCycle(q: Question) {
+  const sel = picked(q.id);
+  emit("answer", q, `вернуть в анализ ${sel.length ? sel.join(",") : "все"}`);
 }
 
 function sendProtocol(q: Question) {
@@ -108,11 +151,44 @@ function send(q: Question, text: string) {
         </span>
       </div>
 
-      <!-- вопрос гейта «ревью вернуло спеку»: два хода, оба — слово человека -->
-      <div v-else-if="gate(q.id) === GATE_REVIEW_RETURN" class="abtns">
-        <button class="a go" :disabled="busy === q.id" @click="send(q, 'продолжить')">Продолжить круг</button>
-        <button class="a no" :disabled="busy === q.id" @click="send(q, 'остановить')">Остановить</button>
-        <span class="ahint">продолжить — спека уйдёт аналитику; остановить — дело останется у тебя</span>
+      <!-- ГЕЙТ КРУГА: человек выбирает, КАКИЕ пункты ревью поедут в анализ,
+           и только он решает отправить на подпись. Дверей ровно две. -->
+      <div v-else-if="isCycleGate(q)" class="acycle">
+        <div class="acycle-list">
+          <label
+            v-for="(f, k) in (props.findings ?? [])"
+            :key="k"
+            class="acycle-item"
+            :class="{ on: picked(q.id).includes(k + 1) }"
+          >
+            <input
+              type="checkbox"
+              :checked="picked(q.id).includes(k + 1)"
+              @change="togglePick(q.id, k + 1)"
+            />
+            <span class="acycle-n">{{ k + 1 }}</span>
+            <span v-if="f.sev" class="acycle-sev" :class="{ bad: !/minor|info/i.test(f.sev) }">{{ f.sev }}</span>
+            <span v-if="f.ref" class="acycle-ref">{{ f.ref }}</span>
+            <span class="acycle-text">{{ f.text }}</span>
+          </label>
+          <div v-if="!(props.findings ?? []).length" class="ahint">
+            пунктов в отчёте нет — возврат в анализ пойдёт без выбранных замечаний
+          </div>
+        </div>
+        <div class="abtns">
+          <button
+            class="a go"
+            :disabled="busy === q.id"
+            :title="'в анализ уйдут: ' + (picked(q.id).join(', ') || 'без пунктов')"
+            @click="sendCycle(q)"
+          >
+            вернуть в анализ{{ picked(q.id).length ? ' · ' + picked(q.id).length : '' }}
+          </button>
+          <button class="a no" :disabled="busy === q.id" @click="send(q, 'на подпись')">
+            на подпись
+          </button>
+          <span class="ahint">никто не нажат — задача просто стоит и ждёт тебя</span>
+        </div>
       </div>
 
       <!-- протокол: свой ответ на КАЖДЫЙ вопрос, отправка одним актом -->

@@ -107,6 +107,7 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
         // the API (no consumer-side Store) yet never an operation of the
         // registry.
         Cmd::Init { config } => init(ctx, config.as_deref(), json),
+        Cmd::Upgrade { apply } => upgrade(ctx, apply),
         Cmd::Project(c) => project(ctx, c, json),
         Cmd::Profile(c) => profile(ctx, c, json),
         Cmd::Task(c) => task(ctx, c, json),
@@ -383,6 +384,40 @@ fn openapi(write: bool) -> Result<()> {
 // init
 // ---------------------------------------------------------------------------
 
+/// Свести дерево дома с тем, что несёт сборка: платформенные декларации
+/// (процесс и его компаньоны) обновляются, настройки человека не перетираются.
+fn report_sync(ctx: &Ctx, home: &Path, apply: bool) -> Result<()> {
+    let _ = home;
+    let r = ctx.bootstrap_api()?.sync_platform_config(apply)?;
+    let verb = if apply { "обновлено" } else { "будет обновлено" };
+    if !r.written.is_empty() {
+        outln!("{} ({}): {}", verb, r.written.len(), r.written.join(", "));
+    }
+    if !r.pending.is_empty() {
+        // Это не проблема, а норма: файлы принадлежат человеку, обновление их
+        // не касается. Рядом лежит вариант сборки — сравнить, если захочется.
+        outln!(
+            "ваши настройки (обновление их не трогает): {}",
+            r.pending.join(", ")
+        );
+    }
+    if r.written.is_empty() && r.pending.is_empty() {
+        outln!("конфигурация дома совпадает со сборкой");
+    }
+    Ok(())
+}
+
+/// `devai upgrade [--apply]` — тот же свод, что делает `init`, но отдельным
+/// явным шагом: сначала посмотреть, потом применить.
+fn upgrade(ctx: &Ctx, apply: bool) -> Result<()> {
+    let home = ctx.home_dir();
+    outln!("дом: {}", home.display());
+    if !apply {
+        outln!("режим просмотра: ничего не пишется (добавьте --apply, чтобы применить)");
+    }
+    report_sync(ctx, &home.join("config"), apply)
+}
+
 fn init(ctx: &Ctx, config_dir: Option<&Path>, json: bool) -> Result<()> {
     // The bootstrap pair (ratified OQ-10) is the ONE thing that runs BEFORE a
     // server can exist: initialising the home is what creates the store the
@@ -407,6 +442,9 @@ fn init(ctx: &Ctx, config_dir: Option<&Path>, json: bool) -> Result<()> {
     } else {
         outln!("devai home: {}", api.home().display());
         outln!("config tree: {}", cfg_path.display());
+        // Софт мог обновиться: дом догоняем ЗДЕСЬ, а не молчаливым падением
+        // «process.version N is not supported by this build».
+        report_sync(ctx, &cfg_path, true)?;
         if seeded > 0 {
             outln!("seeded/updated {seeded} role version(s) from config");
             outln!(

@@ -578,6 +578,26 @@ impl Api {
     }
 
     /// Current state plus the operations the platform permits next.
+    /// Операции задачи с поправкой на ФАКТ открытого вопроса. `WAITING_FOR_INPUT`
+    /// без вопроса — это тупик: карточка говорит «ждёт ответа», а ответить нечем
+    /// (жалобы 17.11 и 18.11). Такой холд обязан называть выход: вернуть в
+    /// работу или отменить.
+    fn escape_allowed(&self, process: &devai_core::process::Process, t: &Task) -> ApiResult<Vec<String>> {
+        let ops = workflow::allowed_ops(process, t);
+        if t.state != TaskState::WaitingForInput {
+            return Ok(ops);
+        }
+        let open = self
+            .store
+            .list_questions(t.id)?
+            .into_iter()
+            .any(|q| q.status == devai_core::types::QuestionStatus::Open);
+        if open {
+            return Ok(ops);
+        }
+        Ok(vec!["resume".to_string(), "rewind".to_string(), "cancel".to_string()])
+    }
+
     pub fn task_status(&self, id_prefix: &str) -> ApiResult<StatusView> {
         let t = self.store.resolve_task(id_prefix)?;
         // ONE declaration load per status read: the allowed role-execution
@@ -586,7 +606,7 @@ impl Api {
         let process = self.process_policy()?;
         // allowed_ops depends only on the task row and the declaration —
         // computed before the row moves into the view (no re-derivation).
-        let ops: Vec<String> = workflow::allowed_ops(&process, &t);
+        let ops: Vec<String> = self.escape_allowed(&process, &t)?;
         let artifacts = self.store.artifacts(t.id)?;
         let questions = self.store.list_questions(t.id)?;
         // ONE execution load per status read: гейт качества, срез живости и
@@ -694,7 +714,7 @@ impl Api {
             snapshot_at: now,
             pipeline: pipeline_view(&t),
             graph: self.progress_graph(&t, &facts)?,
-            allowed_operations: workflow::allowed_ops(&facts.process, &t),
+            allowed_operations: self.escape_allowed(&facts.process, &t)?,
             running_executions: running_views(&facts.executions, now),
             convergence,
             attempt_limit,

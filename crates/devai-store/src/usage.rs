@@ -21,12 +21,24 @@
 
 use chrono::{DateTime, Utc};
 use devai_core::types::{Decision, Id, Timestamp, decision_kind};
+use devai_core::workflow::budget_level;
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::rows;
 use crate::{Store, StoreResult};
+
+/// WHICH capacity a stored token-budget decision raised. A row written before
+/// the level travelled with the decision was always a TASK raise — that is the
+/// only raise the platform used to offer, so a missing key reads as `task`,
+/// never as «raise everything».
+fn decision_budget_level(d: &Decision) -> &str {
+    d.payload
+        .get(devai_core::types::json_field::LEVEL)
+        .and_then(|v| v.as_str())
+        .unwrap_or(budget_level::TASK)
+}
 
 /// One stored spend row of one execution.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
@@ -370,9 +382,67 @@ impl Store {
     /// The ABSOLUTE task budget a human last raised this task to, from the
     /// stored decision rows (REQ-USG-06 AC3/AC4). `None` = the config value
     /// stands: the platform never raises a budget by itself.
+    ///
+    /// Only a TASK-level decision counts here: a raise of the RUN budget or of
+    /// the DAY budget is a different capacity and must never be read as «the
+    /// task may spend more».
     pub fn usage_budget_raise(&self, task_id: Id) -> StoreResult<Option<(u64, Decision)>> {
-        let decisions = self.list_decisions(task_id)?;
-        Ok(decisions
+        Ok(self
+            .usage_budget_raises(task_id)?
+            .into_iter()
+            .filter(|(_, d)| decision_budget_level(d) == budget_level::TASK)
+            .max_by_key(|(_, d)| d.created_at))
+    }
+
+    /// The ABSOLUTE limit a human last raised the budget of THIS LEVEL to on
+    /// this task (`run` / `task` / `day`), from the stored decision rows
+    /// (REQ-USG-06 AC3/AC4). `None` = the config value stands.
+    pub fn usage_budget_raise_for_level(
+        &self,
+        task_id: Id,
+        level: &str,
+    ) -> StoreResult<Option<(u64, Decision)>> {
+        Ok(self
+            .usage_budget_raises(task_id)?
+            .into_iter()
+            .filter(|(_, d)| decision_budget_level(d) == level)
+            .max_by_key(|(_, d)| d.created_at))
+    }
+
+    /// The ABSOLUTE limit a human last raised the budget of ONE LEVEL to
+    /// anywhere in this home. The DAY budget is one shared capacity — every
+    /// task's gate reads the same raised day limit, so the reader cannot be
+    /// scoped to the task that happened to be refused when the human answered.
+    pub fn usage_budget_raise_any(&self, level: &str) -> StoreResult<Option<(u64, Decision)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,task_id,kind,verdict,actor,rationale,refs,created_at,payload \
+             FROM decisions WHERE kind=?1 ORDER BY created_at",
+        )?;
+        let mut rows = stmt.query(params![decision_kind::USAGE_BUDGET])?;
+        let mut out: Vec<(u64, Decision)> = Vec::new();
+        while let Some(r) = rows.next()? {
+            let d = rows::decision_from_row(r)?;
+            if d.verdict != devai_core::types::Verdict::Approved
+                || decision_budget_level(&d) != level
+            {
+                continue;
+            }
+            if let Some(amount) = d
+                .payload
+                .get(devai_core::types::json_field::TOKEN_BUDGET)
+                .and_then(|v| v.as_u64())
+            {
+                out.push((amount, d));
+            }
+        }
+        Ok(out.into_iter().max_by_key(|(_, d)| d.created_at))
+    }
+
+    /// Every APPROVED token-budget raise of one task, with its amount — the
+    /// raw rows both readers above filter by LEVEL.
+    fn usage_budget_raises(&self, task_id: Id) -> StoreResult<Vec<(u64, Decision)>> {
+        Ok(self
+            .list_decisions(task_id)?
             .into_iter()
             .filter(|d| {
                 d.kind == decision_kind::USAGE_BUDGET
@@ -385,7 +455,7 @@ impl Store {
                     .and_then(|v| v.as_u64());
                 amount.map(|n| (n, d))
             })
-            .max_by_key(|(_, d)| d.created_at))
+            .collect())
     }
 
     /// The runs of one task that FAILED while the provider said «квота

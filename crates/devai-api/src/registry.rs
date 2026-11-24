@@ -192,7 +192,10 @@ pub struct OpDescriptor {
 /// печатают. Плюс `MergePreviewView.preview_head_error`: нечитаемая точка
 /// подготовленного дерева едет фактом, а не «—». Потребители старых полей не
 /// сломаны — поля добавлены.
-pub const SURFACE_VERSION: &str = "api-surface@24";
+/// `@25` — ВХОД ПРОГОНА: `exec.transcript` отдаёт промпт, с которым роль
+/// стартовала (`prompt`, `prompt_bytes`), вместе с потоками. Без входа нельзя
+/// ни увидеть, на что роль отвечала, ни сверить её отчёт с заданием (19.11).
+pub const SURFACE_VERSION: &str = "api-surface@25";
 
 /// The published registry as ONE machine-readable artifact: the surface
 /// version beside the full operation table. `devai api registry --json`
@@ -387,10 +390,10 @@ mod tests {
         // sign/apply/answer), человеческие подпись и вливание остаются
         // дверями человека.
         // @24 (rework mt/dry): те же операции, но человеческие слова и
-        // нечитаемая точка подготовленного дерева приходят ПОЛЯМИ ответа —
-        // окно и консоль перестали держать свои копии словаря (они уже
-        // разошлись: «готовится» против «готова»).
-        assert_eq!(SURFACE_VERSION, "api-surface@24");
+        // нечитаемая точка подготовленного дерева приходят ПОЛЯМИ ответа.
+        // @25: чтение прогона отдаёт ВХОД (промпт роли) — без него не видно,
+        // на что роль отвечала (19.11).
+        assert_eq!(SURFACE_VERSION, "api-surface@25");
         assert!(
             operations().iter().any(|o| o.name == "task.unreturn"),
             "@22 must publish task.unreturn: без него возврат — билет в один конец"

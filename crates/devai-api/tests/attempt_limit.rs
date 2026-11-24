@@ -412,7 +412,17 @@ fn four_attempts_are_admitted_and_a_human_gate_carries_no_counter() {
         })
         .unwrap();
     let report = out.expect("the fifth launch is admitted");
-    assert_eq!(report.gate, devai_runtime::Gate::WaitingApproval);
+    // Цепочка останавливается на гейте КРУГА: подпись открывает человек, и
+    // счётчик попыток к этому гейту отношения не имеет.
+    assert_eq!(
+        report.gate,
+        devai_runtime::Gate::Hold(TaskState::WaitingForInput),
+        "the chain ends on the review gate"
+    );
+    // Человек отправляет на подпись — тогда гейт подписи и его отсутствие
+    // счётчика попыток и проверяем.
+    let gate_q = api.task_status(&id).unwrap().open_questions.remove(0);
+    api.question_answer(&gate_q.id.to_string(), "на подпись").unwrap();
     let status = api.task_status(&id).unwrap();
     assert_eq!(status.task.state, TaskState::Approval);
     assert!(

@@ -35,7 +35,12 @@ use crate::types::TaskState;
 /// туда — отменённое дело можно продолжить, а не только начать заново.
 /// 7: человек может пройти путь заново с названной стадии (`rewind`); правка
 /// постановки — частный случай (rewind в STATEMENT).
-pub const SUPPORTED_PROCESS_VERSION: u32 = 8;
+/// 9: вердикт проверки больше не ведёт в подпись. Отказ проверки
+/// (`review_rejected`) уводит требования в АНАЛИЗ и означает круг, который
+/// платформа открывает сама по весу замечаний; подпись (`APPROVAL`) — только
+/// человеческий акт. Условие `review_finished` снято: вердикт стал фактом
+/// журнала, а не адресом перехода.
+pub const SUPPORTED_PROCESS_VERSION: u32 = 9;
 
 /// The special transition address: «the remembered working stage» of a hold
 /// (`return_state`), not a fixed state name. Spelled once.
@@ -69,9 +74,9 @@ pub mod process_condition {
     pub const STATEMENT_APPROVED: &str = "statement_approved";
     /// A requirements version was published (role publication or `revise`).
     pub const SPEC_PUBLISHED: &str = "spec_published";
-    /// The reviewer finished its report with a go verdict.
-    pub const REVIEW_FINISHED: &str = "review_finished";
-    /// The reviewer sent the requirements back for rework.
+    /// Проверка вернула требования в доработку: следующий круг «анализ →
+    /// проверка». Адрес — АНАЛИЗ; кто открывает круг (платформа по весу
+    /// замечаний или человек своим ответом) решает команда, имя ребра одно.
     pub const REVIEW_REJECTED: &str = "review_rejected";
     /// The operator signed the requirements gate.
     pub const HUMAN_APPROVED: &str = "human_approved";
@@ -121,7 +126,6 @@ pub mod process_condition {
         HUMAN_START,
         STATEMENT_APPROVED,
         SPEC_PUBLISHED,
-        REVIEW_FINISHED,
         REVIEW_REJECTED,
         HUMAN_APPROVED,
         HUMAN_REJECTED,
@@ -145,7 +149,6 @@ pub mod process_condition {
     pub const ROLE_FINISHES: &[&str] = &[
         STATEMENT_APPROVED,
         SPEC_PUBLISHED,
-        REVIEW_FINISHED,
         IMPLEMENTATION_REPORTED,
     ];
     /// Names a role state MUST cover (REQ-AR-14): a role can always fail to

@@ -49,10 +49,16 @@ describe("ProtoTasks / новая задача", () => {
     expect(w.find(".p-create").attributes("disabled")).toBeUndefined();
   });
 
-  it("создание уходит в платформу и открывает карточку", async () => {
+  it("создание уходит в платформу и открывает карточку СОЗДАННОЙ задачи", async () => {
     mocks.tasksList.mockResolvedValue([]);
     mocks.projectsList.mockResolvedValue([]);
-    mocks.taskNew.mockResolvedValue({ id: "01a1ffff-0000-7000-8000-000000000001" });
+    // Форма ответа — как её объявляет платформа: задача внутри `task`, рядом
+    // зарегистрированные связи. Плоский `{id}` этот тест раньше пропускал, а
+    // окно уходило на `task/undefined` (жалоба 18.11).
+    mocks.taskNew.mockResolvedValue({
+      task: { id: "01a1ffff-0000-7000-8000-000000000001" },
+      linked: [],
+    });
 
     const w = mount(ProtoTasks, { global: { stubs: stub } });
     await flushPromises();

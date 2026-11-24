@@ -132,6 +132,30 @@ describe("ProtoTask / отказ запуска виден", () => {
 
     const html = w.html();
     expect(html).toContain("суточный бюджет исчерпан");
-    expect(html).toContain("править бюджеты");
+    // Отказ ПРО ДЕНЬГИ ведёт туда, где деньги меняют.
+    expect(html).toContain("поднять бюджет");
+  });
+
+  it("отказ не про бюджет не зовёт править цифры", async () => {
+    mocks.taskRun.mockResolvedValue({
+      outcome: "refused",
+      line: "запуск невозможен: state BLOCKED is executed by `none`, not by a role — nothing to launch",
+    });
+    const w = mount(ProtoTask, { global: { stubs: stub } });
+    await flushPromises();
+
+    const step = w.findAll(".p-vstep")[4];
+    if (!step.classes().includes("open")) await step.find(".p-vhead").trigger("click");
+    await flushPromises();
+    const run = w.findAll(".p-act.run");
+    expect(run.length).toBeGreaterThan(0);
+    await run[0].trigger("click");
+    await flushPromises();
+
+    const html = w.html();
+    expect(html).toContain("nothing to launch");
+    // Прецедент 18.11: ссылка на бюджеты в отказе об остановке уводила человека
+    // править цифры вместо того, чтобы снять остановку.
+    expect(html).not.toContain("поднять бюджет");
   });
 });

@@ -40,8 +40,14 @@
   triggers:
     - event: requirements.rejected
       rationale_field: rationale
+      # Человек вернул спеку — аналитик обязан видеть, ЗА ЧТО: текущий отчёт
+      # проверки целиком (замечания, включая мажорные) идёт к нему как данные.
+      # Без этого круг начинался «со слов человека» и замечания ревьюера
+      # оставались на другом экране (жалоба 19.11).
+      attach_review: true
     - event: review.recorded
       rationale_field: summary
       # `record-review` persists the reviewer's text as `summary` (OQ-2),
       # and only a NON-approved verdict is a rejection.
       only_if_verdict_not: APPROVED
+      attach_review: true

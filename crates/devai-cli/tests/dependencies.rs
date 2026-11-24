@@ -377,6 +377,7 @@ fn acceptance_gate_reads_the_graph_and_write_time_integrity_is_loud_via_cli() {
         ],
     );
     devai(h, &["task", "review", &e_id, "--verdict", "approved"]);
+    common::sign_off_if_asked(&h, &e_id);
     devai(h, &["task", "approve", &e_id]);
     let rep = write(
         h,

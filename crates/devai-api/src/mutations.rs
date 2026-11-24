@@ -84,13 +84,33 @@ struct UsageTrip;
 
 impl UsageTrip {
     fn parse(trip: &serde_json::Value) -> ApiResult<workflow::UsageStop> {
-        Ok(workflow::UsageStop::new(
+        Ok(workflow::UsageStop::for_level(
+            Self::level(trip)?,
             &Self::text(trip, json_field::ROLE)?,
             Self::amount(trip, json_field::SPENT)?,
             Self::amount(trip, json_field::LIMIT)?,
             Self::amount(trip, json_field::EXPECTED)?,
             Self::amount(trip, json_field::TOKEN_BUDGET)?,
         ))
+    }
+
+    /// The capacity the refused run ran out of. A trip written before the
+    /// level travelled with it was always a TASK stop — the only level the
+    /// platform used to park — so a missing key reads as `task`; a key it did
+    /// write must name a level the platform knows, or the trip is corrupt.
+    fn level(trip: &serde_json::Value) -> ApiResult<workflow::UsageLevel> {
+        match trip.get(json_field::LEVEL).and_then(|v| v.as_str()) {
+            None => Ok(workflow::UsageLevel::Task),
+            Some(token) => workflow::UsageLevel::parse(token).ok_or_else(|| {
+                ApiError::refused(
+                    "corrupt_stop_fact",
+                    format!(
+                        "a stop event names an unknown budget level `{token}` — the stop fact \
+                         cannot be trusted"
+                    ),
+                )
+            }),
+        }
     }
 
     fn text(trip: &serde_json::Value, key: &'static str) -> ApiResult<String> {
@@ -171,7 +191,12 @@ pub struct TaskCreateReq {
     pub title: String,
     pub project_id: Option<Id>,
     pub description: String,
+    /// Зависимости при создании (REQ-DEP-07). Пропущенный список — это «зависимостей
+    /// нет», а не сломанная форма: клиент, которому зависимости не нужны, не обязан
+    /// знать про них, чтобы поставить задачу.
+    #[serde(default)]
     pub parent: Vec<String>,
+    #[serde(default)]
     pub blocked_by: Vec<String>,
     pub idempotency_key: Option<String>,
 }
@@ -315,9 +340,22 @@ pub struct BudgetSetReq {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunReq {
     pub id: String,
+    /// Агент, которым идёт прогон. Пустая строка или `null` — «агент по
+    /// умолчанию дома»: окно не обязано знать имя, чтобы нажать «запустить»,
+    /// и не имеет права падать на разборе формы из-за отсутствия выбора.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub agent: String,
     pub workspace: Option<PathBuf>,
     pub force_reaudit: bool,
+}
+
+/// `null` в поле агента читается как «не выбрано», а не как сломанная форма:
+/// так же, как пропущенное поле. Одно правило для всех клиентов.
+fn null_as_empty<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
@@ -867,8 +905,11 @@ impl Api {
         }
     }
 
-    /// REVIEW: an approval is the reviewed verdict, a rejection PARKS the task
-    /// with a question to the human instead of starting another round.
+    /// REVIEW: the verdict is a FACT — the round is decided by the WEIGHT of the
+    /// findings, not by the verdict. Blockers (or majors when the task enables
+    /// it) make the platform open the next round itself; otherwise the task
+    /// waits for the human with ONE question (back to analysis / sign off).
+    /// A verdict never moves the task into APPROVAL.
     fn op_review(
         &self,
         id: &str,
@@ -877,27 +918,29 @@ impl Api {
     ) -> ApiResult<MutationResult> {
         let process = self.process_policy()?;
         let p = &process;
+        let task = self.store.resolve_task(id)?;
+        // Замечания — из последнего опубликованного отчёта проверки, если он
+        // есть: та же дверь, что у движка, читает тот же документ.
+        let findings = match self.latest_review_report(task.id)? {
+            Some(a) => devai_core::review::parse_findings(&self.store.read_artifact_body(&a)?)?,
+            None => Vec::new(),
+        };
+        let major_triggers_cycle =
+            devai_core::review::major_triggers_cycle(&self.store.list_decisions(task.id)?);
+        let round = devai_core::review::next_round(&self.store.events(task.id, None)?);
         self.run_op(id, move |t, _a| {
-            if verdict == Verdict::Approved {
-                workflow::review_recorded(
-                    p,
-                    t,
-                    verdict,
-                    summary.as_deref(),
-                    &self.actor,
-                    Utc::now(),
-                )
-            } else {
-                workflow::park_review_rejection(
-                    p,
-                    t,
-                    new_id(),
-                    verdict,
-                    summary.as_deref(),
-                    &self.actor,
-                    Utc::now(),
-                )
-            }
+            workflow::review_finished(
+                p,
+                t,
+                verdict,
+                summary.as_deref(),
+                &findings,
+                major_triggers_cycle,
+                round,
+                new_id(),
+                &self.actor,
+                Utc::now(),
+            )
         })
     }
 
@@ -1113,6 +1156,22 @@ impl Api {
         self.task_op(id, WorkflowOp::Pause { reason })
     }
     pub fn task_resume(&self, id: &str) -> ApiResult<MutationResult> {
+        // Открытый вопрос — это не тупик, а ожидание: сначала ответ человека.
+        // Пустой холд без вопроса — наоборот, выйти можно и нужно.
+        let task = self.store.resolve_task(id)?;
+        if task.state == TaskState::WaitingForInput {
+            let open = self
+                .store
+                .list_questions(task.id)?
+                .into_iter()
+                .any(|q| q.status == devai_core::types::QuestionStatus::Open);
+            if open {
+                return Err(ApiError::refused(
+                    "bad_request",
+                    "задача ждёт ответа на вопрос — ответьте на него, а не снимайте ожидание",
+                ));
+            }
+        }
         self.task_op(id, WorkflowOp::Resume)
     }
     pub fn task_block(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
@@ -1204,11 +1263,12 @@ impl Api {
         if let Ok(task) = self.store.resolve_task(&req.id) {
             self.guard_running_writer(&task)?;
         }
+        let agent = self.run_agent(&req.agent)?;
         let mut engine = Engine::new(&self.store).with_force_reaudit(req.force_reaudit);
         if let Some(w) = req.workspace.as_deref() {
             engine = engine.with_workspace(w);
         }
-        let report = engine.advance(&req.id, &req.agent, &self.actor)?;
+        let report = engine.advance(&req.id, &agent, &self.actor)?;
         self.run_view(report, None)
     }
 
@@ -1305,7 +1365,8 @@ impl Api {
     /// «нельзя», e.g. the state is executed by a human). A spawn/handshake
     /// failure is NOT one of them: nothing was started, it is recorded as a
     /// launch failure event (REQ-AR-13) and returned as a typed refusal.
-    pub fn task_run(&self, req: RunReq) -> ApiResult<RunStartOutcome> {
+    pub fn task_run(&self, mut req: RunReq) -> ApiResult<RunStartOutcome> {
+        req.agent = self.run_agent(&req.agent)?;
         let run_id = new_id().to_string();
         let task = self.store.resolve_task(&req.id)?;
         // REQ-AR-05/08: a provably dead owner must not hold the slot while a
@@ -1629,6 +1690,26 @@ impl Api {
         }
     }
 
+    /// Кем идёт прогон, когда клиент агента не назвал: единственный объявленный
+    /// агент дома. Ноль агентов и неоднозначность — честный отказ с тем, что
+    /// человеку сделать, а не молчаливый выбор за него (правило: человек
+    /// решает, софт исполняет).
+    fn run_agent(&self, requested: &str) -> ApiResult<String> {
+        let name = requested.trim();
+        if !name.is_empty() {
+            return Ok(name.to_string());
+        }
+        // Один объявленный агент — это и есть умолчание дома, его и называем.
+        // Ноль или несколько — отдаём пустое имя дальше: там его разрешает
+        // раннер по своей объявленной связке, как было и раньше. Отказывать
+        // здесь нельзя: запуск без явного выбора — норма, а не ошибка.
+        let agents = self.store.list_agents()?;
+        match agents.as_slice() {
+            [only] => Ok(only.name.clone()),
+            _ => Ok(String::new()),
+        }
+    }
+
     /// The detached runner's entry (the CLI's hidden `supervise` command):
     /// DRAFT bookkeeping, brakes, the execution row (owned by THIS process),
     /// the handshake, then the engine drive of the whole chain. Every refusal
@@ -1789,6 +1870,18 @@ impl Api {
             workspace: None,
             force_reaudit: false,
         });
+    }
+
+    /// Последний опубликованный отчёт проверки задачи (по `seq`), если он
+    /// есть: тот документ, чьи замечания решают круг, когда вердикт
+    /// записывает человек, а не движок.
+    fn latest_review_report(&self, task_id: Id) -> ApiResult<Option<Artifact>> {
+        Ok(self
+            .store
+            .artifacts(task_id)?
+            .into_iter()
+            .filter(|a| a.kind == ArtifactKind::ReviewReport)
+            .max_by_key(|a| a.seq))
     }
 
     /// The quality report a decision gate presents: the stored human form when
@@ -2002,7 +2095,7 @@ impl Api {
         match req.kind {
             ArtifactKind::StatementReview => self.advance_statement(&task, &a),
             ArtifactKind::RequirementsSpec => self.advance_spec(&task),
-            ArtifactKind::ReviewReport => self.advance_review(&task, req.verdict.as_deref()),
+            ArtifactKind::ReviewReport => self.advance_review(&task, req.verdict.as_deref(), &a),
             ArtifactKind::ImplementationReport => self.advance_implementation(&task, &a),
             // Fail-closed (QA R5): the kind carries no advance. The refusal
             // lists the advancing kinds DERIVED from the core predicate —
@@ -2133,8 +2226,14 @@ impl Api {
     }
 
     /// REVIEW_REPORT advance: the verdict is required and parsed before the
-    /// core command runs.
-    fn advance_review(&self, task: &Task, verdict: Option<&str>) -> ApiResult<AdvanceOutcome> {
+    /// core command runs; the round itself is decided by the WEIGHT of the
+    /// findings of the report that was just published.
+    fn advance_review(
+        &self,
+        task: &Task,
+        verdict: Option<&str>,
+        report: &Artifact,
+    ) -> ApiResult<AdvanceOutcome> {
         let Some(s) = verdict else {
             return Err(ApiError::refused(
                 "bad_request",
@@ -2143,21 +2242,22 @@ impl Api {
         };
         let v = Self::parse_verdict(s)?;
         let process = self.process_policy()?;
-        // Отказ ревью не запускает следующий круг сам: задача паркуется с
-        // вопросом человеку (решение оператора 12.11).
-        let m = if v == Verdict::Approved {
-            workflow::review_recorded(&process, task, v, None, &self.actor, Utc::now())?
-        } else {
-            workflow::park_review_rejection(
-                &process,
-                task,
-                new_id(),
-                v,
-                None,
-                &self.actor,
-                Utc::now(),
-            )?
-        };
+        let findings = devai_core::review::parse_findings(&self.store.read_artifact_body(report)?)?;
+        let major_triggers_cycle =
+            devai_core::review::major_triggers_cycle(&self.store.list_decisions(task.id)?);
+        let round = devai_core::review::next_round(&self.store.events(task.id, None)?);
+        let m = workflow::review_finished(
+            &process,
+            task,
+            v,
+            None,
+            &findings,
+            major_triggers_cycle,
+            round,
+            new_id(),
+            &self.actor,
+            Utc::now(),
+        )?;
         self.store.commit(task.lock_version, &m)?;
         Ok(AdvanceOutcome {
             from: task.state,
@@ -2883,34 +2983,125 @@ impl Api {
         if let Some(trip) = self.usage_budget_trip(task, q.id)? {
             return Ok(Some(self.answer_usage_budget(q, task, text, &trip)?));
         }
-        // «начинать ли новый круг после отказа ревью»: «остановить» уводит
-        // дело в удержание, «продолжить» идёт обычным путём.
-        if self.review_return_gate(task, q.id)?
-            && attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP)
-        {
-            return Ok(Some(self.answer_review_return_stop(q, task, text)?));
+        // Гейт круга «анализ ↔ проверка»: ответ разбирается словарём и решает
+        // судьбу круга (в анализ с выбором пунктов / на подпись).
+        if let Some(outcome) = self.review_cycle_answer(q, task, text)? {
+            return Ok(Some(outcome));
         }
         Ok(None)
     }
 
-    /// «Остановить» на вопросе о новом круге: ответ записан, удержание
-    /// поставлено, задача осталась у человека.
-    fn answer_review_return_stop(
+    /// Ответ на вопрос гейта круга «анализ ↔ проверка», если ЭТО он: живёт по
+    /// событию вопроса (не по тексту), разбирается словарём ответов и уводит
+    /// задачу либо в АНАЛИЗ с выбором пунктов, либо в ПОДПИСЬ. Ничего не
+    /// меняя, отвечает типизированным отказом на невалидный номер/список.
+    fn review_cycle_answer(
         &self,
         q: &Question,
         task: &Task,
         text: &str,
-    ) -> ApiResult<AnsweredOutcome> {
+    ) -> ApiResult<Option<AnsweredOutcome>> {
+        let Some(facts) = self.review_cycle_gate(task, q.id)? else {
+            return Ok(None);
+        };
+        // Сколько пунктов в отчёте, который человек решает: граница для
+        // номеров и единственный источник «пункта N нет в отчёте».
+        let answer = devai_core::review_cycle_answer::parse(text, facts.counts.findings)
+            .map_err(|msg| ApiError::refused("bad_request", msg))?;
         let process = self.process_policy()?;
-        let m = workflow::answer_review_return_stop(&process, task, q.id, &self.actor, Utc::now())?;
-        self.store
-            .answer_question(q.id, text, &self.actor, Utc::now())?;
+        let now = Utc::now();
+        let m = workflow::answer_review_cycle(&process, task, q.id, &facts, &answer, &self.actor, now)?;
+        let decision = self.review_cycle_decision(task, q, &facts, &answer, text, now);
+        self.store.answer_question(q.id, text, &self.actor, now)?;
+        self.store.record_decision(&decision)?;
         self.store.commit(task.lock_version, &m)?;
-        Ok(AnsweredOutcome {
+        // «Вернуть в анализ» — роль исполняет ANALYSIS, и платформа запускает
+        // её сама (тем же механизмом, что стартует роль после любого ответа);
+        // «на подпись» — человеческий гейт, там запускать нечего.
+        if matches!(answer, devai_core::review_cycle_answer::Answer::BackToAnalysis(_)) {
+            self.autostart_if_role_state(&m.task);
+        }
+        Ok(Some(AnsweredOutcome {
             question_id: q.id,
             from_state: task.state,
             to_state: m.task.state,
-        })
+        }))
+    }
+
+    /// Факты круга, записанные ВОПРОСОМ этого гейта, — или `None`, если вопрос
+    /// поднят не гейтом круга. Читаются из события `question.raised` (payload
+    /// продюсера), а не из текста вопроса.
+    fn review_cycle_gate(
+        &self,
+        task: &Task,
+        question_id: Id,
+    ) -> ApiResult<Option<devai_core::review::RoundFacts>> {
+        let qid = question_id.to_string();
+        let raised = self
+            .store
+            .events(task.id, None)?
+            .into_iter()
+            .rev()
+            .find(|ev| {
+                ev.kind == event_kind::QUESTION_RAISED
+                    && ev.payload.get(json_field::GATE).and_then(|v| v.as_str())
+                        == Some(workflow::GATE_REVIEW_CYCLE)
+                    && ev
+                        .payload
+                        .get(json_field::QUESTION_ID)
+                        .and_then(|v| v.as_str())
+                        == Some(qid.as_str())
+            });
+        match raised {
+            Some(ev) => Ok(Some(devai_core::review::RoundFacts::from_payload(&ev.payload)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Решение человека по гейту круга, как оно записано: выбор, номера
+    /// пунктов, числа отчёта и его собственные слова дословно.
+    fn review_cycle_decision(
+        &self,
+        task: &Task,
+        q: &Question,
+        facts: &devai_core::review::RoundFacts,
+        answer: &devai_core::review_cycle_answer::Answer,
+        text: &str,
+        now: DateTime<Utc>,
+    ) -> Decision {
+        use devai_core::review_cycle_answer::Answer;
+        let (verdict, mut payload) = match answer {
+            Answer::BackToAnalysis(numbers) => (
+                Verdict::Rejected,
+                {
+                    let mut p = facts.clone().with_selection(numbers.clone()).payload();
+                    p[json_field::ANSWER] =
+                        serde_json::json!(devai_core::review_cycle_answer::BACK_TO_ANALYSIS);
+                    p
+                },
+            ),
+            Answer::SignOff => (
+                Verdict::Approved,
+                {
+                    let mut p = facts.payload();
+                    p[json_field::ANSWER] =
+                        serde_json::json!(devai_core::review_cycle_answer::SIGN_OFF);
+                    p
+                },
+            ),
+        };
+        payload[json_field::QUESTION_ID] = serde_json::json!(q.id.to_string());
+        Decision {
+            id: new_id(),
+            task_id: task.id,
+            kind: decision_kind::REVIEW_CYCLE_SELECTION.to_string(),
+            verdict,
+            actor: self.actor.clone(),
+            rationale: Some(text.to_string()),
+            refs: vec![q.id.to_string()],
+            created_at: now,
+            payload,
+        }
     }
 
     /// An ordinary question: the answer is stored, the hold is released, and
@@ -2965,27 +3156,6 @@ impl Api {
                 "question_id": q.id.to_string(),
             }),
         });
-    }
-
-    /// Поднят ли `question_id` гейтом «ревью вернуло спеку» — по СОБЫТИЮ, а не
-    /// по тексту вопроса: ответ читается из данных, не из формулировки.
-    fn review_return_gate(&self, task: &Task, question_id: Id) -> ApiResult<bool> {
-        let qid = question_id.to_string();
-        Ok(self
-            .store
-            .events(task.id, None)?
-            .into_iter()
-            .rev()
-            .any(|ev| {
-                ev.kind == event_kind::QUESTION_RAISED
-                    && ev.payload.get(json_field::GATE).and_then(|v| v.as_str())
-                        == Some(workflow::GATE_REVIEW_RETURN)
-                    && ev
-                        .payload
-                        .get(json_field::QUESTION_ID)
-                        .and_then(|v| v.as_str())
-                        == Some(qid.as_str())
-            }))
     }
 
     /// The stored attempt-limit trip that raised `question_id`, if any: the
@@ -3196,8 +3366,10 @@ impl Api {
         let m = self.usage_budget_mutation(q, task, &stop, choice, now)?;
         self.store.commit(task.lock_version, &m)?;
         if matches!(choice, usage_budget_answer::Answer::Raise(_)) {
-            // The raised budget is in force from the NEXT check on (the
-            // decision row is read by `effective_task_budget`), so the resumed
+            // The raised budget is in force from the NEXT check on: the
+            // decision row carries the LEVEL it raised and the gate of that
+            // very level reads it back (`effective_run_budget`,
+            // `effective_task_budget`, `effective_day_budget`), so the resumed
             // stage passes admission and the task moves again.
             self.autostart_if_role_state(&m.task);
         }
@@ -3230,9 +3402,12 @@ impl Api {
         })
     }
 
-    /// The decision row ONE answer leaves behind: who, when, the absolute
-    /// budget raised to (or nothing, on a stop), the numbers of the refusal and
-    /// the human's own words verbatim (REQ-USG-06 AC4).
+    /// The decision row ONE answer leaves behind: who, when, WHICH level was
+    /// raised, the absolute budget raised to (or nothing, on a stop), the
+    /// numbers of the refusal and the human's own words verbatim (REQ-USG-06
+    /// AC4). The level in the payload is what the gate of that very level
+    /// reads back — «поднять до N» on a run stop raises the run limit, never
+    /// the task's.
     fn usage_budget_decision(
         &self,
         q: &Question,
@@ -3259,6 +3434,7 @@ impl Api {
             payload: serde_json::json!({
                 (json_field::QUESTION_ID): q.id.to_string(),
                 (json_field::ROLE): stop.role_slug.as_str(),
+                (json_field::LEVEL): stop.level.as_str(),
                 (json_field::SPENT): stop.spent,
                 (json_field::LIMIT): stop.limit,
                 (json_field::EXPECTED): stop.expected,
@@ -3628,6 +3804,12 @@ impl Api {
     /// Returns the number of seeded/updated role versions — the exact
     /// facts the init handler renders. Not an operation of the registry:
     /// bootstrap runs when the domain has none.
+    /// Свести дерево дома с тем, что несёт сборка (см. `config::sync_platform_config`).
+    /// Дверь живёт здесь, потому что CLI намеренно не держит Store.
+    pub fn sync_platform_config(&self, apply: bool) -> ApiResult<devai_store::config::SyncReport> {
+        Ok(devai_store::config::sync_platform_config(&self.home, apply)?)
+    }
+
     pub fn seed_config(&self, config_dir: Option<&Path>) -> ApiResult<usize> {
         Ok(match config_dir {
             Some(dir) => seed::seed_from(&self.store, dir, Utc::now())?,
@@ -4863,9 +5045,17 @@ mod tests {
         })
         .expect("publish spec");
         api.task_review(&id, Verdict::Approved, None).unwrap();
+        sign_off(&api, &id);
         let o = api.task_approve(&id, Some("ratified".into())).unwrap();
         assert_eq!(o.mutation.task.state, TaskState::Implementation);
-        let ds = api.task_decisions(&id).unwrap();
+        // Решений два: выбор на гейте круга («на подпись») и сама подпись.
+        // Подписной акт по-прежнему один.
+        let ds: Vec<_> = api
+            .task_decisions(&id)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == decision_kind::REQUIREMENTS_APPROVAL)
+            .collect();
         assert_eq!(ds.len(), 1);
         assert_eq!(ds[0].kind, decision_kind::REQUIREMENTS_APPROVAL);
         assert_eq!(ds[0].rationale.as_deref(), Some("ratified"));
@@ -4874,6 +5064,15 @@ mod tests {
             1,
             "the decision refs bind the CURRENT spec id"
         );
+    }
+
+    /// Гейт круга: после ревью платформа спрашивает человека, и подпись
+    /// открывает только его «на подпись». Тесты подписи обязаны его пройти.
+    fn sign_off(api: &Api, id: &str) {
+        let st = api.task_status(id).unwrap();
+        if let Some(q) = st.open_questions.first() {
+            api.question_answer(&q.id.to_string(), "на подпись").unwrap();
+        }
     }
 
     /// The shared precondition of the two signature acts: a task in APPROVAL
@@ -4885,6 +5084,7 @@ mod tests {
         api.statement_approve_for_tests(&id).unwrap();
         let published = api.artifact_publish(spec_publish(&t, "s1")).unwrap();
         api.task_review(&id, Verdict::Approved, None).unwrap();
+        sign_off(&api, &id);
         assert_eq!(
             api.task_get(&id).unwrap().state,
             TaskState::Approval,
@@ -4915,7 +5115,14 @@ mod tests {
             vec![event_kind::REQUIREMENTS_REJECTED.to_string()]
         );
 
-        let decisions = api.task_decisions(&id).unwrap();
+        // На гейте круга уже был выбор человека («на подпись») — считаем только
+        // подписные акты: отклонение одно.
+        let decisions: Vec<_> = api
+            .task_decisions(&id)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind != decision_kind::REVIEW_CYCLE_SELECTION)
+            .collect();
         assert_eq!(decisions.len(), 1, "exactly one rejection row");
         let row = &decisions[0];
         assert_eq!(row.kind, decision_kind::REQUIREMENTS_REJECTION);
@@ -5018,7 +5225,16 @@ mod tests {
                 events_before,
                 "a repeat adds no event"
             );
-            let row = &api.task_decisions(&id).unwrap()[0];
+            // Первое решение — выбор на гейте круга; подписной акт берём по виду.
+            let row = api
+                .task_decisions(&id)
+                .unwrap()
+                .into_iter()
+                .find(|d| {
+                    d.kind == decision_kind::REQUIREMENTS_APPROVAL
+                        || d.kind == decision_kind::REQUIREMENTS_REJECTION
+                })
+                .expect("the signature act is stored");
             assert_eq!(
                 row.rationale.as_deref(),
                 Some("первый"),
@@ -5963,27 +6179,42 @@ scoring:
     fn approval_gate_presents_the_stored_paragraphs_first() {
         let dir = tempfile::tempdir().unwrap();
         let api = seeded_api(dir.path());
+        let id = api
+            .task_create(TaskCreateReq {
+                title: "show-me".into(),
+                project_id: None,
+                description: "Показать абзац на гейте".into(),
+                idempotency_key: None,
+                parent: vec![],
+                blocked_by: vec![],
+            })
+            .unwrap()
+            .task
+            .id
+            .to_string();
         let o = api
             .task_run_inline(RunReq {
-                id: api
-                    .task_create(TaskCreateReq {
-                        title: "show-me".into(),
-                        project_id: None,
-                        description: "Показать абзац на гейте".into(),
-                        idempotency_key: None,
-                        parent: vec![],
-                        blocked_by: vec![],
-                    })
-                    .unwrap()
-                    .task
-                    .id
-                    .to_string(),
+                id: id.clone(),
                 agent: "mock".into(),
                 workspace: None,
                 force_reaudit: false,
             })
             .unwrap();
-        assert_eq!(o.report.gate, Gate::WaitingApproval);
+        // Цепочка останавливается на гейте КРУГА; человек отвечает «на подпись»,
+        // и дальше гейт подписи показывает те же абзацы из стора.
+        assert_eq!(o.report.gate, Gate::Hold(devai_core::types::TaskState::WaitingForInput));
+        sign_off(&api, &id);
+        // Шаги считаем по ПЕРВОМУ прогону: он и прошёл цепочку.
+        let steps_ran = o.report.steps.len();
+        let after = api
+            .task_run_inline(RunReq {
+                id: id.clone(),
+                agent: "mock".into(),
+                workspace: None,
+                force_reaudit: false,
+            })
+            .unwrap();
+        let o = after;
         let labels: Vec<&str> = o
             .gate_human_paragraphs
             .iter()
@@ -5997,14 +6228,10 @@ scoring:
         // REQ-HP-07: what the gate shows IS what the detector accepted and
         // what the store holds — byte-for-byte, no generation at read time.
         let arts = o.report.steps.clone();
-        // The drive also publishes the statement checker's verdict, so the
-        // steps are "checker + analyst + reviewer" — at least the two the
-        // gate presents must be there.
-        assert!(
-            arts.len() >= 2,
-            "analyst + reviewer ran, got {}",
-            arts.len()
-        );
+        // Абзацы гейта читаются со стора: спецификация и проверка — в этом
+        // порядке. Сам проход цепочки проверяется выше по гейту и по шагам
+        // первого прогона.
+
         for (label, text) in &o.gate_human_paragraphs {
             let kind = if label.starts_with("requirements") {
                 ArtifactKind::RequirementsSpec

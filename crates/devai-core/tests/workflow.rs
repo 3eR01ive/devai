@@ -2,11 +2,68 @@
 //! ones must produce the right events and staleness propagation.
 
 use chrono::Utc;
+use devai_core::review::{Finding, RoundFacts, Severity};
 use devai_core::types::*;
 use devai_core::workflow;
 
 fn now() -> Timestamp {
     Utc::now()
+}
+
+/// Замечание отчёта проверки с номером в порядке блока `findings`.
+fn finding(number: usize, severity: Severity, text: &str) -> Finding {
+    Finding {
+        number,
+        severity,
+        requirement_ref: None,
+        description: text.to_string(),
+    }
+}
+
+/// Факты круга, записанные вопросом гейта: их читает путь ответа.
+fn round_facts(m: &workflow::Mutation) -> RoundFacts {
+    let raised = m
+        .events
+        .iter()
+        .find(|e| e.kind == event_kind::QUESTION_RAISED)
+        .expect("the parked review raises its question in the same mutation");
+    RoundFacts::from_payload(&raised.payload).unwrap()
+}
+
+/// Проверка, которая ничего не блокирует, ведёт не в подпись, а к человеку:
+/// ответ «на подпись» — тот самый человеческий акт. Фикстура пути.
+fn review_to_approval(t: &Task) -> Task {
+    let q = new_id();
+    let m = workflow::review_finished(
+        &proc(),
+        t,
+        Verdict::Approved,
+        None,
+        &[],
+        false,
+        1,
+        q,
+        "reviewer",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(
+        m.task.state,
+        TaskState::WaitingForInput,
+        "a verdict never signs the requirements off by itself"
+    );
+    let facts = round_facts(&m);
+    workflow::answer_review_cycle(
+        &proc(),
+        &m.task,
+        q,
+        &facts,
+        &review_cycle_answer::Answer::SignOff,
+        "human",
+        now(),
+    )
+    .unwrap()
+    .task
 }
 
 fn draft_task() -> Task {
@@ -71,9 +128,7 @@ fn in_state(task: &Task, target: TaskState, artifacts: &mut Vec<Artifact>) -> Ta
     if target == TaskState::Review {
         return t;
     }
-    t = workflow::review_recorded(&proc(), &t, Verdict::Approved, None, "reviewer", now())
-        .unwrap()
-        .task;
+    t = review_to_approval(&t);
     if target == TaskState::Approval {
         return t;
     }
@@ -126,9 +181,33 @@ fn full_happy_lifecycle() {
     assert_eq!(t.state, TaskState::Review);
     assert_eq!(t.requirements_seq, 1);
 
-    t = workflow::review_recorded(&proc(), &t, Verdict::Approved, None, "reviewer", now())
-        .unwrap()
-        .task;
+    // Вердикт «да» в подпись не ведёт: подписывает человек, и только он.
+    let q = new_id();
+    let m = workflow::review_finished(
+        &proc(),
+        &t,
+        Verdict::Approved,
+        None,
+        &[],
+        false,
+        1,
+        q,
+        "reviewer",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(m.task.state, TaskState::WaitingForInput);
+    t = workflow::answer_review_cycle(
+        &proc(),
+        &m.task,
+        q,
+        &round_facts(&m),
+        &review_cycle_answer::Answer::SignOff,
+        "u",
+        now(),
+    )
+    .unwrap()
+    .task;
     assert_eq!(t.state, TaskState::Approval);
 
     t = workflow::approve_requirements(&proc(), &t, Some("ok"), "u", now())
@@ -167,42 +246,217 @@ fn full_happy_lifecycle() {
 }
 
 #[test]
-fn review_rejection_asks_the_human_before_another_round() {
-    // Отказ ревью не запускает новый круг сам (решение оператора 12.11):
-    // задача паркуется с вопросом, запомненная стадия — ANALYSIS, и только
-    // ответ «продолжить» возвращает спеку аналитику.
+fn a_verdict_never_signs_the_requirements_off() {
+    // Вердикт проверки сам задачу в подпись не ведёт (даже «да»): задача
+    // ждёт человека и получает РОВНО ОДИН блокирующий вопрос с двумя
+    // вариантами. Третьего варианта нет — задача и так стоит.
     let mut artifacts = vec![];
     let t = in_state(&draft_task(), TaskState::Review, &mut artifacts);
     let q = new_id();
-    let m = workflow::park_review_rejection(
+    let m = workflow::review_finished(
         &proc(),
         &t,
+        Verdict::Approved,
+        Some("no remarks"),
+        &[],
+        false,
+        1,
         q,
-        Verdict::NeedsRevision,
-        Some("gaps"),
         "reviewer",
         now(),
     )
     .unwrap();
     assert_eq!(m.task.state, TaskState::WaitingForInput);
-    assert_eq!(m.task.return_state, Some(TaskState::Analysis));
-    assert_eq!(m.questions.len(), 1);
+    assert_ne!(m.task.state, TaskState::Approval);
+    assert_eq!(m.task.return_state, Some(TaskState::Review));
+    assert_eq!(m.questions.len(), 1, "ровно один вопрос");
     assert!(m.questions[0].blocking);
     assert_eq!(
         m.questions[0].options,
         vec![
-            attempt_limit_answer::CONTINUE.to_string(),
-            attempt_limit_answer::STOP.to_string()
+            review_cycle_answer::BACK_TO_ANALYSIS.to_string(),
+            review_cycle_answer::SIGN_OFF.to_string()
         ]
     );
-    // «продолжить» — обычный путь ответа: удержание снято, стадия возврата
-    // ANALYSIS, и роль снова может работать.
-    let back = workflow::answer_question(&proc(), &m.task, q, "human", now()).unwrap();
-    assert_eq!(back.task.state, TaskState::Analysis);
-    // «остановить» — дело остаётся у человека, стадия возврата сохранена.
-    let stopped = workflow::answer_review_return_stop(&proc(), &m.task, q, "human", now()).unwrap();
-    assert_eq!(stopped.task.state, TaskState::Blocked);
-    assert_eq!(stopped.task.return_state, Some(TaskState::Analysis));
+    assert!(
+        m.questions[0]
+            .context
+            .as_deref()
+            .is_some_and(|c| c.starts_with("gate=review-cycle")),
+        "окно узнаёт гейт по машинной строке: {:?}",
+        m.questions[0].context
+    );
+    // Вердикт — факт журнала, а не адрес перехода.
+    assert!(m.events.iter().any(|e| e.kind == event_kind::REVIEW_RECORDED));
+}
+
+#[test]
+fn blockers_open_the_next_round_without_asking_the_human() {
+    // Блокер крутит круг САМА платформа: задача уходит в анализ, вопрос
+    // человеку не поднимается.
+    let mut artifacts = vec![];
+    let t = in_state(&draft_task(), TaskState::Review, &mut artifacts);
+    let findings = vec![
+        finding(1, Severity::Minor, "мелочь"),
+        finding(2, Severity::Blocker, "противоречие"),
+        finding(3, Severity::Info, "наблюдение"),
+    ];
+    let m = workflow::review_finished(
+        &proc(),
+        &t,
+        Verdict::NeedsRevision,
+        Some("blocked"),
+        &findings,
+        false,
+        1,
+        new_id(),
+        "platform",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(m.task.state, TaskState::Analysis);
+    assert!(m.questions.is_empty(), "человека не спрашивают");
+    let started = m
+        .events
+        .iter()
+        .find(|e| e.kind == event_kind::REVIEW_CYCLE_STARTED)
+        .expect("круг записан событием");
+    assert_eq!(started.payload[json_field::ROUND], 1);
+    assert_eq!(started.payload[json_field::BLOCKERS], 1);
+    assert_eq!(started.payload[json_field::FINDINGS], 3);
+    assert_eq!(
+        started.payload[json_field::REASON].as_str(),
+        Some("круг 1 · блокеров 1")
+    );
+    assert_eq!(started.payload[json_field::SELECTED], serde_json::json!([]));
+}
+
+#[test]
+fn the_human_answer_takes_only_the_named_items_back() {
+    // Блокеров нет — спрашиваем человека. Ответ «вернуть в анализ 2» несёт
+    // на вход аналитика ТОЛЬКО второй пункт.
+    let mut artifacts = vec![];
+    let t = in_state(&draft_task(), TaskState::Review, &mut artifacts);
+    let findings = vec![
+        finding(1, Severity::Major, "первый"),
+        finding(2, Severity::Minor, "второй"),
+        finding(3, Severity::Info, "третий"),
+    ];
+    let q = new_id();
+    let parked = workflow::review_finished(
+        &proc(),
+        &t,
+        Verdict::NeedsRevision,
+        None,
+        &findings,
+        false,
+        1,
+        q,
+        "reviewer",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(parked.task.state, TaskState::WaitingForInput);
+    let facts = round_facts(&parked);
+    assert_eq!(facts.counts.findings, 3);
+    assert!(facts.selected.is_empty());
+
+    let answer = review_cycle_answer::parse("вернуть в анализ 2", facts.counts.findings).unwrap();
+    let m = workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
+        .unwrap();
+    assert_eq!(m.task.state, TaskState::Analysis);
+    let started = m
+        .events
+        .iter()
+        .find(|e| e.kind == event_kind::REVIEW_CYCLE_STARTED)
+        .expect("ответ открывает круг событием");
+    assert_eq!(started.payload[json_field::SELECTED], serde_json::json!([2]));
+}
+
+#[test]
+fn sign_off_moves_review_to_approval() {
+    let mut artifacts = vec![];
+    let t = in_state(&draft_task(), TaskState::Review, &mut artifacts);
+    let q = new_id();
+    let parked = workflow::review_finished(
+        &proc(),
+        &t,
+        Verdict::Approved,
+        None,
+        &[finding(1, Severity::Minor, "мелочь")],
+        false,
+        1,
+        q,
+        "reviewer",
+        now(),
+    )
+    .unwrap();
+    let facts = round_facts(&parked);
+    let answer = review_cycle_answer::parse("на подпись", facts.counts.findings).unwrap();
+    let m = workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
+        .unwrap();
+    assert_eq!(m.task.state, TaskState::Approval);
+    assert!(m.events.iter().any(|e| e.kind == event_kind::REVIEW_SIGNED_OFF));
+}
+
+#[test]
+fn major_cycles_only_when_the_task_enables_it() {
+    let findings = vec![finding(1, Severity::Major, "мажор")];
+    assert_eq!(
+        devai_core::review::decide(&findings, false),
+        devai_core::review::RoundDecision::AskHuman,
+        "по умолчанию мажор круг не крутит"
+    );
+    assert_eq!(
+        devai_core::review::decide(&findings, true),
+        devai_core::review::RoundDecision::StartRound,
+        "с включённой настройкой — крутит"
+    );
+    // Минор и информационное — никогда.
+    let soft = vec![
+        finding(1, Severity::Minor, "мелочь"),
+        finding(2, Severity::Info, "наблюдение"),
+    ];
+    assert_eq!(
+        devai_core::review::decide(&soft, true),
+        devai_core::review::RoundDecision::AskHuman
+    );
+    // Настройка живёт данными: последнее решение этого вида.
+    let policy = |flag: bool| Decision {
+        id: new_id(),
+        task_id: new_id(),
+        kind: decision_kind::REVIEW_CYCLE_POLICY.to_string(),
+        verdict: Verdict::Approved,
+        actor: "human".into(),
+        rationale: None,
+        refs: vec![],
+        created_at: now(),
+        payload: serde_json::json!({ (json_field::MAJOR_TRIGGERS_CYCLE): flag }),
+    };
+    assert!(!devai_core::review::major_triggers_cycle(&[]), "по умолчанию выключено");
+    assert!(devai_core::review::major_triggers_cycle(&[policy(true)]));
+    assert!(!devai_core::review::major_triggers_cycle(&[policy(true), policy(false)]));
+}
+
+#[test]
+fn an_unknown_item_number_is_refused_and_names_the_item() {
+    let err = review_cycle_answer::parse("вернуть в анализ 4", 3).unwrap_err();
+    assert!(err.contains('4'), "отказ называет номер: {err}");
+    assert!(err.contains(review_cycle_answer::SIGN_OFF), "и перечень допустимого: {err}");
+    let empty = review_cycle_answer::parse("вернуть в анализ", 3).unwrap_err();
+    assert!(empty.contains(review_cycle_answer::ALL_ITEMS), "{empty}");
+    let unknown = review_cycle_answer::parse("давай дальше", 3).unwrap_err();
+    assert!(unknown.contains(review_cycle_answer::BACK_TO_ANALYSIS), "{unknown}");
+    // «все» — не ошибка: пустой выбор человека означает все пункты.
+    assert_eq!(
+        review_cycle_answer::parse("вернуть в анализ все", 3).unwrap(),
+        review_cycle_answer::Answer::BackToAnalysis(vec![1, 2, 3])
+    );
+    // Пробелы в списке допустимы.
+    assert_eq!(
+        review_cycle_answer::parse("вернуть в анализ 1, 3", 3).unwrap(),
+        review_cycle_answer::Answer::BackToAnalysis(vec![1, 3])
+    );
 }
 
 #[test]
@@ -1837,6 +2091,139 @@ fn serialized_task_carries_the_finished_signboard() {
     assert_eq!(
         serde_json::to_value(&bare).unwrap()["display"],
         "just the title"
+    );
+}
+
+// --- REQ-USG-05/06: the token-budget stop is a HUMAN GATE on every stage ---
+
+/// The budget stop may park a task from ANY working state: a return to rework
+/// is exactly where a human meets an exhausted capacity, and the remembered
+/// stage is what «поднять до N» returns to. The question names the capacity
+/// that ran out and offers the absolute new limit of that very capacity.
+#[test]
+fn a_budget_stop_parks_from_rework_and_the_raise_returns_there() {
+    let mut artifacts = vec![];
+    let t = in_state(&draft_task(), TaskState::Qa, &mut artifacts);
+    let t = workflow::return_to_rework(
+        &proc(),
+        &t,
+        &artifacts,
+        Some("tests missing"),
+        "auditor",
+        now(),
+    )
+    .unwrap()
+    .task;
+    assert_eq!(t.state, TaskState::Rework);
+
+    let q = new_id();
+    let stop = workflow::UsageStop::for_level(
+        workflow::UsageLevel::Run,
+        "implementation-agent",
+        0,
+        500,
+        1_000,
+        1_000,
+    );
+    let m = workflow::park_usage_budget(&proc(), &t, q, &stop, "platform", now()).unwrap();
+    assert_eq!(m.task.state, TaskState::WaitingForInput);
+    assert_eq!(
+        m.task.return_state,
+        Some(TaskState::Rework),
+        "the stage the task was stopped in is remembered"
+    );
+    assert_eq!(m.questions.len(), 1, "one question per exhaustion fact");
+    let question = &m.questions[0];
+    assert!(question.blocking, "the question blocks the task");
+    assert_eq!(
+        question.options,
+        vec!["поднять до 1000".to_string(), "остановиться".to_string()],
+        "exactly two answers, and the raise names the absolute limit of the run"
+    );
+    assert!(
+        question.text.contains("бюджет прогона"),
+        "the question names the capacity that ran out: {}",
+        question.text
+    );
+    assert!(
+        question.text.contains("прогон"),
+        "the level is called by its own name: {}",
+        question.text
+    );
+    // The refusal event carries the SAME number and the level it belongs to.
+    let refused = m
+        .events
+        .iter()
+        .find(|e| e.kind == event_kind::USAGE_BUDGET_REFUSED)
+        .expect("the refusal is its own fact");
+    assert_eq!(refused.payload[json_field::LEVEL], "run");
+    assert_eq!(refused.payload[json_field::TOKEN_BUDGET], 1_000);
+
+    // «Поднять до N» releases the hold and returns the task to REWORK.
+    let back = workflow::answer_question(&proc(), &m.task, q, "human", now()).unwrap();
+    assert_eq!(back.task.state, TaskState::Rework);
+    assert_eq!(back.task.return_state, None);
+}
+
+/// Every level speaks its own capacity: a human must read WHICH budget they
+/// are raising, not a generic «закончились деньги».
+#[test]
+fn every_level_of_the_stop_names_its_own_capacity() {
+    let t = draft_task();
+    for (level, subject, word) in [
+        (workflow::UsageLevel::Run, "бюджет прогона", "прогон"),
+        (workflow::UsageLevel::Task, "бюджет задачи", "задача"),
+        (workflow::UsageLevel::Day, "суточный бюджет", "сутки"),
+    ] {
+        let stop = workflow::UsageStop::for_level(level, "role-a", 10, 20, 30, 40);
+        let m =
+            workflow::park_usage_budget(&proc(), &t, new_id(), &stop, "platform", now()).unwrap();
+        let question = &m.questions[0];
+        assert!(
+            question.text.contains(subject),
+            "{level:?} must name {subject}: {}",
+            question.text
+        );
+        assert!(
+            question.text.contains(word),
+            "{level:?} must call the level {word}: {}",
+            question.text
+        );
+        assert_eq!(question.options[0], "поднять до 40");
+        let refused = m
+            .events
+            .iter()
+            .find(|e| e.kind == event_kind::USAGE_BUDGET_REFUSED)
+            .expect("the refusal is its own fact");
+        assert_eq!(refused.payload[json_field::LEVEL], level.as_str());
+    }
+}
+
+/// A task a human left in a custody hold can still be stopped by an exhausted
+/// capacity — that hold is what the «поднять до N» answer returns to. Only a
+/// task ALREADY waiting for an answer is never parked a second time (one
+/// question per exhausted capacity, never a stack).
+#[test]
+fn a_budget_stop_parks_a_held_task_but_never_one_already_answering() {
+    let mut t = draft_task();
+    t.state = TaskState::Blocked;
+    t.return_state = Some(TaskState::Rework);
+    let stop = workflow::UsageStop::new("role-a", 10, 20, 30, 40);
+    let m = workflow::park_usage_budget(&proc(), &t, new_id(), &stop, "platform", now()).unwrap();
+    assert_eq!(m.task.state, TaskState::WaitingForInput);
+    assert_eq!(
+        m.task.return_state,
+        Some(TaskState::Blocked),
+        "the hold it was stopped in is remembered"
+    );
+
+    // Already waiting for an answer: parking again would stack two questions.
+    let asking = m.task.clone();
+    let err = workflow::park_usage_budget(&proc(), &asking, new_id(), &stop, "platform", now())
+        .expect_err("a task already asking is not parked again");
+    assert!(
+        format!("{err}").contains("park-usage-budget"),
+        "the refusal names the operation: {err}"
     );
 }
 

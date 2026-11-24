@@ -165,7 +165,15 @@ fn dogfood_qa_auditor_prompt_carries_approved_decision_rationale() {
             "--wait",
         ],
     );
-    assert_eq!(r1["gate"], "WAITING_APPROVAL", "{r1}");
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только «на подпись» открывает гейт подписи.
+    assert_eq!(r1["gate"]["HOLD"], "WAITING_FOR_INPUT", "{r1}");
+    common::sign_off_if_asked(home.path(), &id);
+    // «на подпись» — единственная дверь в подпись: состояние читается заново,
+    // а не из снимка, снятого ДО ответа человека.
+    let st: serde_json::Value =
+        serde_json::from_str(&devai(home.path(), &["--json", "task", "get", &id])).unwrap();
+    assert_eq!(st["state"], "APPROVAL", "{st}");
 
     // -- THE human act under test: approve WITH a rationale that ratifies
     //    an open question. This must become a stored decision row.

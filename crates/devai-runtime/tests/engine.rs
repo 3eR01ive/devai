@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use chrono::Utc;
 use devai_core::types::*;
 use devai_core::workflow;
-use devai_runtime::{Engine, Gate, RuntimeError};
+use devai_runtime::{Engine, Gate, RunReport, RuntimeError};
 use devai_store::{ArtifactDraft, Store, seed};
 
 fn store() -> (tempfile::TempDir, Store) {
@@ -119,7 +119,58 @@ fn mk_engine(store: &Store) -> Engine<'_> {
         .with_profile(tiny_profile())
 }
 
+/// Первая человеческая остановка цикла — гейт круга «анализ ↔ проверка»:
+/// проверка требования не подписывает, это делает человек.
+fn at_review_gate(r: &RunReport) -> bool {
+    matches!(r.gate, Gate::Hold(TaskState::WaitingForInput))
+}
+
+/// Ответ человека на гейт круга: словарь ответов и та же дверь, что у API.
+fn answer_review_gate(store: &Store, id: &str, text: &str) {
+    let t = store.resolve_task(id).unwrap();
+    let q = store
+        .list_questions(t.id)
+        .unwrap()
+        .into_iter()
+        .find(|q| q.status == QuestionStatus::Open)
+        .expect("the review gate left an open question");
+    let qid = q.id.to_string();
+    let facts = store
+        .events(t.id, None)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.kind == event_kind::QUESTION_RAISED
+                && e.payload
+                    .get(json_field::QUESTION_ID)
+                    .and_then(|v| v.as_str())
+                    == Some(qid.as_str())
+        })
+        .map(|e| devai_core::review::RoundFacts::from_payload(&e.payload).unwrap())
+        .expect("the question event carries the round facts");
+    let answer = devai_core::review_cycle_answer::parse(text, facts.counts.findings).unwrap();
+    let m = workflow::answer_review_cycle(
+        &proc(),
+        &t,
+        q.id,
+        &facts,
+        &answer,
+        "tester",
+        Utc::now(),
+    )
+    .unwrap();
+    store.answer_question(q.id, text, "tester", Utc::now()).unwrap();
+    store.commit(t.lock_version, &m).unwrap();
+}
+
+/// Подпись человеком: сначала ответ «на подпись» на гейте круга, затем
+/// собственная подпись в APPROVAL — две двери, обе человеческие.
 fn approved(store: &Store, id: &str) {
+    let t = store.resolve_task(id).unwrap();
+    if t.state == TaskState::WaitingForInput && t.return_state == Some(TaskState::Review) {
+        answer_review_gate(store, id, devai_core::review_cycle_answer::SIGN_OFF);
+    }
     let t = store.resolve_task(id).unwrap();
     let m =
         workflow::approve_requirements(&proc(), &t, Some("test"), "tester", Utc::now()).unwrap();
@@ -157,9 +208,10 @@ fn full_cycle_through_both_human_gates() {
     store.create_task(&t).unwrap();
     let engine = mk_engine(&store);
 
-    // 1) DRAFT → ... → APPROVAL, stopping exactly at the first human gate.
+    // 1) DRAFT → ... → гейт круга: три роли отрабатывают сами, а вердикт
+    // проверки в подпись НЕ ведёт — задача ждёт слова человека.
     let r1 = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
-    assert_eq!(r1.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r1), "первая остановка — гейт круга: {:?}", r1.gate);
     assert_eq!(
         r1.steps.len(),
         3,
@@ -168,7 +220,12 @@ fn full_cycle_through_both_human_gates() {
     assert_eq!(r1.steps[0].role, "statement-reviewer");
     assert_eq!(r1.steps[1].role, "requirements-analyst");
     assert_eq!(r1.steps[2].role, "requirements-reviewer");
-    assert_eq!(r1.now, TaskState::Approval);
+    assert_eq!(r1.now, TaskState::WaitingForInput);
+    assert_eq!(
+        store.get_task(&t.id.to_string()).unwrap().return_state,
+        Some(TaskState::Review),
+        "запомненная стадия — проверка: дело стоит на её гейте"
+    );
 
     // Sovereignty: running again changes nothing — the engine cannot approve.
     let before = store.get_task(&t.id.to_string()).unwrap();
@@ -179,7 +236,14 @@ fn full_cycle_through_both_human_gates() {
         before.lock_version
     );
 
-    // 2) human approval, then IMPLEMENTATION → QA, stop at acceptance gate.
+    // 2) «на подпись» — человеческий акт: APPROVAL, потом подпись и
+    // IMPLEMENTATION → QA, остановка на приёмке.
+    answer_review_gate(&store, &t.id.to_string(), devai_core::review_cycle_answer::SIGN_OFF);
+    assert_eq!(
+        store.get_task(&t.id.to_string()).unwrap().state,
+        TaskState::Approval,
+        "«на подпись» переводит проверку в подпись"
+    );
     approved(&store, &t.id.to_string());
     let r2 = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
     assert_eq!(r2.gate, Gate::WaitingAccept);
@@ -471,6 +535,8 @@ fn rejection_loops_back_through_a_new_spec_version() {
     store.create_task(&t).unwrap();
     let engine = mk_engine(&store);
     engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
+    // Гейт круга → «на подпись» → APPROVAL, где человек имеет право отказать.
+    answer_review_gate(&store, &t.id.to_string(), devai_core::review_cycle_answer::SIGN_OFF);
 
     // human REJECT in APPROVAL → back to ANALYSIS
     let cur = store.get_task(&t.id.to_string()).unwrap();
@@ -481,7 +547,7 @@ fn rejection_loops_back_through_a_new_spec_version() {
     // The engine now re-runs analyst (publishing spec v2, superseding v1)
     // and reviewer, then stops at the gate again.
     let r = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     let after = store.get_task(&t.id.to_string()).unwrap();
     assert_eq!(after.requirements_seq, 2);
 
@@ -626,7 +692,7 @@ fn form_loop_self_repairs_without_the_operator() {
     let r = engine
         .advance(&t.id.to_string(), "mock-form-flaky", "tester")
         .unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval, "{:?}", r.gate);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     assert_eq!(
         r.steps.len(),
         2,
@@ -842,7 +908,7 @@ fn a_read_only_role_run_leaves_its_exit_code_tail_and_activity() {
     let r = mk_engine(&store)
         .advance(&t.id.to_string(), "mock-process", "tester")
         .unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
 
     let rows = analyst_rows(&store, t.id);
     assert_eq!(rows.len(), 1);
@@ -909,7 +975,7 @@ fn platform_stamps_spec_echo_fields_from_stored_data() {
     let r = engine
         .advance(&t.id.to_string(), "mock-spec-noecho", "tester")
         .unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     assert_eq!(
         analyst_rows(&store, t.id).len(),
         1,
@@ -1143,7 +1209,7 @@ fn engine_in<'s>(store: &'s Store, ws: &std::path::Path, force: bool) -> Engine<
 fn drive_to_report(store: &Store, t: &Task, ws: &std::path::Path) {
     let engine = engine_in(store, ws, false);
     let r = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     approved(store, &t.id.to_string());
     let r = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
     assert_eq!(
@@ -1319,7 +1385,7 @@ fn non_git_workspace_fails_the_writing_stage_and_never_claims_freshness() {
 
     let engine = engine_in(&store, &ws, false);
     let r = engine.advance(&t.id.to_string(), "mock", "tester").unwrap();
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     approved(&store, &t.id.to_string());
 
     // REQ-WT-01 AC2: explicit failure, no silent fallback to the current
@@ -2329,6 +2395,61 @@ fn the_window_cuts_at_this_roles_last_completed_execution() {
 }
 
 #[test]
+fn a_returned_spec_carries_the_findings_that_opened_the_round() {
+    // На вход аналитика едут только те пункты отчёта, из-за которых круг и
+    // открыт (вес замечания), а не тело отчёта целиком: минорные замечания
+    // работу не отрывают.
+    let (_d, store) = store();
+    let t = Task::new("Remarks", "вернуть спеку по замечаниям", None, Utc::now());
+    store.create_task(&t).unwrap();
+    store
+        .publish_artifact(ArtifactDraft {
+            task_id: t.id,
+            kind: ArtifactKind::ReviewReport,
+            name: "review-report".into(),
+            category: DataCategory::Artifact,
+            content: r#"{"verdict":"NEEDS_REVISION","summary":"s","findings":[{"severity":"blocker","requirement_ref":"R2","description":"BLOCKER-REMARK-42: не описаны границы"},{"severity":"minor","description":"MINOR-REMARK-99: придирка"}]}"#
+                .as_bytes()
+                .to_vec(),
+            media_type: "application/json".into(),
+            contract: None,
+            created_by: "reviewer".into(),
+            execution_id: None,
+            depends_on: vec![],
+        })
+        .unwrap();
+    store
+        .insert_event(
+            Some(t.id),
+            event_kind::REQUIREMENTS_REJECTED,
+            "guerrero",
+            serde_json::json!({ (json_field::RATIONALE): "WORDS-OF-HUMAN" }),
+        )
+        .unwrap();
+
+    let s = rework_context(&store, &t, "requirements-analyst", &policy())
+        .unwrap()
+        .unwrap();
+    assert!(s.contains("WORDS-OF-HUMAN"), "слова человека на месте");
+    assert!(
+        s.contains("BLOCKER-REMARK-42"),
+        "блокирующее замечание должно прийти аналитику как данные"
+    );
+    assert!(
+        s.contains("R2"),
+        "и ссылка на требование — часть цитаты"
+    );
+    assert!(
+        !s.contains("MINOR-REMARK-99"),
+        "минорное замечание работу не отрывает: его в цитате нет"
+    );
+    assert!(
+        s.contains("REVIEW FINDINGS THAT OPENED THIS ROUND"),
+        "источник цитаты назван, чтобы роль не приняла её за задание"
+    );
+}
+
+#[test]
 fn a_never_succeeded_role_receives_every_recorded_trigger_oldest_first() {
     let (_d, store) = store();
     let t = Task::new(
@@ -3195,7 +3316,7 @@ fn analyst_run_stamps_the_human_name_on_the_task() {
     let r = engine
         .advance(&t.id.to_string(), "mock", "tester")
         .expect("analyst + reviewer run autonomously");
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
 
     let task = store.get_task(&t.id.to_string()).unwrap();
     let name = task
@@ -3299,7 +3420,7 @@ fn a_run_without_an_explicit_agent_uses_the_marked_bundle_and_stamps_rows() {
     let engine = mk_engine(&store);
     let report = engine.advance(&t.id.to_string(), "", "tester").unwrap();
     assert!(
-        matches!(report.gate, Gate::WaitingApproval),
+        matches!(report.gate, Gate::Hold(TaskState::WaitingForInput)),
         "the marked mock bundle drives the run to the human gate: {:?}",
         report.gate
     );
@@ -3568,10 +3689,13 @@ fn an_exhausted_task_budget_refuses_the_stage_and_parks_with_one_question() {
     assert_eq!(refused.payload[json_field::LIMIT], 10_i64);
 }
 
-/// REQ-USG-05 + ratified OQ-1: an exhausted DAY budget refuses NEW runs until
-/// tomorrow, names the numbers, and does NOT park the task one by one.
+/// REQ-USG-05/06: an exhausted DAY budget refuses NEW runs until tomorrow and
+/// names the numbers — and, like every other level, it ASKS the human: ONE
+/// blocking question («поднять до N» / «остановиться») with the task parked on
+/// the stage it stood on. A refusal nobody is asked about is a task standing
+/// still with no visible reason.
 #[test]
-fn an_exhausted_day_budget_refuses_without_parking_the_task() {
+fn an_exhausted_day_budget_refuses_and_asks_one_question() {
     let (_d, store) = store();
     let t = Task::new("day budget", "stop new runs today", None, Utc::now());
     store.create_task(&t).unwrap();
@@ -3597,15 +3721,40 @@ fn an_exhausted_day_budget_refuses_without_parking_the_task() {
         other => panic!("expected a budget refusal, got {other:?}"),
     }
     assert!(store.list_executions(Some(t.id)).unwrap().is_empty());
-    assert_eq!(
-        store.list_questions(t.id).unwrap().len(),
-        0,
-        "the day level asks ONE home-wide question, it does not park tasks"
+
+    // The human is asked ONCE — the day level is a gate, not a silent stop.
+    let questions = store.list_questions(t.id).unwrap();
+    assert_eq!(questions.len(), 1, "one question per exhaustion fact");
+    let q = &questions[0];
+    assert_eq!(q.status, QuestionStatus::Open);
+    assert!(q.blocking, "the task waits for the answer");
+    assert!(
+        q.options.contains(&"поднять до 1000".to_string()),
+        "N = day spent + the refused run: {:?}",
+        q.options
     );
     assert!(
-        !store.get_task(&t.id.to_string()).unwrap().state.is_hold(),
-        "the task itself is never parked by the day level"
+        q.options.iter().any(|o| o == "остановиться"),
+        "{:?}",
+        q.options
     );
+    assert!(
+        q.text.contains("суточный бюджет"),
+        "the question names the day: {}",
+        q.text
+    );
+    let parked = store.get_task(&t.id.to_string()).unwrap();
+    assert!(
+        parked.state.is_hold(),
+        "the task is parked: {:?}",
+        parked.state
+    );
+    assert!(
+        parked.return_state.is_some(),
+        "the stage it was stopped on is remembered"
+    );
+
+    // The refusal is its own fact of the history, with the same numbers.
     let refused = store
         .events(t.id, None)
         .unwrap()
@@ -3613,6 +3762,7 @@ fn an_exhausted_day_budget_refuses_without_parking_the_task() {
         .find(|e| e.kind == event_kind::USAGE_BUDGET_REFUSED)
         .expect("the refusal is recorded");
     assert_eq!(refused.payload[json_field::LEVEL], "day");
+    assert_eq!(refused.payload[json_field::TOKEN_BUDGET], 1_000_i64);
 }
 
 /// REQ-USG-06 AC3/AC4 + REQ-USG-04 AC4: the human's raise is what lets the next
@@ -3659,7 +3809,7 @@ fn a_human_raise_is_what_unblocks_the_next_run() {
     let r = engine
         .advance(&t.id.to_string(), "mock", "tester")
         .expect("the raised budget pays for the run");
-    assert_eq!(r.gate, Gate::WaitingApproval);
+    assert!(at_review_gate(&r), "первая остановка — гейт круга: {:?}", r.gate);
     let execs = store.list_executions(Some(t.id)).unwrap();
     assert!(!execs.is_empty(), "the run really happened");
     for e in &execs {

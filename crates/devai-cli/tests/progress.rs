@@ -122,6 +122,7 @@ fn progress_lifecycle_through_the_real_binary() {
         ],
     );
     devai(h, &["task", "review", &id, "--verdict", "approved"]);
+    common::sign_off_if_asked(&h, &id);
     devai(h, &["task", "approve", &id]);
 
     let v = devai(h, &["task", "progress", &id]);

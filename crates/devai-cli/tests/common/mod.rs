@@ -103,3 +103,30 @@ pub fn stop_server(home: &Path) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Гейт круга: ревью больше не уводит в подпись само. Если открыт вопрос
+/// «вернуть в анализ / на подпись» — человек отвечает «на подпись», и только
+/// после этого гейт подписи открыт. Нет вопроса — ничего не делаем.
+pub fn sign_off_if_asked(home: &std::path::Path, task: &str) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
+        .arg("--home").arg(home)
+        .arg("question").arg("list").arg(task).arg("--json")
+        .output()
+        .expect("question list runs");
+    if !out.status.success() {
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Ok(rows) = serde_json::from_str::<serde_json::Value>(text.trim()) else { return };
+    let Some(list) = rows.as_array() else { return };
+    let Some(q) = list.iter().find(|x| x["status"] == "OPEN") else { return };
+    let options = q["options"].as_array().cloned().unwrap_or_default();
+    let is_cycle = options.iter().any(|o| o.as_str() == Some("на подпись"));
+    if !is_cycle { return; }
+    let Some(qid) = q["id"].as_str() else { return };
+    let _ = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
+        .arg("--home").arg(home)
+        .arg("question").arg("answer").arg(qid)
+        .arg("--text").arg("на подпись")
+        .output();
+}

@@ -395,7 +395,15 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
             "--wait",
         ],
     );
-    assert_eq!(r1["gate"], "WAITING_APPROVAL", "{r1}");
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только «на подпись» открывает гейт подписи.
+    assert_eq!(r1["gate"]["HOLD"], "WAITING_FOR_INPUT", "{r1}");
+    common::sign_off_if_asked(home.path(), &id);
+    // «на подпись» — единственная дверь в подпись: состояние читается заново,
+    // а не из снимка, снятого ДО ответа человека.
+    let st: serde_json::Value =
+        serde_json::from_str(&devai(home.path(), &["--json", "task", "get", &id])).unwrap();
+    assert_eq!(st["state"], "APPROVAL", "{st}");
 
     // Seed legacy history AT the approval gate and let the next command
     // (the migration) land before the modern approve follows.

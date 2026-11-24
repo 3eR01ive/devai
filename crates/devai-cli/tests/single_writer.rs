@@ -225,10 +225,13 @@ fn second_start_is_refused_by_name_and_a_dead_owner_is_reclaimed() {
             "--wait",
         ],
     );
+    // Прогон дошёл до КОНЦА цепочки; гейт круга спрашивает человека, и только
+    // его «на подпись» открывает гейт подписи.
     assert_eq!(
-        r["gate"], "WAITING_APPROVAL",
-        "a provably dead owner no longer blocks the run: {r}"
+        r["gate"]["HOLD"], "WAITING_FOR_INPUT",
+        "the chain ends on the review gate, not on the signature gate: {r}"
     );
+    common::sign_off_if_asked(home.path(), &id);
     let closed = devai_json(h, &["exec", "get", &exec_a]);
     assert_eq!(
         closed["status"], "FAILED",

@@ -119,6 +119,7 @@ fn workflow_mutation_render_parity() {
     assert!(so.is_empty(), "stdout must stay clean on refusal: {so}");
 
     // Approving outside APPROVAL refuses with the core guard sentence.
+    common::sign_off_if_asked(home, &id);
     let (_so, se) = fail(home, &["task", "approve", &id, "--rationale", "too early"]);
     assert!(se.contains("approve"), "{se}");
 }
