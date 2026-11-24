@@ -36,6 +36,27 @@ const code = ref("");
 const busy = ref(false);
 const failure = ref("");
 
+// Сканирование камерой САМОГО приложения: нативный сканер (плагин Tauri),
+// результат — та же строка, что даёт камера телефона, и она идёт в `pair_accept`.
+async function scan() {
+  failure.value = "";
+  try {
+    const hit = await invoke<{ content?: string }>("plugin:barcode-scanner|scan", {
+      windowed: false,
+      formats: ["QR_CODE"],
+    });
+    const text = hit?.content?.trim();
+    if (!text) {
+      failure.value = "камера не увидела код — попробуйте ещё раз";
+      return;
+    }
+    code.value = text;
+    await connect();
+  } catch (e) {
+    failure.value = String((e as { message?: string })?.message ?? e);
+  }
+}
+
 async function connect() {
   failure.value = "";
   if (!code.value.trim()) {
@@ -115,11 +136,14 @@ function continueRun() {
         <button data-testid="pair-connect-button" :disabled="busy" @click="connect">
           {{ busy ? "подключаюсь…" : "подключиться" }}
         </button>
+        <button class="pair-scan" data-testid="pair-scan-button" :disabled="busy" @click="scan">
+          сканировать QR
+        </button>
       </div>
       <p v-if="failure" class="pair-hint" data-testid="pair-failure">{{ failure }}</p>
       <p class="pair-hint muted">
-        QR можно отсканировать и камерой телефона — приложение откроется по
-        ссылке и подключится само. Код выдаёт машина: «Телефон» → «Выдать код».
+        Код выдаёт машина: «Телефон» → «Выдать код». Сканировать можно и камерой
+        телефона — приложение откроется по ссылке и подключится само.
       </p>
     </template>
     <template v-else-if="connecting">

@@ -48,6 +48,19 @@ fn bootstrap() -> session::Session {
     })
 }
 
+/// Сканер QR — только там, где есть камера (телефон). На десктопе плагин
+/// отсутствует, поэтому возвращаем пустой плагин-заглушку: список плагинов
+/// собирается одним выражением, и ветвление живёт здесь, а не в `run()`.
+#[cfg(mobile)]
+fn camera_scanner<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri_plugin_barcode_scanner::init()
+}
+
+#[cfg(not(mobile))]
+fn camera_scanner<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("barcode-scanner-missing").build()
+}
+
 /// The window's command surface: ONE platform door (`platform_call`), the
 /// machine half, and the two places the window composes a display from a
 /// single published read. There is no handler per operation — a new operation
@@ -183,6 +196,9 @@ pub fn run() {
         // JS API, never a data command (the api.ts door stays the only
         // path to platform data).
         .plugin(tauri_plugin_dialog::init())
+        // Камера-сканер существует только на телефоне: у десктопной сборки
+        // этой зависимости нет вовсе (crate `#![cfg(mobile)]`).
+        .plugin(camera_scanner())
         // The `devai://pair` scheme (task 01a1bf78): Android hands the scanned
         // link to THIS app, and the plugin forwards it to Rust — no hand-edited
         // manifest and no second app in the middle (REQ-QRAPP-02).

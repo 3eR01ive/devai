@@ -40,6 +40,8 @@ tauri = { version = "2", features = [] }
 # plugin pattern: crate dep here, init in main.rs, `dialog:allow-open` in
 # capabilities/default.json, `@tauri-apps/plugin-dialog` on the frontend.
 tauri-plugin-dialog = "2"
+# Камера: сканирование QR прямо в приложении (нативный сканер на телефоне).
+tauri-plugin-barcode-scanner = "2"
 # REQ-LAN (task 01a1be98): the phone talks to the SAME command plane over a
 # local HTTP surface. axum is a sync-friendly embeddable server;
 # qrcode renders the invitation as an SVG string, so the frontend needs no
