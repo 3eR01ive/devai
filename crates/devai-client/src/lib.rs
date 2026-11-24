@@ -22,6 +22,7 @@
 //! fact and is reported as such.
 
 pub mod platform;
+pub mod remote;
 
 pub use platform::Platform;
 
@@ -81,6 +82,9 @@ pub struct Client {
     session: &'static str,
     /// The attribution this process declares (`--actor`), when it has one.
     actor: Option<String>,
+    /// Не пусто — платформа НА ДРУГОЙ МАШИНЕ: вызовы идут через её дверь
+    /// (https + сессия спаривания), а не через локальный сокет дома.
+    remote: Option<crate::remote::RemoteDoor>,
 }
 
 impl Client {
@@ -99,7 +103,38 @@ impl Client {
             home: home.to_path_buf(),
             session,
             actor: None,
+            remote: None,
         })
+    }
+
+    /// Клиент к платформе на ДРУГОЙ машине: телефон или окно, у которого дом
+    /// живёт не здесь. Дверь — та же, что у страницы телефона (`/rpc`), и
+    /// доверие ставит спаривание, а не близость файловой системы.
+    pub fn connect_remote(addr: &str, cookie: Option<String>, session: &'static str) -> Client {
+        Client {
+            // Факты сессии читаются у двери при первом обращении; локального
+            // открытия дома здесь нет вовсе, поэтому сведения пустые и честно
+            // помечены адресом двери, а не выдуманным домом.
+            info: devai_api::discovery::ServerInfo {
+                addr: addr.to_string(),
+                socket: String::new(),
+                pid: 0,
+                home: String::new(),
+                actor: String::new(),
+                scope: "remote".to_string(),
+                surface_version: String::new(),
+                started_at_ms: 0,
+            },
+            home: PathBuf::new(),
+            session,
+            actor: None,
+            remote: Some(crate::remote::RemoteDoor::new(addr, cookie)),
+        }
+    }
+
+    /// Куда этот клиент ходит: имя адреса двери для подписи в интерфейсе.
+    pub fn door(&self) -> Option<&str> {
+        self.remote.as_ref().map(|r| r.addr.as_str())
     }
 
     /// Declare the ACTOR this process records its calls under (the same
@@ -117,6 +152,7 @@ impl Client {
             home: home.to_path_buf(),
             session: "human",
             actor: None,
+            remote: None,
         }
     }
 
@@ -131,6 +167,12 @@ impl Client {
     /// Call one operation BY NAME. The server decides whether the caller may
     /// write; the client sends no permission of its own.
     pub fn call_raw(&self, operation: &str, args: Value) -> ApiResult<Value> {
+        if let Some(remote) = &self.remote {
+            let answer = remote
+                .call(operation, &args)
+                .map_err(|e| ApiError::from_server("no_server", e))?;
+            return read_envelope(answer);
+        }
         let line = self.request_line(Some(operation), args);
         let answer = self.exchange(&line)?;
         read_envelope(answer)

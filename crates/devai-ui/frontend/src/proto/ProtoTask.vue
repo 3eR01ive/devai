@@ -991,8 +991,11 @@ const nowState = computed<string | null>(() => {
   // 1) живой прогон говорит, где идёт работа
   const run = (p.running_executions ?? [])[0];
   if (pick(run?.state)) return pick(run?.state);
-  // 2) состояние задачи, если оно само — стадия пути
+  // 2) состояние задачи, если оно само — стадия пути. REWORK — петля
+  //    ВОКРУГ реализации: подсвечивать приёмку, стоя в переделке кода, значит
+  //    показывать не «где мы», а «докуда дошли» (прецедент 18.11).
   const t = p.task ?? {};
+  if (String(t.state) === "REWORK") return "IMPLEMENTATION";
   if (pick(t.return_state)) return pick(t.return_state);
   if (pick(t.state)) return pick(t.state);
   // 3) состояние ВНЕ пути (REWORK / BLOCKED / FAILED без явного возврата):
@@ -1349,6 +1352,26 @@ function basisDay(iso: string | null | undefined): string {
 // блок вопросов показывает их по местам, а не склейкой текста.
 const stmtReview = ref<StatementReview | null>(null);
 const events = ref<WorkflowEvent[]>([]);
+
+/** Почему прогон НЕ начался после действия человека: платформа пыталась сама
+ *  и получила отказ (бюджет прогона, нет раннера). Раньше это жило только в
+ *  журнале событий — карточка показывала «прогона нет», и дело выглядело
+ *  повешенным (прецедент 18.11: вернул на доработку — и тишина). */
+const lastLaunchRefusal = computed<{ reason: string; at: string } | null>(() => {
+  const list = events.value ?? [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i] as any;
+    const kind = String(e.kind ?? "");
+    if (kind !== "execution.launch_failed" && kind !== "usage.budget_refused") continue;
+    const reason = String(e.payload?.reason ?? e.payload?.basis ?? "").trim();
+    if (!reason) continue;
+    // Между отказом и сейчас прошёл УСПЕШНЫЙ прогон — значит отказ уже не новость.
+    const later = list.slice(i + 1).some((ev: any) => String(ev.kind ?? "") === "execution.started");
+    if (later) return null;
+    return { reason, at: String(e.created_at ?? "") };
+  }
+  return null;
+});
 const answerBusy = ref<string | null>(null);
 
 const openQs = computed(() => questions.value.filter((q) => q.status === "OPEN"));
@@ -1957,7 +1980,9 @@ onMounted(load);
                 <span v-if="returnBasis.words" class="p-basis-words">{{ returnBasis.words }}</span>
                 <span v-else class="p-basis-words dim">слова не записаны — только пункты отчёта</span>
               </div>
-              <!-- отказ запуска: фраза платформы с числами, там где нажали -->
+              <!-- отказ запуска: фраза платформы с числами, там где нажали.
+                   И тот же отказ, пришедший от АВТОМАТИКИ (после возврата):
+                   иначе карточка молчит, а дело выглядит повешенным. -->
               <div
                 v-if="runNotice && runNotice.step === s.state"
                 class="p-refuse"
@@ -1966,6 +1991,14 @@ onMounted(load);
                 {{ runNotice.text }}
                 <RouterLink v-if="runNotice.budget" to="/usage" class="p-refuse-link">поднять бюджет →</RouterLink>
                 <button v-else-if="runNotice.refused && currentState === 'BLOCKED'" class="p-refuse-link act" @click="doResume">вернуть в работу →</button>
+              </div>
+              <div
+                v-else-if="lastLaunchRefusal && isNow(s)"
+                class="p-refuse bad"
+                data-testid="launch-refusal"
+              >
+                прогон не начался сам: {{ lastLaunchRefusal.reason }}
+                <RouterLink to="/usage" class="p-refuse-link">править бюджеты →</RouterLink>
               </div>
               <!-- прогоны шага: засечка = прогон, по умолчанию выбран последний -->
               <!-- почему этот прогон начался: решение человека или вердикт -->

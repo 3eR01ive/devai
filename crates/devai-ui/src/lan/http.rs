@@ -145,6 +145,14 @@ pub fn routes(lan: Arc<LanAccess>, surface: Arc<dyn Surface>) -> axum::Router {
     axum::Router::new()
         .route("/", axum::routing::get(page))
         .route("/pair", axum::routing::get(pair_probe))
+        // Телефон просит НОВЫЙ код со своей стороны (протух старое): просьба
+        // появляется в окне на машине, человек выдаёт код одним нажатием.
+        .route("/scan", axum::routing::post(scan_qr))
+        .route("/request-invite", axum::routing::post(request_invite))
+        .route(
+            "/request-invite/:id",
+            axum::routing::get(request_invite_state),
+        )
         .route("/session", axum::routing::get(session))
         .route("/rpc", axum::routing::post(rpc))
         .route("/events", axum::routing::get(events))
@@ -224,11 +232,18 @@ async fn page(
     let cookie = cookie_value(&headers, SESSION_COOKIE);
     match ctx.lan.page_load(token, cookie.as_deref(), &device) {
         PageAuth::Deny { code, message } => {
-            if code == CODE_LAN_OFF {
-                refusal_page(axum::http::StatusCode::FORBIDDEN, code, &message)
+            // Это СТРАНИЦА ДЛЯ ЧЕЛОВЕКА, а не API: Android-браузер на 401 с
+            // коротким телом показывает «Webpage not available» вместо нашего
+            // объяснения (живой прецедент 16.11 — «ошибка сразу, ничего не
+            // понятно»). Поэтому навигации отдаём 200 с текстом и типизированным
+            // кодом В ТЕЛЕ и заголовке, а честные 401 остаются у машинных
+            // путей (`POST /rpc`, `/events`, `/session`).
+            let status = if code == CODE_LAN_OFF {
+                axum::http::StatusCode::FORBIDDEN
             } else {
-                refusal_page(axum::http::StatusCode::UNAUTHORIZED, code, &message)
-            }
+                axum::http::StatusCode::OK
+            };
+            refusal_page(status, code, &message)
         }
         PageAuth::Allow { set_cookie } => {
             let mut response = index_response(&ctx);
@@ -246,6 +261,90 @@ async fn page(
             response
         }
     }
+}
+
+/// `POST /scan` — телефон присылает ФОТО QR, машина его распознаёт.
+/// Так работает камера на телефоне без https: страница берёт кадр штатной
+/// камерой (`<input capture>`), а разбор кода делает машина.
+async fn scan_qr(body: axum::body::Bytes) -> axum::response::Response {
+    match decode_invite_token(&body) {
+        Some(token) => json(axum::http::StatusCode::OK, serde_json::json!({ "token": token })),
+        None => json(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({
+                "code": "qr_unreadable",
+                "message": "код не распознан: сфотографируйте QR целиком и ровно, без блика"
+            }),
+        ),
+    }
+}
+
+/// Токен из текста QR: подходит и браузерная ссылка, и ссылка приложения.
+fn decode_invite_token(bytes: &[u8]) -> Option<String> {
+    let gray = image::load_from_memory(bytes).ok()?.to_luma8();
+    let mut prepared = rqrr::PreparedImage::prepare(gray);
+    for grid in prepared.detect_grids() {
+        if let Ok((_meta, content)) = grid.decode() {
+            if let Some(token) = token_of(&content) {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+/// `?…&token=XXX` из распознанного текста (адрес не важен: он и так известен).
+pub(crate) fn token_of(text: &str) -> Option<String> {
+    let (_head, query) = text.split_once('?')?;
+    for part in query.split('&') {
+        if let Some(value) = part.strip_prefix("token=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `POST /request-invite` — телефон просит новый код. Ничего не выдаёт: только
+/// строка просьбы в окне на машине (защита от того, чтобы любой в сети открыл
+/// себе дверь сам).
+async fn request_invite(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let device = DeviceClaim::new(header_str(&headers, "user-agent").unwrap_or(""), peer);
+    match ctx.lan.request_invite(&device) {
+        Ok(view) => json(axum::http::StatusCode::OK, serde_json::json!(view)),
+        Err(e) => json(
+            axum::http::StatusCode::FORBIDDEN,
+            serde_json::json!({ "code": e.code, "message": e.message }),
+        ),
+    }
+}
+
+/// `GET /request-invite/<id>` — состояние просьбы; после выдачи — ссылка с кодом.
+async fn request_invite_state(
+    axum::extract::State(ctx): axum::extract::State<ServerCtx>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    let Some(view) = ctx.lan.invite_request(&id) else {
+        return json(
+            axum::http::StatusCode::NOT_FOUND,
+            serde_json::json!({ "state": "unknown" }),
+        );
+    };
+    let token = ctx.lan.granted_token_of(&id);
+    let (url, app_url) = match (&token, view.state.as_str()) {
+        (Some(token), "granted") => ctx.lan.invite_urls(token),
+        _ => (None, None),
+    };
+    json(
+        axum::http::StatusCode::OK,
+        serde_json::json!({ "state": view.state, "token": token, "url": url, "app_url": app_url }),
+    )
 }
 
 /// `GET /session` — the machine's own status facts for the page it serves.
@@ -500,21 +599,133 @@ fn refusal_page(
         CODE_LAN_OFF => Some(PairRefusal::AccessClosed),
         _ => None,
     };
-    let body = match refusal {
-        Some(refusal) => format!(
-            "<!doctype html><meta charset=\"utf-8\"><title>{title}</title>\
-             <h1>{title}</h1><p>{hint}</p>",
-            title = refusal.text(),
-            hint = refusal.hint(),
-        ),
-        None => message.to_string(),
+    let (title, hint) = match refusal {
+        Some(refusal) => (refusal.text().to_string(), refusal.hint().to_string()),
+        None => ("доступ не подтверждён".to_string(), message.to_string()),
     };
+    // Полноценный документ и ЯВНЫЙ следующий шаг: страницу читает человек,
+    // потерявший приглашение, а не отладчик.
+    let body = format!(
+        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{title}</title></head>\
+         <body style=\"font:16px/1.5 system-ui,sans-serif;margin:2rem;max-width:38rem\">\
+         <h1 style=\"font-size:1.4rem\">{title}</h1>\
+         <p>{hint}</p>\
+         <p style=\"color:#666\">Чтобы подключиться заново: в окне devai на машине откройте \
+         «Телефон» и нажмите «Ещё приглашение» — появится свежий QR-код и ссылка. \
+         Уже подключённые телефоны при этом не отключаются.</p>\
+         <form method=\"get\" action=\"/\" style=\"margin:1.5rem 0\">\
+         <label for=\"token\" style=\"display:block;margin-bottom:.4rem\">\
+         Уже есть новый код с машины? Вставьте его здесь</label>\
+         <div style=\"display:flex;gap:.5rem\">\
+         <input id=\"token\" name=\"token\" autocapitalize=\"off\" autocomplete=\"off\" spellcheck=\"false\"\
+         inputmode=\"text\" required style=\"flex:1;font:inherit;padding:.5rem;border:1px solid #ccc;border-radius:.4rem\">\
+         <button type=\"submit\" style=\"font:inherit;padding:.5rem .9rem\">Подключиться</button>\
+         </div></form>\
+         <p style=\"color:#666\">Код одноразовый: одна ссылка — одно устройство. Если приложение\
+         уже стоит, его можно открыть и отсканировать QR заново:</p>\
+         <p><a href=\"devai://pair\" style=\"color:#0a63c9\">Открыть приложение и сканировать</a></p>\
+         <p style=\"margin:1.2rem 0 .4rem\">\
+         <button id=\"scan\" type=\"button\" style=\"font:inherit;padding:.7rem 1rem;font-weight:600\">\
+         Сканировать QR камерой</button></p>\
+         <input id=\"shot\" type=\"file\" accept=\"image/*\" capture=\"environment\" style=\"display:none\">\
+         <p><button id=\"ask\" type=\"button\" style=\"font:inherit;padding:.6rem 1rem\">\
+         Попросить новый код у машины</button> <span id=\"ask-state\" style=\"color:#666\"></span></p>\
+         <script>\
+         (function(){{ \
+           // КАМЕРА: системная (через <input capture>) — браузер по обычному http \
+           // камеру странице не даёт, а фото даёт всегда. Распознаёт машина. \
+           var shot=document.getElementById('shot'), sc=document.getElementById('scan'), \
+               st=document.getElementById('ask-state'), vid=document.getElementById('cam'); \
+           async function sendBlob(blob){{ \
+             st.textContent='смотрю снимок…'; \
+             try {{ \
+               var r=await fetch('/scan',{{method:'POST',body:blob}}); \
+               var d=await r.json(); \
+               if(r.ok&&d.token){{ st.textContent='код распознан — подключаюсь…'; \
+                 location.replace('/?token='+encodeURIComponent(d.token)); return true; }} \
+               st.textContent=d.message||'код не распознан'; \
+             }} catch(e){{ st.textContent='сеть недоступна'; }} \
+             return false; \
+           }} \
+           if(sc){{ \
+             sc.addEventListener('click', async function(){{ \
+               // СНАЧАЛА настоящая камера: браузер спросит РАЗРЕШЕНИЕ — это и есть \
+               // то, что просил оператор. Работает только по https (мы его отдаём). \
+               if(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia){{ \
+                 try {{ \
+                   var stream=await navigator.mediaDevices.getUserMedia({{video:{{facingMode:'environment'}}}}); \
+                   if(!vid){{ vid=document.createElement('video'); vid.id='cam'; \
+                     vid.setAttribute('playsinline',''); vid.muted=true; \
+                     vid.style.cssText='width:100%;border-radius:.5rem;margin:.6rem 0'; \
+                     sc.parentNode.insertBefore(vid, sc); }} \
+                   vid.srcObject=stream; await vid.play(); \
+                   st.textContent='наведите камеру на QR и нажмите «Снять код»'; \
+                   var take=document.createElement('button'); take.type='button'; \
+                   take.textContent='Снять код'; \
+                   take.style.cssText='font:inherit;padding:.6rem 1rem;margin-right:.5rem'; \
+                   sc.parentNode.insertBefore(take, sc); \
+                   take.addEventListener('click', async function(){{ \
+                     var c=document.createElement('canvas'); \
+                     c.width=vid.videoWidth||1280; c.height=vid.videoHeight||720; \
+                     c.getContext('2d').drawImage(vid,0,0,c.width,c.height); \
+                     c.toBlob(function(b){{ sendBlob(b).then(function(ok){{ \
+                       if(ok){{ stream.getTracks().forEach(function(t){{t.stop();}}); }} }}); }}, 'image/png'); \
+                   }}); \
+                   return; \
+                 }} catch(e){{ \
+                   st.textContent='камера недоступна: '+((e&&e.name)||'')+' — покажу системную камеру'; \
+                 }} \
+               }} \
+               if(shot) shot.click(); \
+             }}); \
+           }} \
+           if(shot){{ \
+             shot.addEventListener('change', async function(){{ \
+               if(!shot.files||!shot.files[0]) return; \
+               sc.disabled=true; \
+               await sendBlob(shot.files[0]); \
+               sc.disabled=false; shot.value=''; \
+             }}); \
+           }} \
+           var b=document.getElementById('ask'), s=document.getElementById('ask-state'); \
+           if(!b) return; \
+           b.addEventListener('click', async function(){{ \
+             b.disabled=true; s.textContent='просьба отправлена, ждём подтверждения на машине…'; \
+             try {{ \
+               var r=await fetch('/request-invite',{{method:'POST'}}); \
+               var d=await r.json(); \
+               if(!r.ok){{ s.textContent=d.message||'машина отказала'; b.disabled=false; return; }} \
+               var id=d.id; \
+               for(var i=0;i<120;i++){{ \
+                 await new Promise(function(t){{setTimeout(t,2000);}}); \
+                 var st=await (await fetch('/request-invite/'+encodeURIComponent(id))).json(); \
+                 if(st.state==='granted'&&st.token){{ \
+                   s.textContent='код выдан — подключаюсь…'; \
+                   location.replace('/?token='+encodeURIComponent(st.token)); return; \
+                 }} \
+                 if(st.state!=='pending'){{ s.textContent='просьба больше не действует — попросите снова'; b.disabled=false; return; }} \
+               }} \
+               s.textContent='не дождались подтверждения'; b.disabled=false; \
+             }} catch(e){{ s.textContent='сеть недоступна'; b.disabled=false; }} \
+           }}); \
+         }})(); \
+         </script>\
+         <p style=\"color:#999;font-size:.8rem\">код: {code}</p>\
+         </body></html>"
+    );
     let mut response = axum::response::Response::new(axum::body::Body::from(body));
     *response.status_mut() = status;
     response.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
     );
+    if let Ok(value) = axum::http::HeaderValue::from_str(code) {
+        response
+            .headers_mut()
+            .insert("x-devai-refusal", value);
+    }
     response
 }
 
@@ -759,8 +970,24 @@ mod tests {
     fn an_unpaired_client_gets_neither_shell_nor_rpc() {
         let (lan, _dir) = context();
         let router = router(lan);
-        let (status, _, _) = call(&router, "GET", "/", None, "");
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // СТРАНИЦА (навигация) объясняет и отдаётся с 200: Android-браузер
+        // превращал наши 401 в «Webpage not available» и человек не понимал,
+        // что делать. Закрытость двери доказывается НЕ статусом, а тем, чего
+        // на странице нет: оболочки приложения, а значит и доступа.
+        let (status, headers, body) = call(&router, "GET", "/", None, "");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
+            "lan_token_required"
+        );
+        assert!(!body.contains("/assets/"), "оболочка не отдана: {body}");
+        assert!(body.contains("Ещё приглашение"), "сказано, что делать: {body}");
+        // Человеку не нужно искать машину ради повторного ввода: код можно
+        // вставить прямо здесь, а приложение — открыть ссылкой и отсканировать.
+        assert!(body.contains("<form"), "форма для нового кода: {body}");
+        assert!(body.contains("name=\"token\""), "поле кода: {body}");
+        assert!(body.contains("devai://pair"), "путь в приложение: {body}");
+        // Машинная дверь остаётся честно закрытой.
         let (status, _, _) = call(&router, "POST", "/rpc", None, "{\"op\":\"task.list\"}");
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
@@ -784,11 +1011,13 @@ mod tests {
         );
         let (status, _, _) = call(&router, "GET", "/", Some(&cookie), "");
         assert_eq!(status, StatusCode::OK);
-        let (status, _, _) = call(&router, "GET", &format!("/?token={invite}"), None, "");
+        let (status, headers, _) = call(&router, "GET", &format!("/?token={invite}"), None, "");
+        // Дверь закрыта — это доказывает типизированный отказ, а не статус:
+        // страницу человеку отдаём с 200, чтобы браузер её показал.
+        assert_eq!(status, StatusCode::OK, "a used invitation is dead (shell not served)");
         assert_eq!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "a used invitation is dead"
+            headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
+            "lan_token_invalid"
         );
         let (status, _, body) = call(
             &router,
@@ -947,6 +1176,35 @@ mod tests {
         assert!(body.contains(STATE_CLOSED), "{body}");
     }
 
+    /// Камера: телефон шлёт ФОТО QR, машина распознаёт код. Токен достаём из
+    /// обеих форм ссылки (браузерной и приложенческой), мусор — честный отказ.
+    #[test]
+    fn a_photographed_qr_yields_the_invitation_token() {
+        assert_eq!(
+            token_of("https://192.168.10.247:37581/?token=abc123").as_deref(),
+            Some("abc123")
+        );
+        assert_eq!(
+            token_of("devai://pair?addr=192.168.10.247%3A37581&token=deadbeef").as_deref(),
+            Some("deadbeef")
+        );
+        assert_eq!(token_of("http://host/?token="), None, "пустой код — не код");
+        assert_eq!(token_of("не ссылка вовсе"), None);
+
+        // Распознавание настоящего изображения: QR, снятый с экрана машины.
+        let png = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("command -v qrencode >/dev/null && qrencode -o - -t PNG 'http://h/?token=ok9' ")
+            .output();
+        if let Ok(out) = png {
+            if out.status.success() && !out.stdout.is_empty() {
+                assert_eq!(decode_invite_token(&out.stdout).as_deref(), Some("ok9"));
+            }
+        }
+        // Мусор вместо снимка — не паника, а «не распознан».
+        assert_eq!(decode_invite_token(b"not an image"), None);
+    }
+
     /// REQ-QRAPP-06 AC1/AC3: a browser that presents a dead code reads the
     /// same sentence the app would show — «приглашение просрочено» — instead
     /// of a bare status or a generic «ошибка».
@@ -955,7 +1213,13 @@ mod tests {
         let (lan, _dir) = context();
         let router = router(lan.clone());
         let (status, headers, body) = call(&router, "GET", "/?token=deadbeef", None, "");
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // 200 — это ФОРМА ответа человеку (иначе браузер прячет наш текст),
+        // а не разрешение: типизированный отказ едет заголовком.
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
+            "lan_token_invalid"
+        );
         assert_eq!(
             headers.get("content-type").unwrap().to_str().unwrap(),
             "text/html; charset=utf-8"
@@ -966,7 +1230,7 @@ mod tests {
         let invite = lan.status().token.unwrap();
         let _ = pair(&router, &invite);
         let (status, _, body) = call(&router, "GET", &format!("/?token={invite}"), None, "");
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(status, StatusCode::OK);
         assert!(body.contains("приглашение просрочено"), "{body}");
     }
 
@@ -1039,8 +1303,12 @@ mod tests {
         let (_, cookie) = pair(&router, &invite);
         // The device was disconnected: its cookie is worthless, the access on.
         lan.disconnect(&lan.status().devices[0].id);
-        let (status, _, body) = call(&router, "GET", "/", Some(&cookie), "");
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, headers, body) = call(&router, "GET", "/", Some(&cookie), "");
+        assert_eq!(status, StatusCode::OK, "оболочка не отдана — это и есть отказ");
+        assert_eq!(
+            headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
+            "lan_token_required"
+        );
         assert!(body.contains("доступ закрыт"), "{body}");
         assert!(!body.contains("нужен код приглашения"), "{body}");
     }

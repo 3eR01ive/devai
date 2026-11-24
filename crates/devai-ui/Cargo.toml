@@ -46,12 +46,26 @@ tauri-plugin-dialog = "2"
 # QR dependency of its own; libc reads the machine's interface list
 # (getifaddrs) for the LAN binding and the network-change watchdog.
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "query", "tokio"] }
+# Камера на телефоне: браузер открывает её странице только в ЗАЩИЩЁННОМ
+# контексте (https). Свой самоподписанный сертификат + собственный слой TLS —
+# без этого «сканировать QR» физически невозможно на http://192.168…
+# Провайдер подписей — RING, а не aws-lc: второе тянет C-библиотеку, которая не
+# собирается под Android без отдельной возни, а нужен нам только TLS двери.
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"] }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }
 # The phone's `/events` door forwards the server's stream as an axum body
 # (REQ-SRV-06 AC2); `unfold` is the smallest Stream adapter that turns the
 # blocking pipe's channel into one, and it needs no extra runtime.
 futures-util = { version = "0.3", default-features = false }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# Телефон сканирует QR КАМЕРОЙ, а распознаёт код МАШИНА: страница по обычному
+# http не имеет доступа к камере через getUserMedia (нужен https), зато системная
+# камера даёт кадр по <input capture>. Поэтому фото уходит на машину и
+# разбирается здесь — rqrr читает QR, image разбирает jpeg/png.
+rqrr = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2"
 # REQ-QRAPP-02: the invitation link is a `devai://pair` scheme. On Android the
 # plugin's build script writes the intent-filter into the generated manifest

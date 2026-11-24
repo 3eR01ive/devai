@@ -11,7 +11,7 @@
 // приложение: шапка читает общий стор секции (inbox.ts),
 // собственного таймера и второго вызова `inbox_view` здесь нет.
 import { computed, onErrorCaptured, onMounted, onUnmounted, ref } from "vue";
-import { isRpcTransport, pairingShell, toUiError } from "./api";
+import { isPhoneClient, isRpcTransport, pairingShell, toUiError } from "./api";
 import { degradedBanner } from "./homes-view";
 import { subscribeWait, waitError, waitSnapshot } from "./inbox";
 import { activeSnapshot, subscribeActive } from "./active";
@@ -64,7 +64,15 @@ onMounted(async () => {
   try {
     await sessionStore.refresh();
   } catch (e) {
-    error.value = toUiError(e);
+    const refusal = toUiError(e);
+    // Телефон своего дома не имеет: «сервер не запущен» здесь значит «ещё не
+    // подключён к машине». Показываем экран, где вводят код, а не пустые
+    // экраны с ошибкой (живой прецедент 24.11: ни поля, ни кнопки не было).
+    if (isPhoneClient() && refusal.code === "no_server" && !window.location.hash.startsWith("#/pair")) {
+      window.location.hash = "#/pair?step=enter";
+      return;
+    }
+    error.value = refusal;
   }
   unsubscribe = subscribeWait();
   unsubscribeActive = subscribeActive();

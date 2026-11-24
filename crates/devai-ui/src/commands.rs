@@ -37,6 +37,9 @@ use crate::session::SessionInfo;
 /// name, answered by `devai demon` (REQ-SRV-05 AC2/AC4). What remains here is
 /// the machine half — which home the operator watches, the LAN access, and the
 /// one section the window composes for display out of a single read.
+/// Дверь машины, к которой ходит ЭТО окно/приложение, живёт в
+/// `devai_client::remote` (адрес и сессия из одноразового кода): здесь только
+/// состояние окна, и своей копии формата файла у него нет.
 pub struct AppState {
     pub session: std::sync::Mutex<SessionInfo>,
     /// LAN access to the phone (task 01a1be98): the access state machine,
@@ -53,7 +56,24 @@ impl AppState {
     /// working around it.
     fn api(&self) -> Platform {
         let info = self.session();
+        // Дом машины, на которой стоит сервер, и дом, где запущено ЭТО окно, —
+        // не всегда один и тот же (телефон, окно на другой машине). Тогда
+        // клиент ходит через дверь той машины: `remote-door.json` в домашнем
+        // каталоге окна называет адрес и сессию спаривания.
+        if let Some(door) = self.remote_door() {
+            return Platform::remote(&door.addr, door.cookie.clone(), info.actor.clone());
+        }
         Platform::new(std::path::PathBuf::from(&info.home), info.actor.clone())
+    }
+
+    /// Машина-дверь этого клиента (`<домашний каталог окна>/remote-door.json`).
+    fn remote_door(&self) -> Option<devai_client::remote::RemoteDoor> {
+        // Файл лежит РЯДОМ С ДОМОМ приложения — там же, куда его пишет
+        // спаривание. Отдельный каталог `dirs::data_dir()` (он же на Android
+        // пуст) давал «файл записан, а клиент его не видит»: приложение
+        // продолжало искать сервер у себя.
+        let home = self.session().home.clone();
+        devai_client::remote::load_door(std::path::Path::new(&home))
     }
 
     /// ONE operation by name, answered as the platform's own typed view.
@@ -391,6 +411,11 @@ pub const COMMAND_CONTRACTS: &[CommandContract] = &[
     },
     CommandContract {
         command: "lan_disable",
+        version: 1,
+        breaking: "",
+    },
+    CommandContract {
+        command: "lan_grant_invite",
         version: 1,
         breaking: "",
     },

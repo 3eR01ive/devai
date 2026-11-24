@@ -19,6 +19,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { PAIR_CONNECT_TIMEOUT_MS, requestPairingRun } from "../pairingWatch";
 import { pairRefusal } from "../pairState";
+import { invoke } from "../api";
 
 const route = useRoute();
 const reason = computed(() => {
@@ -28,6 +29,31 @@ const reason = computed(() => {
 const connecting = computed(() => route.query.step === "connect");
 const refusal = computed(() => (connecting.value ? null : pairRefusal(reason.value)));
 const canReturn = computed(() => route.query.return === "1");
+// Экран ввода кода: приложение без дома (или после сбоя подключения) — здесь
+// можно вписать код приглашения текстом и подключиться, не выходя из окна.
+const entering = computed(() => route.query.step === "enter");
+const code = ref("");
+const busy = ref(false);
+const failure = ref("");
+
+async function connect() {
+  failure.value = "";
+  if (!code.value.trim()) {
+    failure.value = "вставьте код приглашения или ссылку из окна машины";
+    return;
+  }
+  busy.value = true;
+  try {
+    await invoke("pair_accept", { raw: code.value });
+    // Дверь записана — приложение перезапускает себя уже как клиент машины.
+    window.location.replace(`${window.location.origin}${window.location.pathname}#/`);
+    window.location.reload();
+  } catch (e) {
+    failure.value = String((e as { message?: string })?.message ?? e);
+  } finally {
+    busy.value = false;
+  }
+}
 const stalled = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -69,7 +95,34 @@ function continueRun() {
 
 <template>
   <section class="panel" data-testid="pair-screen">
-    <template v-if="connecting">
+    <template v-if="entering">
+      <h2 style="margin: 0 0 8px">подключение к машине</h2>
+      <p class="pair-hint muted">
+        У этого приложения нет своего дома — оно работает как клиент машины,
+        где запущена платформа. Вставьте код приглашения (или ссылку из QR)
+        и подключитесь.
+      </p>
+      <div class="pair-form">
+        <input
+          v-model="code"
+          class="pair-code"
+          data-testid="pair-code"
+          placeholder="код приглашения или ссылка"
+          autocomplete="off"
+          spellcheck="false"
+          @keyup.enter="connect"
+        />
+        <button data-testid="pair-connect-button" :disabled="busy" @click="connect">
+          {{ busy ? "подключаюсь…" : "подключиться" }}
+        </button>
+      </div>
+      <p v-if="failure" class="pair-hint" data-testid="pair-failure">{{ failure }}</p>
+      <p class="pair-hint muted">
+        QR можно отсканировать и камерой телефона — приложение откроется по
+        ссылке и подключится само. Код выдаёт машина: «Телефон» → «Выдать код».
+      </p>
+    </template>
+    <template v-else-if="connecting">
       <h2 style="margin: 0 0 8px">подключаюсь к дому…</h2>
       <p class="pair-hint muted" data-testid="pair-connect">
         Приглашение принято. Спрашиваю машину — если она в этой сети и приглашение
@@ -98,6 +151,23 @@ function continueRun() {
 </template>
 
 <style scoped>
+.pair-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+  max-width: 560px;
+}
+.pair-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--card, #141a21);
+  color: var(--ink, #e9eef4);
+  border: 1px solid var(--line, #242e39);
+  border-radius: 8px;
+  font: inherit;
+}
 .pair-hint {
   max-width: 560px;
   line-height: 1.45;

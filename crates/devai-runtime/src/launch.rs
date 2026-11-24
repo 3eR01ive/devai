@@ -150,8 +150,28 @@ pub fn runner_exe() -> Option<PathBuf> {
             .unwrap_or_default();
         // The CLI binary is `devai` (also under target/<profile>/); a UI or a
         // test harness is NOT a runner and must not be executed as one.
-        if stem == "devai" || stem == "devai-cli" {
+        if (stem == "devai" || stem == "devai-cli") && exe.is_file() {
             return Some(exe);
+        }
+        // Пересборка «из-под» живого сервера: файл, из которого он запущен,
+        // заменён и помечен `(deleted)` — такой путь не исполняется, а env
+        // задним числом не поставить. Ищем рядом живую копию раннера, иначе
+        // каждая попытка роли падала «no platform runner binary» и задача
+        // парковалась по тормозу (живой прецедент 17.11: «поправил постановку
+        // и всё, тупик»).
+        let here = exe.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let mut candidates: Vec<PathBuf> = vec![
+            here.join("devai"),
+            here.join("..").join("devai"),
+            here.join("..").join("..").join("devai"),
+        ];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join(".local/bin/devai"));
+        }
+        for candidate in candidates {
+            if candidate.is_file() && candidate != exe {
+                return Some(candidate);
+            }
         }
     }
     std::env::var_os("PATH").and_then(|paths| {
@@ -173,9 +193,13 @@ fn requested_runner(requested: Option<&Path>) -> Result<PathBuf, LaunchError> {
             p.display()
         ))),
         None => runner_exe().ok_or_else(|| {
+            // Человеку нужно ДЕЙСТВИЕ, а не загадка: чаще всего сервер запущен
+            // из файла, который с тех пор пересобрали, — лечится перезапуском.
             LaunchError::NoRunner(
-                "no platform runner binary — set DEVAI_RUNNER to the `devai` executable \
-                 (the role is never run inside the caller)"
+                "не найден исполняемый файл платформы для запуска роли: сервер запущен из \
+                 файла, который с тех пор заменён или удалён пересборкой — перезапустите \
+                 `devai demon`. (Или укажите путь: DEVAI_RUNNER=<путь к devai>.) Роль никогда \
+                 не исполняется внутри вызвавшего процесса"
                     .to_string(),
             )
         }),
@@ -452,8 +476,9 @@ pub fn launch(req: &LaunchRequest) -> Result<LaunchOutcome, LaunchError> {
     }
     .ok_or_else(|| {
         LaunchError::NoRunner(
-            "no platform runner binary — set DEVAI_RUNNER to the `devai` executable \
-             (the role is never run inside the caller)"
+            "не найден исполняемый файл платформы для запуска роли: сервер запущен из \
+             файла, который с тех пор заменён или удалён пересборкой — перезапустите \
+             `devai demon`. (Или укажите путь: DEVAI_RUNNER=<путь к devai>.)"
                 .to_string(),
         )
     })?;

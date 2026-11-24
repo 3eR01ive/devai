@@ -640,6 +640,81 @@ mod mobile {
         }
     }
 
+    /// Спаривание ЦЕЛИКОМ на стороне приложения: разобрать ссылку, обменять
+    /// одноразовый код на сессию двери (TLS с самоподписанным сертификатом
+    /// принимает Rust, а не webview), записать `remote-door.json` и открыть
+    /// страницу МАШИНЫ. `None` — ссылка не наша, пусть решает прежний путь.
+    fn pair_native(app: &AppHandle, raw: &str) -> Option<PairTask> {
+        let local = net::local_ipv4s();
+        let link = match plan_link(raw, &local) {
+            Ok(link) => link,
+            Err(refusal) => {
+                eprintln!(
+                    "devai-ui: ссылка спаривания отклонена ({refusal:?}), мои адреса: {local:?}"
+                );
+                return None;
+            }
+        };
+        // Приложение — это webview, и он не принимает самоподписанный
+        // сертификат https-двери (net_error -202). Поэтому ведём его на
+        // ПРОСТУЮ дверь той же машины (http, порт ниже на единицу — её держит
+        // тот же сервер): сканирование → адрес → приложение как клиент, без
+        // сертификатов и без нативного проксирования.
+        // Дальше сеть — ТОЛЬКО в Rust: webview остаётся на СВОЕЙ странице
+        // (никакой навигации на чужой origin, никаких самоподписанных
+        // сертификатов в webview). Дверь машины хранится рядом с домом
+        // приложения, и каждый вызов идёт через неё из `commands::call`.
+        let addr = link.addr.to_string();
+        let door = devai_client::remote::RemoteDoor::new(addr.clone(), None);
+        match door.login(&link.token) {
+            Ok(cookie) => match remember_door(app, &addr, &cookie) {
+                Ok(()) => {
+                    eprintln!("devai-ui: подключён к {addr}");
+                    Some(PairTask::Idle)
+                }
+                Err(e) => {
+                    eprintln!("devai-ui: не записал дверь {addr}: {e}");
+                    None
+                }
+            },
+            Err(e) => {
+                eprintln!("devai-ui: спаривание не сложилось: {e}");
+                None
+            }
+        }
+    }
+
+    /// Своя страница приложения — куда возвращаемся после спаривания.
+    fn own_base(app: &AppHandle) -> String {
+        screen_base(own_page(app)).unwrap_or_else(|| "http://tauri.localhost/".into())
+    }
+
+    /// Адрес машины, к которой это приложение уже спарено.
+    fn door_addr(app: &AppHandle) -> Option<String> {
+        let state = app.state::<crate::commands::AppState>();
+        let home = state.session().home.clone();
+        devai_client::remote::load_door(std::path::Path::new(&home)).map(|d| d.addr)
+    }
+
+    /// Адрес и сессия двери — рядом с домом приложения.
+    fn remember_door(app: &AppHandle, addr: &str, cookie: &str) -> Result<(), String> {
+        let state = app.state::<crate::commands::AppState>();
+        let home = state.session().home.clone();
+        devai_client::remote::save_door(std::path::Path::new(&home), addr, cookie)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Выполнить решение: навигация окна либо забыть прежнюю сессию.
+    fn apply(app: AppHandle, task: PairTask) {
+        match task {
+            PairTask::Go { url } => {
+                let screen = PhoneWindow { app };
+                screen.open(&url);
+            }
+            _ => {}
+        }
+    }
+
     /// Called once from `run()` on a mobile target.
     pub fn start(app: &AppHandle, store_path: PathBuf) {
         // The bundled page address is known NOW and stays valid even when the
@@ -654,14 +729,26 @@ mod mobile {
             Arc::new(PhoneWindow { app: app.clone() }),
         ));
 
-        // A link that arrives while the app runs (Android singleTask keeps one
-        // activity, so the second scan lands in the SAME window — REQ-QRAPP-02
-        // AC4, REQ-QRAPP-04 AC1).
+        // Ссылка, пришедшая на работающее приложение (Android singleTask держит
+        // одно окно): спариваем САМИ, в Rust. Страница приложения живёт на
+        // `http://tauri.localhost` и не может ни принять самоподписанный
+        // сертификат двери, ни пройти её CORS — отсюда «Машина пока не
+        // ответила» при живом сервере (живой прецедент 18.11).
+        // Запуск ПО ИКОНКЕ после спаривания: приложение помнит машину и
+        // открывает её страницу само, а не показывает свои пустые экраны с
+        // «сервер не запущен».
+        // Спарено ранее — ничего не навигируем: своя страница уже спрашивает
+        // дверь через remote-door.json. Навигация на https тут была бы
+        // ОШИБКОЙ: webview отвергает самоподписанный сертификат.
         let handle = app.clone();
         app.deep_link().on_open_url(move |event| {
             let session = handle.state::<PairSession>();
             for url in event.urls() {
-                let _ = session.accept_scan(url.as_str());
+                if let Some(task) = pair_native(&handle, url.as_str()) {
+                    apply(handle.clone(), task);
+                } else {
+                    let _ = session.accept_scan(url.as_str());
+                }
             }
         });
     }
@@ -669,8 +756,28 @@ mod mobile {
     /// The page's first question. The launching intent is read HERE — the
     /// plugin learns it while the page loads, which is exactly when the page
     /// asks — and handed to the session, so the decision itself stays testable.
+    /// Принять код, вписанный человеком: тот же путь, что и ссылка из камеры.
+    pub fn accept(app: &AppHandle, raw: &str) -> Result<(), String> {
+        match pair_native(app, raw) {
+            Some(_) => Ok(()),
+            None => Err(
+                "не подключился: код не подошёл, просрочен или машина не в этой сети — \
+                 возьмите новый код в окне машины"
+                    .into(),
+            ),
+        }
+    }
+
     pub fn boot(app: &AppHandle) -> PairTask {
         let launched = launched_link(app);
+        // ХОЛОДНЫЙ старт по скану: ссылка приходит намерением запуска, и
+        // спаривать её должен Rust (страница внутри webview не может принять
+        // сертификат двери). Прежний путь оставлен запасным.
+        if let Launch::Link(raw) = &launched {
+            if let Some(task) = pair_native(app, raw) {
+                return task;
+            }
+        }
         app.state::<PairSession>()
             .boot_with(launched, &net::local_ipv4s())
     }
@@ -720,6 +827,11 @@ mod mobile {
 
     pub fn start(_app: &tauri::AppHandle, _store_path: PathBuf) {}
 
+    /// На десктопе код подключения не вводят: дом у окна свой.
+    pub fn accept(_app: &tauri::AppHandle, _raw: &str) -> Result<(), String> {
+        Err("это окно подключено к своему дому — код нужен только приложению без дома".into())
+    }
+
     pub fn boot(_app: &tauri::AppHandle) -> PairTask {
         PairTask::Idle
     }
@@ -731,6 +843,20 @@ mod mobile {
 
 #[allow(unused_imports)] // desktop registers nothing to start
 pub use mobile::start;
+
+/// Принять код подключения, введённый ЧЕЛОВЕКОМ в приложении текстом.
+///
+/// Тот же путь, что и скан камерой: разбор ссылки, обмен, запись двери.
+/// Отдельная дверь нужна потому, что приложение, у которого нет дома,
+/// не может «отсканировать» — ему надо дать вписать код руками.
+#[tauri::command]
+pub fn pair_accept(app: tauri::AppHandle, raw: String) -> Result<(), String> {
+    let raw = raw.trim().to_string();
+    if raw.is_empty() {
+        return Err("пустой код — вставьте код приглашения или ссылку".into());
+    }
+    mobile::accept(&app, &raw)
+}
 
 /// The window asks what to do (once per page mount, in the app's own page).
 #[tauri::command]
@@ -776,7 +902,7 @@ mod tests {
         assert_eq!(plan_link(&other, &local()), Err(PairRefusal::WrongNetwork));
         // A broken link is a bad link, not a network fact.
         assert_eq!(
-            plan_link("http://192.168.1.20:4567/", &local()),
+            plan_link("https://192.168.1.20:4567/", &local()),
             Err(PairRefusal::BadLink)
         );
     }
@@ -796,7 +922,7 @@ mod tests {
         ] {
             let target = refusal_target(refusal, current, base).expect("a screen exists");
             assert!(
-                target.starts_with("http://192.168.1.20:4567/#/pair?reason="),
+                target.starts_with("https://192.168.1.20:4567/#/pair?reason="),
                 "{} must stay on the open home, got {target}",
                 refusal.code()
             );
@@ -827,7 +953,7 @@ mod tests {
             panic!("a valid invitation must be asked about: {task:?}");
         };
         assert_eq!(asked, "192.168.1.20:4567");
-        assert_eq!(url, "http://192.168.1.20:4567/pair?token=0123456789abcdef");
+        assert_eq!(url, "https://192.168.1.20:4567/pair?token=0123456789abcdef");
         assert_eq!(timeout_ms, pair::PROBE_TIMEOUT.as_millis() as u64);
 
         let link = plan_link(&raw, &local()).unwrap();
@@ -843,7 +969,7 @@ mod tests {
             outcome,
             PairOutcome::Open {
                 addr: home(),
-                url: "http://192.168.1.20:4567/?token=0123456789abcdef".into(),
+                url: "https://192.168.1.20:4567/?token=0123456789abcdef".into(),
             }
         );
     }
@@ -899,7 +1025,7 @@ mod tests {
                 assert_eq!(refusal, PairRefusal::InviteExpired);
                 assert_eq!(
                     url.as_deref(),
-                    Some("http://192.168.1.30:4567/#/pair?reason=invite_expired&return=1")
+                    Some("https://192.168.1.30:4567/#/pair?reason=invite_expired&return=1")
                 );
             }
             other => panic!("must be refused: {other:?}"),
@@ -958,7 +1084,7 @@ mod tests {
             resume(remembered(home(), None), &local()),
             Resumed::Home {
                 addr: home(),
-                url: "http://192.168.1.20:4567/".into(),
+                url: "https://192.168.1.20:4567/".into(),
             }
         );
         assert_eq!(
@@ -1017,7 +1143,7 @@ mod tests {
                 current,
                 Some("http://tauri.localhost/")
             ),
-            PairTask::go("http://192.168.1.20:4567/#/pair?reason=wrong_network&return=1")
+            PairTask::go("https://192.168.1.20:4567/#/pair?reason=wrong_network&return=1")
         );
         // The new machine IS in the phone's network: the invitation is asked
         // about, and the machine's refusal lands on the CURRENT home.
@@ -1039,7 +1165,7 @@ mod tests {
         assert_eq!(
             outcome,
             PairOutcome::Refuse {
-                url: Some("http://192.168.1.20:4567/#/pair?reason=invite_expired&return=1".into()),
+                url: Some("https://192.168.1.20:4567/#/pair?reason=invite_expired&return=1".into()),
                 refusal: PairRefusal::InviteExpired,
             }
         );
@@ -1051,7 +1177,7 @@ mod tests {
     #[test]
     fn the_task_wire_shape_is_pinned_in_the_frontend() {
         let task = PairTask::Probe {
-            url: "http://192.168.1.20:4567/pair?token=abc".into(),
+            url: "https://192.168.1.20:4567/pair?token=abc".into(),
             addr: "192.168.1.20:4567".into(),
             timeout_ms: 1500,
         };
@@ -1160,7 +1286,7 @@ mod tests {
             panic!("a scanned invitation must be asked about");
         };
         assert_eq!(asked, "192.168.1.20:4567");
-        assert_eq!(url, "http://192.168.1.20:4567/pair?token=abc");
+        assert_eq!(url, "https://192.168.1.20:4567/pair?token=abc");
     }
 
     /// R2: the SAME intent delivered twice while the process runs is taken
@@ -1234,8 +1360,8 @@ mod tests {
             panic!("probe expected");
         };
         let task = session.report(&asked, Some(pair::STATUS_INVITE), &local());
-        assert_eq!(task, PairTask::go("http://192.168.1.20:4567/?token=abc"));
-        assert_eq!(window.last(), "http://192.168.1.20:4567/?token=abc");
+        assert_eq!(task, PairTask::go("https://192.168.1.20:4567/?token=abc"));
+        assert_eq!(window.last(), "https://192.168.1.20:4567/?token=abc");
         // The home is remembered; the code is not.
         let remembered = session.store_load_for_tests();
         assert_eq!(remembered.home, Some(home()));
@@ -1295,11 +1421,11 @@ mod tests {
         let task = session.report(&asked, Some(pair::STATUS_REFUSED), &local());
         assert_eq!(
             task,
-            PairTask::go("http://192.168.1.20:4567/#/pair?reason=invite_expired&return=1")
+            PairTask::go("https://192.168.1.20:4567/#/pair?reason=invite_expired&return=1")
         );
         assert_eq!(
             window.last(),
-            "http://192.168.1.20:4567/#/pair?reason=invite_expired&return=1",
+            "https://192.168.1.20:4567/#/pair?reason=invite_expired&return=1",
             "the working home keeps the screen"
         );
     }
@@ -1323,7 +1449,7 @@ mod tests {
             panic!("the second invitation must be asked about");
         };
         let task = session.report(&asked, Some(pair::STATUS_INVITE), &local());
-        assert_eq!(task, PairTask::go("http://192.168.1.30:4567/?token=two"));
+        assert_eq!(task, PairTask::go("https://192.168.1.30:4567/?token=two"));
         assert_eq!(window.forgotten(), 1, "the old session key is dropped");
         assert_eq!(session.store_load_for_tests().home, Some(second));
         assert!(
@@ -1356,10 +1482,10 @@ mod tests {
         let task = restarted.boot(Some(&raw), &local());
         assert_eq!(
             task,
-            PairTask::go("http://192.168.1.20:4567/"),
+            PairTask::go("https://192.168.1.20:4567/"),
             "the replayed intent must not be handled again"
         );
-        assert_eq!(window.last(), "http://192.168.1.20:4567/");
+        assert_eq!(window.last(), "https://192.168.1.20:4567/");
     }
 
     /// R1 (quality return #4): a plugin that could NOT read the launching
@@ -1381,7 +1507,7 @@ mod tests {
             assert_eq!(
                 session.boot_with(Launch::Unreadable, &local()),
                 PairTask::go(
-                    "http://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"
+                    "https://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"
                 )
             );
             assert!(window.last().contains("reason=pair_link_unreadable"));
@@ -1391,7 +1517,7 @@ mod tests {
         let (quiet, quiet_window) = phone(&dir);
         assert_eq!(
             quiet.boot_with(Launch::None, &local()),
-            PairTask::go("http://192.168.1.20:4567/"),
+            PairTask::go("https://192.168.1.20:4567/"),
             "a launch without an intent still resumes the home"
         );
         assert!(!quiet_window.opened().is_empty());
@@ -1400,17 +1526,17 @@ mod tests {
         let task = unreadable.boot_with(Launch::Unreadable, &local());
         assert_eq!(
             task,
-            PairTask::go("http://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"),
+            PairTask::go("https://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"),
             "the failure is a screen with its own reason, on the home that still works"
         );
         assert_ne!(
             task,
-            PairTask::go("http://192.168.1.20:4567/"),
+            PairTask::go("https://192.168.1.20:4567/"),
             "an unread scan must not pass for a plain resume of the home"
         );
         assert_eq!(
             window.last(),
-            "http://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"
+            "https://192.168.1.20:4567/#/pair?reason=pair_link_unreadable&return=1"
         );
         // With nothing remembered there is still a screen: the bundled page.
         let fresh = tempfile::TempDir::new().unwrap();

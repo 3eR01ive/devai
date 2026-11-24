@@ -6,6 +6,9 @@ license.workspace = true
 description = "Devai platform client: the ONE door a thin client (window, phone, console) uses to reach `devai demon` over the HTTP API — no store access, no domain logic"
 
 [dependencies]
+# Дверь машины по сети: тонкий клиент должен уметь ходить к ЧУЖОМУ серверу
+# (телефон, окно на другой машине). rustls уже в графе через серверную часть.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 devai-core.workspace = true
 devai-api.workspace = true
 schemars.workspace = true

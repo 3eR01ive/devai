@@ -90,6 +90,51 @@ pub struct LanDevice {
     pub live: bool,
 }
 
+/// Срок жизни просьбы: телефон либо дождался ответа, либо просит заново.
+const REQUEST_TTL_SECS: i64 = 10 * 60;
+
+struct InviteRequest {
+    id: String,
+    device: String,
+    addr: String,
+    asked_at: DateTime<Utc>,
+    /// Код, выданный ИМЕННО этой просьбе (`None` — ещё не выдан).
+    granted_token: Option<String>,
+}
+
+impl InviteRequest {
+    fn view(&self, now: DateTime<Utc>) -> InviteRequestView {
+        let expired = (now - self.asked_at).num_seconds() > REQUEST_TTL_SECS;
+        InviteRequestView {
+            id: self.id.clone(),
+            device: self.device.clone(),
+            addr: self.addr.clone(),
+            asked_at: self.asked_at,
+            state: if self.granted_token.is_some() {
+                "granted".into()
+            } else if expired {
+                "expired".into()
+            } else {
+                "pending".into()
+            },
+        }
+    }
+}
+
+/// Телефон попросил НОВОЕ приглашение со своей стороны (у него протух код).
+/// Просьба ничего не выдаёт сама: приглашение выпускает человек на машине —
+/// иначе любой в локальной сети мог бы открыть дверь сам себе.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct InviteRequestView {
+    pub id: String,
+    /// Как себя называет просящий (User-Agent) — факт, а не удостоверение.
+    pub device: String,
+    pub addr: String,
+    pub asked_at: DateTime<Utc>,
+    /// Состояние: `pending` | `granted` | `expired`.
+    pub state: String,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct LanStatus {
     /// Derived fact, never an intention flag (REQ-LAN-01 AC4).
@@ -124,6 +169,9 @@ pub struct LanStatus {
     /// carries a token or a session secret.
     pub persist_error: Option<String>,
     pub devices: Vec<LanDevice>,
+    /// Телефоны, которые просят новое приглашение: человек видит просьбу и
+    /// выдаёт код одним нажатием, не набирая ничего.
+    pub invite_requests: Vec<InviteRequestView>,
     pub started_at: Option<DateTime<Utc>>,
 }
 
@@ -142,6 +190,7 @@ impl LanStatus {
             reason: reason.map(|(_, m)| m),
             persist_error,
             devices: Vec::new(),
+            invite_requests: Vec::new(),
             started_at: None,
         }
     }
@@ -237,6 +286,10 @@ struct Inner {
     started_at: Option<DateTime<Utc>>,
     reason: Option<(&'static str, String)>,
     bound: Option<Bound>,
+    /// Порт, на котором доступ открылся в этот раз (0 — ещё не открывался).
+    port: u16,
+    /// Просьбы телефонов о новом приглашении (живут ограниченное время).
+    requests: Vec<InviteRequest>,
     /// The id of the current run; a watchdog from an older run must not
     /// touch a newer state.
     generation: u64,
@@ -276,6 +329,8 @@ impl LanAccess {
                 started_at: None,
                 reason: None,
                 bound: None,
+                port: 0,
+                requests: Vec::new(),
                 generation: 0,
                 persist_error: None,
             }),
@@ -316,17 +371,39 @@ impl LanAccess {
         }
     }
 
+    /// Порт прошлого успешного запуска: адрес на телефоне не должен гнить
+    /// при каждом перезапуске окна (16.11: закладка со старым портом даёт
+    /// «Webpage not available», хотя доступ включён).
+    pub fn persisted_port(&self) -> Option<u16> {
+        let raw = std::fs::read_to_string(&self.state_file).ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let port = doc.get("port").and_then(|v| v.as_u64())?;
+        u16::try_from(port).ok().filter(|p| *p != 0)
+    }
+
+    /// Запомнить порт, на котором доступ реально открылся.
+    pub fn remember_port(&self, port: u16) {
+        let mut inner = self.lock();
+        inner.port = port;
+        let enabled = inner.on;
+        // Порт передаём ЯВНО: `persist` вызывается под уже взятым замком.
+        if let Err(message) = self.persist(enabled, port) {
+            eprintln!("devai-ui: порт доступа не сохранён: {message}");
+        }
+    }
+
     /// Write the «was on» flag. EVERY step is a typed failure the caller must
     /// surface (R3): a swallowed `create_dir_all`/`write`/`rename` left the
     /// operator believing the access would come back after a restart.
-    fn persist(&self, enabled: bool) -> Result<(), String> {
+    fn persist(&self, enabled: bool, port: u16) -> Result<(), String> {
         let dir = self
             .state_file
             .parent()
             .ok_or_else(|| "у файла состояния нет каталога".to_string())?;
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("не удалось создать каталог {}: {e}", dir.display()))?;
-        let body = serde_json::json!({ "enabled": enabled });
+        // enabled + порт: только эти два факта, ни токена, ни секрета сессии.
+        let body = serde_json::json!({ "enabled": enabled, "port": port });
         let tmp = self.state_file.with_extension("json.tmp");
         std::fs::write(&tmp, body.to_string())
             .map_err(|e| format!("не удалось записать {}: {e}", tmp.display()))?;
@@ -337,13 +414,19 @@ impl LanAccess {
     /// Persist and keep the outcome on the visible state. The flag never
     /// carries a token, so the failure text is safe to show and to log.
     fn record_persist(&self, inner: &mut Inner, enabled: bool) {
-        match self.persist(enabled) {
+        match self.persist(enabled, inner.port) {
             Ok(()) => inner.persist_error = None,
             Err(message) => {
                 eprintln!("devai-ui: настройка доступа не сохранена: {message}");
                 inner.persist_error = Some(message);
             }
         }
+    }
+
+    /// Дом машины (файл состояния лежит прямо в нём): здесь живёт сертификат
+    /// двери телефона.
+    pub fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.state_file.parent().map(|p| p.to_path_buf())
     }
 
     pub fn is_on(&self) -> bool {
@@ -392,6 +475,12 @@ impl LanAccess {
             reason: None,
             persist_error: inner.persist_error.clone(),
             devices,
+            invite_requests: inner
+                .requests
+                .iter()
+                .filter(|r| r.granted_token.is_none())
+                .map(|r| r.view(now))
+                .collect(),
             started_at: inner.started_at,
         }
     }
@@ -452,6 +541,88 @@ impl LanAccess {
         if let Some(bound) = bound {
             let _ = bound.shutdown.send(true);
         }
+    }
+
+    /// Телефон просит новое приглашение. Просьба НИЧЕГО не выдаёт: она лишь
+    /// появляется в окне на машине, и человек решает (одно нажатие).
+    pub fn request_invite(&self, device: &DeviceClaim) -> Result<InviteRequestView, UiError> {
+        let mut inner = self.lock();
+        if !inner.on {
+            return Err(UiError {
+                code: CODE_LAN_OFF.into(),
+                message: "доступ с телефона выключен".into(),
+            });
+        }
+        let now = Utc::now();
+        // Одна просьба с одного адреса за минуту: страница может обновляться
+        // сколько угодно, а человек не должен видеть десяток одинаковых строк.
+        if let Some(existing) = inner
+            .requests
+            .iter()
+            .find(|r| r.addr == device.addr && r.granted_token.is_none() && (now - r.asked_at).num_seconds() < 60)
+        {
+            return Ok(existing.view(now));
+        }
+        let id = format!("req-{}", fresh_secret(&self.counter, 8));
+        let request = InviteRequest {
+            id: id.clone(),
+            device: device.name.clone(),
+            addr: device.addr.clone(),
+            asked_at: now,
+            granted_token: None,
+        };
+        let view = request.view(now);
+        inner.requests.push(request);
+        inner
+            .requests
+            .retain(|r| (now - r.asked_at).num_seconds() < REQUEST_TTL_SECS);
+        Ok(view)
+    }
+
+    /// Код, выданный конкретной просьбе (его видит только просящий телефон).
+    pub fn granted_token_of(&self, id: &str) -> Option<String> {
+        let inner = self.lock();
+        inner
+            .requests
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.granted_token.clone())
+    }
+
+    /// Адреса выданного кода — те же, что несёт QR приглашения.
+    pub fn invite_urls(&self, token: &str) -> (Option<String>, Option<String>) {
+        let addr = self.lock().address;
+        crate::lan::state::invite_addresses(Some(token), addr)
+    }
+
+    pub fn invite_request(&self, id: &str) -> Option<InviteRequestView> {
+        let inner = self.lock();
+        inner
+            .requests
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.view(Utc::now()))
+    }
+
+    /// Код для КОНКРЕТНОЙ просьбы: выпускает приглашение и отдаёт его просящему
+    /// телефону (другие его не видят).
+    pub fn grant_invite_request(&self, id: &str) -> Result<String, UiError> {
+        let mut inner = self.lock();
+        if !inner.on {
+            return Err(UiError {
+                code: CODE_LAN_OFF.into(),
+                message: "доступ с телефона выключен".into(),
+            });
+        }
+        let token = fresh_secret(&self.counter, INVITE_TOKEN_BYTES);
+        inner.invite = Some(Invite {
+            token: token.clone(),
+        });
+        if let Some(request) = inner.requests.iter_mut().find(|r| r.id == id) {
+            request.granted_token = Some(token.clone());
+            request.asked_at = Utc::now();
+        }
+        Ok(token)
     }
 
     /// Ratified Q2: a new invitation retires the PREVIOUS invitation only.
@@ -773,6 +944,57 @@ fn qr_svg(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_asks_for_a_new_code_and_only_that_phone_receives_it() {
+        // Прецедент 16.11: код протух, и телефон видел только ошибку. Теперь он
+        // ПРОСИТ новый код сам; приглашение выпускает человек на машине, и
+        // выданный код достаётся ровно просящему — остальным нет.
+        let (lan, _dir) = access();
+        let _ = activate(&lan);
+        let phone = DeviceClaim {
+            name: "Linux; Android 14; Xiaomi 2211133C".into(),
+            addr: "192.168.10.5".into(),
+        };
+        let asked = lan.request_invite(&phone).unwrap();
+        assert_eq!(asked.state, "pending");
+        assert_eq!(lan.invite_request(&asked.id).unwrap().state, "pending");
+        assert!(lan.granted_token_of(&asked.id).is_none(), "без выдачи кода нет");
+
+        let token = lan.grant_invite_request(&asked.id).unwrap();
+        assert!(!token.is_empty());
+        assert_eq!(lan.invite_request(&asked.id).unwrap().state, "granted");
+        assert_eq!(lan.granted_token_of(&asked.id).as_deref(), Some(token.as_str()));
+        // Статус для окна: выданная просьба больше не висит в списке «просят».
+        assert!(lan.status().invite_requests.is_empty());
+    }
+
+    #[test]
+    fn the_port_survives_a_restart_and_leaves_the_enabled_flag_alone() {
+        // Прецедент 16.11: порт выбирался заново на каждом запуске, и закладка
+        // на телефоне открывала мёртвый адрес — «Webpage not available» при
+        // включённом доступе. Порт помним; флаг «включён» при этом не врём.
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("lan-access.json");
+        let first = LanAccess::new(path.clone());
+        assert_eq!(first.persisted_port(), None, "нечего помнить до первого запуска");
+        first.remember_port(41234);
+        assert_eq!(first.persisted_port(), Some(41234));
+
+        let second = LanAccess::new(path.clone());
+        assert_eq!(
+            second.persisted_port(),
+            Some(41234),
+            "следующий запуск просит ТОТ ЖЕ порт"
+        );
+        assert!(
+            matches!(second.persisted(), PersistedAccess::Off),
+            "порт не включает доступ сам по себе"
+        );
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(doc.get("enabled").is_some(), "флаг «включён» остался в файле");
+    }
 
     fn claims(name: &str) -> DeviceClaim {
         DeviceClaim {

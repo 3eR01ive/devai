@@ -99,6 +99,11 @@ export const pageWatchesPairing = useRpc;
 /// Машинная страница — чужой origin, моста у неё нет по построению Tauri.
 export const pairingShell = hasTauriBridge && !lanShell;
 
+/// Телефонный клиент: у него своего дома быть не может, поэтому «сервер не
+/// запущен» — это не ошибка, а «ещё не подключён», и приводит к экрану кода.
+export const isPhoneClient = () =>
+  typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
 /// POST /rpc: сервер уже знает сессию по HttpOnly-cookie, поэтому токена в
 /// JS нет вовсе (он живёт в адресе ровно один раз — при сканировании).
 async function rpc<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
@@ -433,6 +438,8 @@ export const api = {
   lanEnable: () => invoke<LanStatus>("lan_enable"),
   lanDisable: () => invoke<LanStatus>("lan_disable"),
   lanNewInvite: () => invoke<LanStatus>("lan_new_invite"),
+  /** Выдать код конкретной просьбе телефона (одно нажатие человека). */
+  lanGrantInvite: (id: string) => invoke<LanStatus>("lan_grant_invite", { id }),
   lanDisconnect: (id: string) => invoke<LanStatus>("lan_disconnect", { id }),
 };
 

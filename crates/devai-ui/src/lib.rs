@@ -75,18 +75,24 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         lan::commands::lan_enable,
         lan::commands::lan_disable,
         lan::commands::lan_new_invite,
+        lan::commands::lan_grant_invite,
         lan::commands::lan_disconnect,
         // The pairing handshake (task 01a1bf78): the app's OWN page asks what
         // to do with a scanned link and reports what the machine answered.
         // Window-local on purpose — the phone's `/rpc` door does not route
         // them, so a machine page can never repoint the app.
         lan::deeplink::pair_boot,
+        lan::deeplink::pair_accept,
         lan::deeplink::pair_report,
     ]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Провайдер подписей rustls выбираем ЯВНО и один раз: с выключенным
+    // aws-lc (он не собирается под Android) rustls не умеет угадать провайдера
+    // и паникует на первом TLS — так умирал LAN-сервер двери телефона.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // The access state lives OUTSIDE the Tauri state object so the window
     // close hook and the HTTP server can share it (task 01a1be98).
     let control_home = session::resolve_control_home(&|k| std::env::var(k).ok());

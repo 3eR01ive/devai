@@ -84,6 +84,19 @@ impl Platform {
         }
     }
 
+    /// Клиент к платформе НА ДРУГОЙ МАШИНЕ (телефон, окно без локального дома):
+    /// вызовы идут через её дверь `https://<addr>/rpc` с сессией спаривания.
+    pub fn remote(addr: &str, cookie: Option<String>, actor: String) -> Platform {
+        let mut client = crate::Client::connect_remote(addr, cookie, "human");
+        client = client.with_actor(actor.clone());
+        Platform {
+            home: PathBuf::new(),
+            actor,
+            session: "human",
+            client: Mutex::new(Some(client)),
+        }
+    }
+
     /// The home this console was pointed at. It is the DIRECTORY the server
     /// is discovered in — reading it opens nothing.
     pub fn home(&self) -> &Path {

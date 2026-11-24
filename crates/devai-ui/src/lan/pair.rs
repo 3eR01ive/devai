@@ -344,10 +344,12 @@ fn decode(raw: &str) -> Result<String, PairRefusal> {
 /// gets, from the machine itself (REQ-QRAPP-02 AC2/AC5). With a one-time code
 /// on the first open; without it when the remembered home is re-opened and the
 /// session cookie is already there.
+/// Адрес двери телефона. ТОЛЬКО https: браузер открывает камеру странице лишь в
+/// защищённом контексте, а сканирование QR — то, ради чего её и открывают.
 pub fn home_url(addr: SocketAddr, token: Option<&str>) -> String {
     match token {
-        Some(token) => format!("http://{addr}/?token={}", encode(token)),
-        None => format!("http://{addr}/"),
+        Some(token) => format!("https://{addr}/?token={}", encode(token)),
+        None => format!("https://{addr}/"),
     }
 }
 
@@ -445,7 +447,7 @@ pub fn probe_from_status(status: Option<u16>) -> Probe {
 /// question and the scanned link can never disagree about the address/code
 /// shape (quality return R4).
 pub fn probe_url(addr: SocketAddr, token: &str) -> String {
-    format!("http://{addr}/pair?token={}", encode(token))
+    format!("https://{addr}/pair?token={}", encode(token))
 }
 
 /// The refusal a probe result means while ACCEPTING an invitation: a refusal
@@ -735,7 +737,7 @@ mod tests {
     #[test]
     fn a_link_that_is_not_exactly_the_pairing_shape_is_refused() {
         for bad in [
-            "http://192.168.1.20:4567/?token=abc", // the browser link is not a deep link
+            "https://192.168.1.20:4567/?token=abc", // the browser link is not a deep link
             "devai://pair",                        // no query at all
             "devai://pair?",                       // empty query
             "devai://pair/?addr=192.168.1.20:4567&token=abc", // a path
@@ -837,12 +839,12 @@ mod tests {
     #[test]
     fn the_probe_address_is_the_machines_own_pair_door() {
         let url = probe_url(home(), "0123456789abcdef");
-        assert_eq!(url, "http://192.168.1.20:4567/pair?token=0123456789abcdef");
+        assert_eq!(url, "https://192.168.1.20:4567/pair?token=0123456789abcdef");
         // The token is percent-encoded exactly like in the app link, so the
         // two producers cannot disagree.
         assert_eq!(
             probe_url(home(), "a b"),
-            "http://192.168.1.20:4567/pair?token=a%20b"
+            "https://192.168.1.20:4567/pair?token=a%20b"
         );
     }
 
@@ -1180,15 +1182,15 @@ mod tests {
     #[test]
     fn the_notice_is_added_to_the_page_the_app_opens() {
         let url = home_url(home(), Some("abc"));
-        assert_eq!(url, "http://192.168.1.20:4567/?token=abc");
+        assert_eq!(url, "https://192.168.1.20:4567/?token=abc");
         assert_eq!(
             with_notice(&url, "pair_not_remembered"),
-            "http://192.168.1.20:4567/?token=abc&notice=pair_not_remembered"
+            "https://192.168.1.20:4567/?token=abc&notice=pair_not_remembered"
         );
         // A page without a query still gets a well-formed address.
         assert_eq!(
-            with_notice("http://192.168.1.20:4567/", "pair_not_remembered"),
-            "http://192.168.1.20:4567/?notice=pair_not_remembered"
+            with_notice("https://192.168.1.20:4567/", "pair_not_remembered"),
+            "https://192.168.1.20:4567/?notice=pair_not_remembered"
         );
     }
 

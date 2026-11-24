@@ -46,6 +46,8 @@ async function act(run: () => Promise<LanStatus>) {
 const enable = () => act(() => api.lanEnable());
 const disable = () => act(() => api.lanDisable());
 const newInvite = () => act(() => api.lanNewInvite());
+// Телефон, у которого протух код, просит новый САМ: человек только выдаёт.
+const grantInvite = (id: string) => act(() => api.lanGrantInvite(id));
 const disconnect = (id: string) => act(() => api.lanDisconnect(id));
 
 onMounted(() => {
@@ -125,6 +127,19 @@ onUnmounted(() => {
             следующего устройства, не разрывая уже подключённые.
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Просьбы телефонов: код протух на телефоне — он просит новый сам. -->
+    <div v-if="status?.invite_requests?.length" class="panel" data-testid="lan-requests">
+      <b>Телефон просит новый код</b>
+      <div v-for="r in status.invite_requests" :key="r.id" class="rowflex" style="margin-top:6px">
+        <span>{{ r.device || "телефон" }} · <span class="mono muted">{{ r.addr }}</span></span>
+        <div class="spacer" />
+        <button :disabled="busy" @click="grantInvite(r.id)">Выдать код</button>
+      </div>
+      <div class="muted" style="margin-top:6px">
+        Выдача выпускает одноразовый код и отдаёт его этому телефону — остальным нет.
       </div>
     </div>
 

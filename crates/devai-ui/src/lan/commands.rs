@@ -78,6 +78,15 @@ pub fn lan_new_invite(state: State<AppState>) -> Result<LanStatus, UiError> {
     Ok(state.lan.status())
 }
 
+/// Выдать код КОНКРЕТНОЙ просьбе телефона: приглашение выпускается и
+/// возвращается в статусе, а просящий телефон получает его со своей стороны
+/// опросом — человеку на машине достаточно одного нажатия.
+#[tauri::command(rename_all = "snake_case")]
+pub fn lan_grant_invite(state: State<AppState>, id: String) -> Result<LanStatus, UiError> {
+    state.lan.grant_invite_request(&id)?;
+    Ok(state.lan.status())
+}
+
 /// Disconnect ONE paired device by the session id the status published.
 #[tauri::command(rename_all = "snake_case")]
 pub fn lan_disconnect(state: State<AppState>, id: String) -> LanStatus {

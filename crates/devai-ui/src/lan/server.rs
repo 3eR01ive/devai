@@ -30,6 +30,8 @@ pub fn start_access(app: tauri::AppHandle, lan: Arc<LanAccess>) -> Result<LanSta
     };
     let listener = bind_listener(&lan, ip)?;
     let address = listener_address(&lan, ip, &listener)?;
+    // Запоминаем порт: следующий запуск откроется на нём же.
+    lan.remember_port(address.port());
     let (tx, rx) = tokio::sync::watch::channel(false);
     lan.activate(address, tx);
     spawn_server(app, lan.clone(), listener, rx)?;
@@ -78,9 +80,16 @@ pub fn restore_at_startup(app: tauri::AppHandle, lan: Arc<LanAccess>) {
     }
 }
 
-/// Port 0: the OS picks a free port; the QR carries it, so there is nothing to
-/// configure and nothing to collide with.
+/// Порт прошлого запуска пробуем ПЕРВЫМ: адрес с телефона не должен умирать
+/// при каждом перезапуске окна. Занят — берём свободный, как раньше (QR всё
+/// равно несёт настоящий адрес).
 fn bind_listener(lan: &LanAccess, ip: Ipv4Addr) -> Result<std::net::TcpListener, UiError> {
+    if let Some(port) = lan.persisted_port() {
+        if let Ok(listener) = std::net::TcpListener::bind(SocketAddr::from((ip, port))) {
+            let _ = listener.set_nonblocking(true);
+            return Ok(listener);
+        }
+    }
     match std::net::TcpListener::bind(SocketAddr::from((ip, 0))) {
         Ok(listener) => {
             let _ = listener.set_nonblocking(true);
@@ -142,6 +151,44 @@ fn spawn_server(
     }
 }
 
+/// Дверь, которой управляет ЧЕЛОВЕК на машине, а не только окно: локальный
+/// административный вход на 127.0.0.1 (тот же номер порта). Через него код
+/// приглашения выдаётся командой с машины — спаривание перестаёт зависеть от
+/// кликов в интерфейсе, а посторонние в сети туда не достают: слушаем loopback.
+async fn serve_admin(lan: Arc<LanAccess>, port: u16) -> Option<()> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await.ok()?;
+    let app = axum::Router::new()
+        .route(
+            "/invite",
+            axum::routing::post({
+                let lan = lan.clone();
+                move || {
+                    let lan = lan.clone();
+                    async move {
+                        match lan.new_invite() {
+                            Ok(_) => {
+                                let status = lan.status();
+                                axum::Json(serde_json::json!({
+                                    "url": status.url,
+                                    "app_url": status.app_url,
+                                    "address": status.address,
+                                }))
+                            }
+                            Err(e) => axum::Json(serde_json::json!({
+                                "code": e.code,
+                                "message": e.message,
+                            })),
+                        }
+                    }
+                }
+            }),
+        )
+        .with_state(());
+    let _ = axum::serve(listener, app).await;
+    Some(())
+}
+
 async fn serve(
     listener: std::net::TcpListener,
     rx: tokio::sync::watch::Receiver<bool>,
@@ -153,11 +200,62 @@ async fn serve(
         return;
     };
     let surface = Arc::new(AppSurface::new(app));
-    let served = axum::serve(
-        listener,
-        routes(lan, surface).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(wait_shutdown(rx));
+    let admin_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    {
+        let lan_admin = lan.clone();
+        tauri::async_runtime::spawn(async move {
+            if admin_port != 0 {
+                let _ = serve_admin(lan_admin, admin_port).await;
+            }
+        });
+    }
+    let router = routes(lan.clone(), surface);
+    // HTTPS: без защищённого контекста браузер не даёт странице камеру, и
+    // «сканировать QR» физически не может работать. Сертификат свой, локальный.
+    let home = match lan.home_dir() {
+        Some(home) => home,
+        None => {
+            lan.refuse("bind_failed", "не известен дом машины для сертификата доступа");
+            return;
+        }
+    };
+    let ip = match listener.local_addr().map(|a| a.ip()) {
+        Ok(std::net::IpAddr::V4(v4)) => v4,
+        _ => {
+            lan.refuse("bind_failed", "адрес доступа не определён для сертификата");
+            return;
+        }
+    };
+    let (cert, key) = match crate::lan::tls::ensure_cert(&home, ip) {
+        Ok(pair) => pair,
+        Err(e) => {
+            lan.refuse("bind_failed", &format!("сертификат доступа не выпущен: {e}"));
+            return;
+        }
+    };
+    let config = match axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await {
+        Ok(config) => config,
+        Err(e) => {
+            lan.refuse("bind_failed", &format!("TLS доступа не поднят: {e}"));
+            return;
+        }
+    };
+    let std_listener = match listener.into_std() {
+        Ok(l) => l,
+        Err(e) => {
+            lan.refuse("bind_failed", &format!("порт доступа не передан TLS: {e}"));
+            return;
+        }
+    };
+    let handle = axum_server::Handle::new();
+    let stop = handle.clone();
+    tokio::spawn(async move {
+        wait_shutdown(rx).await;
+        stop.shutdown();
+    });
+    let served = axum_server::from_tcp_rustls(std_listener, config)
+        .handle(handle)
+        .serve(router.into_make_service_with_connect_info::<SocketAddr>());
     if let Err(e) = served.await {
         eprintln!("devai-ui: LAN-сервер остановлен: {e}");
     }

@@ -54,6 +54,7 @@ pub mod net;
 pub mod pair;
 pub mod server;
 pub mod state;
+pub mod tls;
 
 // The names the window itself (lib.rs) and `commands.rs` use. Everything
 // else is reached through its owning module.

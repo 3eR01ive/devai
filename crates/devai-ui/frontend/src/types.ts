@@ -1361,6 +1361,16 @@ export interface LanDevice {
 // off | awaiting (сервер поднят, телефон ещё не подключён) | connected.
 // Токены объявлены один раз в ./lanState (LAN_STATES) и сверяются
 // cargo-тестом с Rust-перечислением.
+/** Телефон просит новое приглашение: просьба видна человеку на машине. */
+export interface InviteRequestView {
+  id: string;
+  device: string;
+  addr: string;
+  asked_at: string;
+  /** pending | granted | expired */
+  state: string;
+}
+
 export interface LanStatus {
   state: LanState;
   address: string | null;
@@ -1382,6 +1392,8 @@ export interface LanStatus {
   /// коснётся, и окно обязано сказать об этом.
   persist_error: string | null;
   devices: LanDevice[];
+  /** Просьбы телефонов о новом коде (человек выдаёт одним нажатием). */
+  invite_requests: InviteRequestView[];
   started_at: string | null;
 }
 
