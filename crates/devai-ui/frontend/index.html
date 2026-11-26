@@ -34,20 +34,33 @@
           say("отклонённое обещание: " + ((e && e.reason && e.reason.message) || e.reason));
         });
         setTimeout(function () {
-          var mark = window.__DEVAI_BOOT__;
-          if (!mark) {
-            say("модуль загрузился, но приложение не смонтировалось за 4 с");
+          if (!window.__DEVAI_BOOT__) {
+            say("приложение не смонтировалось за 3 с");
           }
-        }, 4000);
+        }, 3000);
         document.addEventListener("DOMContentLoaded", function () {
-          var tag = document.querySelector('script[type="module"]');
-          if (!tag) return;
-          fetch(tag.src, { method: "GET" })
+          // Ищем ЛЮБОЙ скрипт сборки: после перехода на IIFE у него нет
+          // type="module", и прежняя проверка молчала.
+          var tags = document.querySelectorAll("script[src]");
+          var app = null;
+          for (var i = 0; i < tags.length; i++) {
+            if (tags[i].src.indexOf("/assets/") >= 0) app = tags[i];
+          }
+          if (!app) {
+            say("в странице нет скрипта сборки");
+            return;
+          }
+          say("страница: " + location.href + " · скрипт: " + app.src);
+          fetch(app.src, { method: "GET" })
             .then(function (r) {
-              if (!r.ok) say("модуль отдаётся с кодом " + r.status + ": " + tag.src);
+              say("ответ на скрипт: " + r.status + " " + (r.headers.get("content-type") || "без типа"));
+              if (!r.ok) return;
+              return r.text().then(function (t) {
+                say("размер скрипта: " + t.length + " байт");
+              });
             })
             .catch(function (err) {
-              say("модуль не запрашивается: " + err.message + " — " + tag.src);
+              say("скрипт не запрашивается: " + err.message);
             });
         });
       })();

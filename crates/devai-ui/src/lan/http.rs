@@ -20,6 +20,17 @@ use crate::lan::state::{
 
 const SESSION_COOKIE: &str = "devai_lan";
 
+/// Ответы двери не кешируются: страница и её файлы меняются с каждой сборкой,
+/// а webview телефона иначе держит прежнюю копию и показывает старый интерфейс
+/// (живой факт 26.11).
+fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store, max-age=0"),
+    );
+    response
+}
+
 /// The session cookie is kept on the device, not only in the tab: the app
 /// remembers the home it was paired with and re-opens it on the next launch
 /// (ratified Q4). There is no clock-based expiry anywhere in the access — the

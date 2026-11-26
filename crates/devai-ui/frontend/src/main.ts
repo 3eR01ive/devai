@@ -2,6 +2,7 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import { router } from "./router";
 import { installScrollMemoryInDocument } from "./scrollMemory";
+import { invoke } from "./api";
 import "./styles.css";
 // Подсветка кода: тема и нумерация строк (вставки кода в карточке задачи).
 import "prismjs/themes/prism-tomorrow.css";
@@ -37,6 +38,18 @@ window.addEventListener("unhandledrejection", (e) => showBootFailure(e.reason));
 try {
   createApp(App).use(router).mount("#app");
   (window as unknown as { __DEVAI_BOOT__?: string }).__DEVAI_BOOT__ = "mounted";
+  // Снимок состояния страницы в лог машины: без devtools это единственный
+  // способ увидеть, что реально нарисовано.
+  setTimeout(() => {
+    void invoke("debug_note", {
+      text:
+        `url=${location.href} inner=${window.innerWidth}x${window.innerHeight} ` +
+        `body=${document.body.scrollHeight} text=${(document.body.innerText || "").slice(0, 200)}`,
+    }).catch(() => {});
+    void invoke("debug_note", {
+      text: `shell-html=${(document.getElementById("app")?.innerHTML || "").slice(0, 200)}`,
+    }).catch(() => {});
+  }, 1500);
 } catch (e) {
   showBootFailure(e);
 }

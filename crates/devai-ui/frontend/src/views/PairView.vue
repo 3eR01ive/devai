@@ -65,10 +65,9 @@ async function connect() {
   }
   busy.value = true;
   try {
-    await invoke("pair_accept", { raw: code.value });
-    // Дверь записана — приложение перезапускает себя уже как клиент машины.
-    window.location.replace(`${window.location.origin}${window.location.pathname}#/`);
-    window.location.reload();
+    const url = await invoke<string>("pair_accept", { raw: code.value });
+    // Машина ответила адресом своей страницы: окно открывает её как клиент.
+    window.location.replace(url);
   } catch (e) {
     failure.value = String((e as { message?: string })?.message ?? e);
   } finally {

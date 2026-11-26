@@ -669,7 +669,13 @@ mod mobile {
         // машины по http уже рисовалась на телефоне. Код одноразовый: его
         // обменивает сама дверь, когда страница загружается в окне.
         let addr = link.addr;
-        let plain = format!("http://{}:{}/?token={}", addr.ip(), addr.port().saturating_add(1), link.token);
+        let base = format!("http://{}:{}/", addr.ip(), addr.port().saturating_add(1));
+        // Приложение живёт НА СТРАНИЦЕ МАШИНЫ: своя вшитая страница на телефоне
+        // не поднимает бандл (живой факт 26.11), а страница машины рисуется и
+        // работает как клиент. Поэтому запоминаем её адрес и возвращаемся туда
+        // при каждом запуске; код одноразовый уходит в адрес один раз.
+        let _ = remember_base(app, &base);
+        let plain = format!("{base}?token={}", link.token);
         eprintln!("devai-ui: спаривание — открываю {plain}");
         Some(PairTask::go(plain))
     }
@@ -687,6 +693,27 @@ mod mobile {
     }
 
     /// Адрес и сессия двери — рядом с домом приложения.
+    /// Файл с адресом страницы машины рядом с домом приложения.
+    const BASE_FILE: &str = "pair-base.txt";
+
+    fn remember_base(app: &AppHandle, base: &str) -> std::io::Result<()> {
+        let state = app.state::<crate::commands::AppState>();
+        let home = state.session().home.clone();
+        let path = std::path::Path::new(&home).join(BASE_FILE);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, base)
+    }
+
+    fn load_base(app: &AppHandle) -> Option<String> {
+        let state = app.state::<crate::commands::AppState>();
+        let home = state.session().home.clone();
+        let base = std::fs::read_to_string(std::path::Path::new(&home).join(BASE_FILE)).ok()?;
+        let base = base.trim().to_string();
+        (!base.is_empty()).then_some(base)
+    }
+
     fn remember_door(app: &AppHandle, addr: &str, cookie: &str) -> Result<(), String> {
         let state = app.state::<crate::commands::AppState>();
         let home = state.session().home.clone();
@@ -707,6 +734,8 @@ mod mobile {
 
     /// Called once from `run()` on a mobile target.
     pub fn start(app: &AppHandle, store_path: PathBuf) {
+        // Метка сборки: по ней видно, ТУ ЛИ версию кода запускает телефон.
+        eprintln!("devai-ui: [build] phone-remote v7 (машина-страница)");
         // The bundled page address is known NOW and stays valid even when the
         // paired machine is gone: the refusal screen has to exist somewhere.
         // A window that cannot report its address is NOT «своей страницы нет»
@@ -802,9 +831,10 @@ mod mobile {
     /// plugin learns it while the page loads, which is exactly when the page
     /// asks — and handed to the session, so the decision itself stays testable.
     /// Принять код, вписанный человеком: тот же путь, что и ссылка из камеры.
-    pub fn accept(app: &AppHandle, raw: &str) -> Result<(), String> {
+    pub fn accept(app: &AppHandle, raw: &str) -> Result<String, String> {
         match pair_native(app, raw) {
-            Some(_) => Ok(()),
+            Some(PairTask::Go { url }) => Ok(url),
+            Some(_) => Err("машина не дала адрес — возьмите новый код".into()),
             None => Err(
                 "не подключился: код не подошёл, просрочен или машина не в этой сети — \
                  возьмите новый код в окне машины"
@@ -829,9 +859,11 @@ mod mobile {
         // белый экран вместо приложения (живой факт 26.11).
         let state = app.state::<crate::commands::AppState>();
         let home = state.session().home.clone();
-        if devai_client::remote::load_door(std::path::Path::new(&home)).is_some() {
-            return PairTask::Idle;
+        if let Some(base) = load_base(app) {
+            eprintln!("devai-ui: уже спарено — открываю страницу машины {base}");
+            return PairTask::Go { url: base };
         }
+        let _ = home;
         app.state::<PairSession>()
             .boot_with(launched, &net::local_ipv4s())
     }
@@ -882,7 +914,7 @@ mod mobile {
     pub fn start(_app: &tauri::AppHandle, _store_path: PathBuf) {}
 
     /// На десктопе код подключения не вводят: дом у окна свой.
-    pub fn accept(_app: &tauri::AppHandle, _raw: &str) -> Result<(), String> {
+    pub fn accept(_app: &tauri::AppHandle, _raw: &str) -> Result<String, String> {
         Err("это окно подключено к своему дому — код нужен только приложению без дома".into())
     }
 
@@ -907,7 +939,7 @@ pub use mobile::start;
 /// Дверь АСИНХРОННАЯ: обмен — это сеть и TLS, а синхронная команда Tauri
 /// исполняется на главном потоке и подвешивает окно на всё время рукопожатия.
 #[tauri::command]
-pub async fn pair_accept(app: tauri::AppHandle, raw: String) -> Result<(), String> {
+pub async fn pair_accept(app: tauri::AppHandle, raw: String) -> Result<String, String> {
     let raw = raw.trim().to_string();
     if raw.is_empty() {
         return Err("пустой код — вставьте код приглашения или ссылку".into());

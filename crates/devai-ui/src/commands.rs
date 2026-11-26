@@ -490,6 +490,14 @@ pub fn stream_url(state: State<AppState>) -> Result<Option<String>, UiError> {
 /// and decides whether the call may run (REQ-SRV-04 AC1/AC4). A new operation
 /// on the server is reachable from the window without a new build of this
 /// crate — in the limits of what the window knows how to draw (REQ-SRV-04 AC4).
+/// Диагностика из страницы в лог машины: JS сообщает состояние DOM, Rust
+/// печатает его в logcat. Нужно там, где devtools недоступны (телефон):
+/// пустое полотно иначе ничем не объяснить.
+#[tauri::command]
+pub fn debug_note(text: String) {
+    eprintln!("devai-ui: [page] {text}");
+}
+
 #[tauri::command(rename_all = "snake_case")]
 pub fn platform_call(
     state: State<AppState>,

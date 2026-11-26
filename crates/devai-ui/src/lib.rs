@@ -95,6 +95,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         // Window-local on purpose — the phone's `/rpc` door does not route
         // them, so a machine page can never repoint the app.
         lan::deeplink::pair_boot,
+        commands::debug_note,
         lan::deeplink::pair_accept,
         lan::deeplink::pair_report,
     ]
