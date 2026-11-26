@@ -32,6 +32,13 @@ fn tokens(doc: &serde_json::Value, key: &str) -> Vec<String> {
 }
 
 fn main() {
+    // Собранная страница лежит внутри бинаря (`generate_context!` вшивает её),
+    // но cargo сам по себе не знает, что `frontend/dist` — вход сборки: без
+    // этой строки правка интерфейса не попадала в приложение вовсе, и телефон
+    // показывал ПРЕЖНЮЮ страницу, ссылающуюся на уже несуществующий бандл
+    // (живой факт 26.11: «HTML рисуется, JavaScript не исполняется»).
+    println!("cargo:rerun-if-changed=frontend/dist");
+    println!("cargo:rerun-if-changed=frontend/index.html");
     tauri_build::build();
 
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));

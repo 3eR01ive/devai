@@ -664,24 +664,14 @@ mod mobile {
         // (никакой навигации на чужой origin, никаких самоподписанных
         // сертификатов в webview). Дверь машины хранится рядом с домом
         // приложения, и каждый вызов идёт через неё из `commands::call`.
-        let addr = link.addr.to_string();
-        let door = devai_client::remote::RemoteDoor::new(addr.clone(), None);
-        match door.login(&link.token) {
-            Ok(cookie) => match remember_door(app, &addr, &cookie) {
-                Ok(()) => {
-                    eprintln!("devai-ui: подключён к {addr}");
-                    Some(PairTask::Idle)
-                }
-                Err(e) => {
-                    eprintln!("devai-ui: не записал дверь {addr}: {e}");
-                    None
-                }
-            },
-            Err(e) => {
-                eprintln!("devai-ui: спаривание не сложилось: {e}");
-                None
-            }
-        }
+        // Окно приложения открывает ПРОСТУЮ дверь той же машины (http, порт +1):
+        // webview не принимает самоподписанный сертификат https, а страница
+        // машины по http уже рисовалась на телефоне. Код одноразовый: его
+        // обменивает сама дверь, когда страница загружается в окне.
+        let addr = link.addr;
+        let plain = format!("http://{}:{}/?token={}", addr.ip(), addr.port().saturating_add(1), link.token);
+        eprintln!("devai-ui: спаривание — открываю {plain}");
+        Some(PairTask::go(plain))
     }
 
     /// Своя страница приложения — куда возвращаемся после спаривания.
@@ -740,15 +730,70 @@ mod mobile {
         // Спарено ранее — ничего не навигируем: своя страница уже спрашивает
         // дверь через remote-door.json. Навигация на https тут была бы
         // ОШИБКОЙ: webview отвергает самоподписанный сертификат.
+        // Диагностика вшитых ресурсов: имя бандла в разметке и наличие файла в
+        // карте ресурсов. Расхождение = страница ссылается на несуществующий
+        // файл, и приложение молча не запускается.
+        {
+            let probe = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+                let resolver = probe.asset_resolver();
+                let index = resolver.get("index.html".to_string());
+                match &index {
+                    Some(asset) => {
+                        let text = String::from_utf8_lossy(&asset.bytes);
+                        let js = text
+                            .split("src=\"")
+                            .nth(1)
+                            .and_then(|s| s.split('"').next())
+                            .unwrap_or("?")
+                            .to_string();
+                        let clean = js.trim_start_matches("./").to_string();
+                        let known = resolver.get(clean.clone()).is_some();
+                        eprintln!(
+                            "devai-ui: [assets] html={} байт, бандл в разметке: {js}, в карте: {known}",
+                            text.len()
+                        );
+                    }
+                    None => eprintln!("devai-ui: [assets] index.html в карте нет"),
+                }
+            });
+        }
+        // Диагностика адреса окна: без него не понять, на чём живёт страница —
+        // своя (вшитая в приложение) или чужая (её отдала машина).
+        {
+            let probe = app.clone();
+            std::thread::spawn(move || {
+                for _ in 0..40 {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if let Some(w) = probe.get_webview_window("main") {
+                        match w.url() {
+                            Ok(u) => eprintln!("devai-ui: [page-url] {u}"),
+                            Err(e) => eprintln!("devai-ui: [page-url-err] {e}"),
+                        }
+                    } else {
+                        eprintln!("devai-ui: [page-url] окна main нет");
+                    }
+                }
+            });
+        }
         let handle = app.clone();
         app.deep_link().on_open_url(move |event| {
-            let session = handle.state::<PairSession>();
+            // Спаривание — это сеть и TLS. В обработчике намерения Android это
+            // ГЛАВНЫЙ поток: блокирующий обмен вешал окно (живой факт 26.11:
+            // APP_SCOUT_HANG в TauriActivity.onNewIntent, белый экран вместо
+            // приложения). Поэтому обмен уходит в отдельный поток.
             for url in event.urls() {
-                if let Some(task) = pair_native(&handle, url.as_str()) {
-                    apply(handle.clone(), task);
-                } else {
-                    let _ = session.accept_scan(url.as_str());
-                }
+                let raw = url.to_string();
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    let session = h.state::<PairSession>();
+                    if let Some(task) = pair_native(&h, raw.as_str()) {
+                        apply(h.clone(), task);
+                    } else {
+                        let _ = session.accept_scan(raw.as_str());
+                    }
+                });
             }
         });
     }
@@ -777,6 +822,15 @@ mod mobile {
             if let Some(task) = pair_native(app, raw) {
                 return task;
             }
+        }
+        // Уже спарено — окно ОСТАЁТСЯ на своей странице: сеть к машине идёт из
+        // Rust (`remote-door.json`), а прежний путь «навигация webview на
+        // страницу машины» вёл на мёртвый адрес после смены порта и давал
+        // белый экран вместо приложения (живой факт 26.11).
+        let state = app.state::<crate::commands::AppState>();
+        let home = state.session().home.clone();
+        if devai_client::remote::load_door(std::path::Path::new(&home)).is_some() {
+            return PairTask::Idle;
         }
         app.state::<PairSession>()
             .boot_with(launched, &net::local_ipv4s())
@@ -849,19 +903,30 @@ pub use mobile::start;
 /// Тот же путь, что и скан камерой: разбор ссылки, обмен, запись двери.
 /// Отдельная дверь нужна потому, что приложение, у которого нет дома,
 /// не может «отсканировать» — ему надо дать вписать код руками.
+///
+/// Дверь АСИНХРОННАЯ: обмен — это сеть и TLS, а синхронная команда Tauri
+/// исполняется на главном потоке и подвешивает окно на всё время рукопожатия.
 #[tauri::command]
-pub fn pair_accept(app: tauri::AppHandle, raw: String) -> Result<(), String> {
+pub async fn pair_accept(app: tauri::AppHandle, raw: String) -> Result<(), String> {
     let raw = raw.trim().to_string();
     if raw.is_empty() {
         return Err("пустой код — вставьте код приглашения или ссылку".into());
     }
-    mobile::accept(&app, &raw)
+    tauri::async_runtime::spawn_blocking(move || mobile::accept(&app, &raw))
+        .await
+        .map_err(|e| format!("подключение не выполнено: {e}"))?
 }
 
 /// The window asks what to do (once per page mount, in the app's own page).
+///
+/// Асинхронно по той же причине, что и `pair_accept`: холодный старт по скану
+/// внутри `boot` тоже обменивается кодом по сети, а главный поток обязан
+/// остаться свободным, иначе окно показывает белый экран.
 #[tauri::command]
-pub fn pair_boot(app: tauri::AppHandle) -> PairTask {
-    mobile::boot(&app)
+pub async fn pair_boot(app: tauri::AppHandle) -> PairTask {
+    tauri::async_runtime::spawn_blocking(move || mobile::boot(&app))
+        .await
+        .unwrap_or(PairTask::Idle)
 }
 
 /// The window reports the status it read from `GET /pair`; the answer is the

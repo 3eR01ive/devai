@@ -4,9 +4,64 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>devai-ui</title>
+    <!-- Сторож загрузки: пока модуль приложения не исполнен, экран обязан
+         сказать, ЧТО именно не поднялось. Без него пустое полотно не отличить
+         от «ещё грузится», и человек остаётся без выхода. Скрипт обычный
+         (не модуль), поэтому работает даже когда сам модуль не загрузился. -->
+    <script>
+      (function () {
+        function say(msg) {
+          var host = document.getElementById("app");
+          if (!host) return;
+          var line = document.createElement("div");
+          line.style.cssText =
+            "padding:6px 24px;font:13px ui-monospace,monospace;color:#f0616d;white-space:pre-wrap";
+          line.textContent = msg;
+          host.appendChild(line);
+        }
+        window.addEventListener(
+          "error",
+          function (e) {
+            if (e && e.target && e.target.tagName === "SCRIPT") {
+              say("скрипт не загрузился: " + (e.target.src || "?"));
+              return;
+            }
+            say("ошибка страницы: " + ((e && e.message) || "?"));
+          },
+          true,
+        );
+        window.addEventListener("unhandledrejection", function (e) {
+          say("отклонённое обещание: " + ((e && e.reason && e.reason.message) || e.reason));
+        });
+        setTimeout(function () {
+          var mark = window.__DEVAI_BOOT__;
+          if (!mark) {
+            say("модуль загрузился, но приложение не смонтировалось за 4 с");
+          }
+        }, 4000);
+        document.addEventListener("DOMContentLoaded", function () {
+          var tag = document.querySelector('script[type="module"]');
+          if (!tag) return;
+          fetch(tag.src, { method: "GET" })
+            .then(function (r) {
+              if (!r.ok) say("модуль отдаётся с кодом " + r.status + ": " + tag.src);
+            })
+            .catch(function (err) {
+              say("модуль не запрашивается: " + err.message + " — " + tag.src);
+            });
+        });
+      })();
+    </script>
   </head>
   <body>
-    <div id="app"></div>
+    <!-- Пока интерфейс не поднялся, экран говорит, что он жив, а не пустует:
+         пустое полотно не отличить от «ещё грузится». Vue заменит это своим
+         содержимым при монтировании. -->
+    <div id="app">
+      <div style="padding:24px;font:14px/1.5 system-ui;color:#8b97a6;background:#0c0f13;min-height:100vh">
+        devai-ui загружается…
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

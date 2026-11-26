@@ -210,6 +210,26 @@ async fn serve(
         });
     }
     let router = routes(lan.clone(), surface);
+    // Вторая дверь — ПРОСТОЙ HTTP рядом (порт + 1), только для окна приложения:
+    // webview не принимает самоподписанный сертификат https-двери, поэтому
+    // своя страница приложения открывает ту же дверь по http и работает с ней
+    // как обычный клиент. Браузер снаружи по-прежнему ходит на https (камера
+    // требует защищённого контекста).
+    {
+        let plain = router.clone();
+        let plain_port = admin_port.saturating_add(1);
+        let ip_addr = match listener.local_addr() {
+            Ok(a) => a.ip(),
+            Err(_) => return,
+        };
+        tauri::async_runtime::spawn(async move {
+            let addr = SocketAddr::new(ip_addr, plain_port);
+            if let Ok(l) = tokio::net::TcpListener::bind(addr).await {
+                eprintln!("devai-ui: дверь для приложения на http://{addr}");
+                let _ = axum::serve(l, plain.into_make_service_with_connect_info::<SocketAddr>()).await;
+            }
+        });
+    }
     // HTTPS: без защищённого контекста браузер не даёт странице камеру, и
     // «сканировать QR» физически не может работать. Сертификат свой, локальный.
     let home = match lan.home_dir() {
