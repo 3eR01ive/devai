@@ -40,16 +40,17 @@ try {
   (window as unknown as { __DEVAI_BOOT__?: string }).__DEVAI_BOOT__ = "mounted";
   // Снимок состояния страницы в лог машины: без devtools это единственный
   // способ увидеть, что реально нарисовано.
-  setTimeout(() => {
+  const snapshot = (when: string) => {
+    const app = document.getElementById("app");
     void invoke("debug_note", {
       text:
-        `url=${location.href} inner=${window.innerWidth}x${window.innerHeight} ` +
-        `body=${document.body.scrollHeight} text=${(document.body.innerText || "").slice(0, 200)}`,
+        `${when} hash=${location.hash} boot=${(window as unknown as { __DEVAI_BOOT__?: string }).__DEVAI_BOOT__} ` +
+        `appChildren=${app?.children.length ?? -1} html=${(app?.innerHTML || "").length} ` +
+        `dom=${(app?.innerHTML || "").replace(/\s+/g, " ").slice(0, 400)}`,
     }).catch(() => {});
-    void invoke("debug_note", {
-      text: `shell-html=${(document.getElementById("app")?.innerHTML || "").slice(0, 200)}`,
-    }).catch(() => {});
-  }, 1500);
+  };
+  setTimeout(() => snapshot("t1.5"), 1500);
+  setTimeout(() => snapshot("t5"), 5000);
 } catch (e) {
   showBootFailure(e);
 }
