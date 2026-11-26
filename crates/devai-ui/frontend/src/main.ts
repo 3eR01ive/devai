@@ -35,7 +35,11 @@ function showBootFailure(reason: unknown) {
 }
 window.addEventListener("error", (e) => showBootFailure(e.error ?? e.message));
 window.addEventListener("unhandledrejection", (e) => showBootFailure(e.reason));
-try {
+// Монтирование ждёт разметку. Если скрипт исполнился раньше, чем разобран
+// `<div id="app">`, Vue отрисует пустоту и экран останется с заглушкой —
+// именно это и случилось на телефоне (живой факт 26.11). Поэтому монтируем по
+// готовности документа, а не «когда исполнились».
+function mountApp() {
   createApp(App).use(router).mount("#app");
   (window as unknown as { __DEVAI_BOOT__?: string }).__DEVAI_BOOT__ = "mounted";
   // Снимок состояния страницы в лог машины: без devtools это единственный
@@ -50,9 +54,22 @@ try {
     }).catch(() => {});
   };
   setTimeout(() => snapshot("t1.5"), 1500);
-  setTimeout(() => snapshot("t5"), 5000);
-} catch (e) {
-  showBootFailure(e);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => {
+    try {
+      mountApp();
+    } catch (e) {
+      showBootFailure(e);
+    }
+  });
+} else {
+  try {
+    mountApp();
+  } catch (e) {
+    showBootFailure(e);
+  }
 }
 
 // Прокрутка окна одна на все экраны (styles.css:110-117). Память по экранам
