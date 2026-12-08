@@ -534,9 +534,11 @@ impl AgentRuntime {
             // объявленного веса, а на следующих — нет. Так тест видит ровно
             // ОДИН круг: вес открывает его, проверка следующей версии проходит.
             // Not seeded as agents anywhere.
-            "mock-review-blocker" => {
-                Self::mock_review_findings(req, "blocker", "MOCK-BLOCKER: противоречие в требованиях")
-            }
+            "mock-review-blocker" => Self::mock_review_findings(
+                req,
+                "blocker",
+                "MOCK-BLOCKER: противоречие в требованиях",
+            ),
             "mock-review-major" => {
                 Self::mock_review_findings(req, "major", "MOCK-MAJOR: границы не описаны")
             }

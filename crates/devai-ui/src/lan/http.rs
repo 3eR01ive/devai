@@ -279,7 +279,10 @@ async fn page(
 /// камерой (`<input capture>`), а разбор кода делает машина.
 async fn scan_qr(body: axum::body::Bytes) -> axum::response::Response {
     match decode_invite_token(&body) {
-        Some(token) => json(axum::http::StatusCode::OK, serde_json::json!({ "token": token })),
+        Some(token) => json(
+            axum::http::StatusCode::OK,
+            serde_json::json!({ "token": token }),
+        ),
         None => json(
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             serde_json::json!({
@@ -733,9 +736,7 @@ fn refusal_page(
         axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
     );
     if let Ok(value) = axum::http::HeaderValue::from_str(code) {
-        response
-            .headers_mut()
-            .insert("x-devai-refusal", value);
+        response.headers_mut().insert("x-devai-refusal", value);
     }
     response
 }
@@ -992,7 +993,10 @@ mod tests {
             "lan_token_required"
         );
         assert!(!body.contains("/assets/"), "оболочка не отдана: {body}");
-        assert!(body.contains("Ещё приглашение"), "сказано, что делать: {body}");
+        assert!(
+            body.contains("Ещё приглашение"),
+            "сказано, что делать: {body}"
+        );
         // Человеку не нужно искать машину ради повторного ввода: код можно
         // вставить прямо здесь, а приложение — открыть ссылкой и отсканировать.
         assert!(body.contains("<form"), "форма для нового кода: {body}");
@@ -1025,7 +1029,11 @@ mod tests {
         let (status, headers, _) = call(&router, "GET", &format!("/?token={invite}"), None, "");
         // Дверь закрыта — это доказывает типизированный отказ, а не статус:
         // страницу человеку отдаём с 200, чтобы браузер её показал.
-        assert_eq!(status, StatusCode::OK, "a used invitation is dead (shell not served)");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "a used invitation is dead (shell not served)"
+        );
         assert_eq!(
             headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
             "lan_token_invalid"
@@ -1315,7 +1323,11 @@ mod tests {
         // The device was disconnected: its cookie is worthless, the access on.
         lan.disconnect(&lan.status().devices[0].id);
         let (status, headers, body) = call(&router, "GET", "/", Some(&cookie), "");
-        assert_eq!(status, StatusCode::OK, "оболочка не отдана — это и есть отказ");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "оболочка не отдана — это и есть отказ"
+        );
         assert_eq!(
             headers.get("x-devai-refusal").unwrap().to_str().unwrap(),
             "lan_token_required"

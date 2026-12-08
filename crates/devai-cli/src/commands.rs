@@ -389,7 +389,11 @@ fn openapi(write: bool) -> Result<()> {
 fn report_sync(ctx: &Ctx, home: &Path, apply: bool) -> Result<()> {
     let _ = home;
     let r = ctx.bootstrap_api()?.sync_platform_config(apply)?;
-    let verb = if apply { "обновлено" } else { "будет обновлено" };
+    let verb = if apply {
+        "обновлено"
+    } else {
+        "будет обновлено"
+    };
     if !r.written.is_empty() {
         outln!("{} ({}): {}", verb, r.written.len(), r.written.join(", "));
     }

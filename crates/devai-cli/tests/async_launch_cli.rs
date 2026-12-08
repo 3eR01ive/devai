@@ -115,7 +115,11 @@ fn task_run_returns_a_handle_and_the_detached_runner_finishes_the_chain() {
     // дело ждёт решения человека; ничего не остаётся RUNNING.
     let state: Value =
         serde_json::from_str(&ok(devai(home.path(), &["task", "get", &id]))).unwrap();
-    assert_eq!(state["state"].as_str(), Some("WAITING_FOR_INPUT"), "{state}");
+    assert_eq!(
+        state["state"].as_str(),
+        Some("WAITING_FOR_INPUT"),
+        "{state}"
+    );
     assert_eq!(state["return_state"].as_str(), Some("REVIEW"), "{state}");
 
     // The runner's own log lives in the evidence tree, not in a checkout.

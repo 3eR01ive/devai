@@ -146,11 +146,8 @@ pub mod process_condition {
 
     /// The names that END a role's work normally. A role state must cover at
     /// least one of them, otherwise it can never leave on success.
-    pub const ROLE_FINISHES: &[&str] = &[
-        STATEMENT_APPROVED,
-        SPEC_PUBLISHED,
-        IMPLEMENTATION_REPORTED,
-    ];
+    pub const ROLE_FINISHES: &[&str] =
+        &[STATEMENT_APPROVED, SPEC_PUBLISHED, IMPLEMENTATION_REPORTED];
     /// Names a role state MUST cover (REQ-AR-14): a role can always fail to
     /// launch or vanish, and a state that cannot express those strands.
     pub const ROLE_REQUIRED: &[&str] = &[LAUNCH_FAILED, OUTCOME_MISSING];

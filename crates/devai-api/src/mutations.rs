@@ -3010,7 +3010,8 @@ impl Api {
             .map_err(|msg| ApiError::refused("bad_request", msg))?;
         let process = self.process_policy()?;
         let now = Utc::now();
-        let m = workflow::answer_review_cycle(&process, task, q.id, &facts, &answer, &self.actor, now)?;
+        let m =
+            workflow::answer_review_cycle(&process, task, q.id, &facts, &answer, &self.actor, now)?;
         let decision = self.review_cycle_decision(task, q, &facts, &answer, text, now);
         self.store.answer_question(q.id, text, &self.actor, now)?;
         self.store.record_decision(&decision)?;
@@ -3018,7 +3019,10 @@ impl Api {
         // «Вернуть в анализ» — роль исполняет ANALYSIS, и платформа запускает
         // её сама (тем же механизмом, что стартует роль после любого ответа);
         // «на подпись» — человеческий гейт, там запускать нечего.
-        if matches!(answer, devai_core::review_cycle_answer::Answer::BackToAnalysis(_)) {
+        if matches!(
+            answer,
+            devai_core::review_cycle_answer::Answer::BackToAnalysis(_)
+        ) {
             self.autostart_if_role_state(&m.task);
         }
         Ok(Some(AnsweredOutcome {
@@ -3053,7 +3057,9 @@ impl Api {
                         == Some(qid.as_str())
             });
         match raised {
-            Some(ev) => Ok(Some(devai_core::review::RoundFacts::from_payload(&ev.payload)?)),
+            Some(ev) => Ok(Some(devai_core::review::RoundFacts::from_payload(
+                &ev.payload,
+            )?)),
             None => Ok(None),
         }
     }
@@ -3071,24 +3077,18 @@ impl Api {
     ) -> Decision {
         use devai_core::review_cycle_answer::Answer;
         let (verdict, mut payload) = match answer {
-            Answer::BackToAnalysis(numbers) => (
-                Verdict::Rejected,
-                {
-                    let mut p = facts.clone().with_selection(numbers.clone()).payload();
-                    p[json_field::ANSWER] =
-                        serde_json::json!(devai_core::review_cycle_answer::BACK_TO_ANALYSIS);
-                    p
-                },
-            ),
-            Answer::SignOff => (
-                Verdict::Approved,
-                {
-                    let mut p = facts.payload();
-                    p[json_field::ANSWER] =
-                        serde_json::json!(devai_core::review_cycle_answer::SIGN_OFF);
-                    p
-                },
-            ),
+            Answer::BackToAnalysis(numbers) => (Verdict::Rejected, {
+                let mut p = facts.clone().with_selection(numbers.clone()).payload();
+                p[json_field::ANSWER] =
+                    serde_json::json!(devai_core::review_cycle_answer::BACK_TO_ANALYSIS);
+                p
+            }),
+            Answer::SignOff => (Verdict::Approved, {
+                let mut p = facts.payload();
+                p[json_field::ANSWER] =
+                    serde_json::json!(devai_core::review_cycle_answer::SIGN_OFF);
+                p
+            }),
         };
         payload[json_field::QUESTION_ID] = serde_json::json!(q.id.to_string());
         Decision {
@@ -3807,7 +3807,9 @@ impl Api {
     /// Свести дерево дома с тем, что несёт сборка (см. `config::sync_platform_config`).
     /// Дверь живёт здесь, потому что CLI намеренно не держит Store.
     pub fn sync_platform_config(&self, apply: bool) -> ApiResult<devai_store::config::SyncReport> {
-        Ok(devai_store::config::sync_platform_config(&self.home, apply)?)
+        Ok(devai_store::config::sync_platform_config(
+            &self.home, apply,
+        )?)
     }
 
     pub fn seed_config(&self, config_dir: Option<&Path>) -> ApiResult<usize> {
@@ -5071,7 +5073,8 @@ mod tests {
     fn sign_off(api: &Api, id: &str) {
         let st = api.task_status(id).unwrap();
         if let Some(q) = st.open_questions.first() {
-            api.question_answer(&q.id.to_string(), "на подпись").unwrap();
+            api.question_answer(&q.id.to_string(), "на подпись")
+                .unwrap();
         }
     }
 
@@ -6202,7 +6205,10 @@ scoring:
             .unwrap();
         // Цепочка останавливается на гейте КРУГА; человек отвечает «на подпись»,
         // и дальше гейт подписи показывает те же абзацы из стора.
-        assert_eq!(o.report.gate, Gate::Hold(devai_core::types::TaskState::WaitingForInput));
+        assert_eq!(
+            o.report.gate,
+            Gate::Hold(devai_core::types::TaskState::WaitingForInput)
+        );
         sign_off(&api, &id);
         // Шаги считаем по ПЕРВОМУ прогону: он и прошёл цепочку.
         let steps_ran = o.report.steps.len();

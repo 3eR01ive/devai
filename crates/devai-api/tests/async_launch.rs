@@ -160,7 +160,8 @@ fn sign_off(api: &Api, id: &str) {
         .open_questions
         .first()
         .expect("the review gate asks the human");
-    api.question_answer(&q.id.to_string(), "на подпись").unwrap();
+    api.question_answer(&q.id.to_string(), "на подпись")
+        .unwrap();
 }
 
 #[test]

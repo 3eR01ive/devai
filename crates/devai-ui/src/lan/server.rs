@@ -226,7 +226,8 @@ async fn serve(
             let addr = SocketAddr::new(ip_addr, plain_port);
             if let Ok(l) = tokio::net::TcpListener::bind(addr).await {
                 eprintln!("devai-ui: дверь для приложения на http://{addr}");
-                let _ = axum::serve(l, plain.into_make_service_with_connect_info::<SocketAddr>()).await;
+                let _ =
+                    axum::serve(l, plain.into_make_service_with_connect_info::<SocketAddr>()).await;
             }
         });
     }
@@ -235,7 +236,10 @@ async fn serve(
     let home = match lan.home_dir() {
         Some(home) => home,
         None => {
-            lan.refuse("bind_failed", "не известен дом машины для сертификата доступа");
+            lan.refuse(
+                "bind_failed",
+                "не известен дом машины для сертификата доступа",
+            );
             return;
         }
     };
@@ -249,7 +253,10 @@ async fn serve(
     let (cert, key) = match crate::lan::tls::ensure_cert(&home, ip) {
         Ok(pair) => pair,
         Err(e) => {
-            lan.refuse("bind_failed", &format!("сертификат доступа не выпущен: {e}"));
+            lan.refuse(
+                "bind_failed",
+                &format!("сертификат доступа не выпущен: {e}"),
+            );
             return;
         }
     };

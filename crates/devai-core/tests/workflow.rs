@@ -287,7 +287,11 @@ fn a_verdict_never_signs_the_requirements_off() {
         m.questions[0].context
     );
     // Вердикт — факт журнала, а не адрес перехода.
-    assert!(m.events.iter().any(|e| e.kind == event_kind::REVIEW_RECORDED));
+    assert!(
+        m.events
+            .iter()
+            .any(|e| e.kind == event_kind::REVIEW_RECORDED)
+    );
 }
 
 #[test]
@@ -362,15 +366,19 @@ fn the_human_answer_takes_only_the_named_items_back() {
     assert!(facts.selected.is_empty());
 
     let answer = review_cycle_answer::parse("вернуть в анализ 2", facts.counts.findings).unwrap();
-    let m = workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
-        .unwrap();
+    let m =
+        workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
+            .unwrap();
     assert_eq!(m.task.state, TaskState::Analysis);
     let started = m
         .events
         .iter()
         .find(|e| e.kind == event_kind::REVIEW_CYCLE_STARTED)
         .expect("ответ открывает круг событием");
-    assert_eq!(started.payload[json_field::SELECTED], serde_json::json!([2]));
+    assert_eq!(
+        started.payload[json_field::SELECTED],
+        serde_json::json!([2])
+    );
 }
 
 #[test]
@@ -393,10 +401,15 @@ fn sign_off_moves_review_to_approval() {
     .unwrap();
     let facts = round_facts(&parked);
     let answer = review_cycle_answer::parse("на подпись", facts.counts.findings).unwrap();
-    let m = workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
-        .unwrap();
+    let m =
+        workflow::answer_review_cycle(&proc(), &parked.task, q, &facts, &answer, "human", now())
+            .unwrap();
     assert_eq!(m.task.state, TaskState::Approval);
-    assert!(m.events.iter().any(|e| e.kind == event_kind::REVIEW_SIGNED_OFF));
+    assert!(
+        m.events
+            .iter()
+            .any(|e| e.kind == event_kind::REVIEW_SIGNED_OFF)
+    );
 }
 
 #[test]
@@ -433,20 +446,32 @@ fn major_cycles_only_when_the_task_enables_it() {
         created_at: now(),
         payload: serde_json::json!({ (json_field::MAJOR_TRIGGERS_CYCLE): flag }),
     };
-    assert!(!devai_core::review::major_triggers_cycle(&[]), "по умолчанию выключено");
+    assert!(
+        !devai_core::review::major_triggers_cycle(&[]),
+        "по умолчанию выключено"
+    );
     assert!(devai_core::review::major_triggers_cycle(&[policy(true)]));
-    assert!(!devai_core::review::major_triggers_cycle(&[policy(true), policy(false)]));
+    assert!(!devai_core::review::major_triggers_cycle(&[
+        policy(true),
+        policy(false)
+    ]));
 }
 
 #[test]
 fn an_unknown_item_number_is_refused_and_names_the_item() {
     let err = review_cycle_answer::parse("вернуть в анализ 4", 3).unwrap_err();
     assert!(err.contains('4'), "отказ называет номер: {err}");
-    assert!(err.contains(review_cycle_answer::SIGN_OFF), "и перечень допустимого: {err}");
+    assert!(
+        err.contains(review_cycle_answer::SIGN_OFF),
+        "и перечень допустимого: {err}"
+    );
     let empty = review_cycle_answer::parse("вернуть в анализ", 3).unwrap_err();
     assert!(empty.contains(review_cycle_answer::ALL_ITEMS), "{empty}");
     let unknown = review_cycle_answer::parse("давай дальше", 3).unwrap_err();
-    assert!(unknown.contains(review_cycle_answer::BACK_TO_ANALYSIS), "{unknown}");
+    assert!(
+        unknown.contains(review_cycle_answer::BACK_TO_ANALYSIS),
+        "{unknown}"
+    );
     // «все» — не ошибка: пустой выбор человека означает все пункты.
     assert_eq!(
         review_cycle_answer::parse("вернуть в анализ все", 3).unwrap(),

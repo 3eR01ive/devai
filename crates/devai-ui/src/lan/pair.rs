@@ -738,12 +738,12 @@ mod tests {
     fn a_link_that_is_not_exactly_the_pairing_shape_is_refused() {
         for bad in [
             "https://192.168.1.20:4567/?token=abc", // the browser link is not a deep link
-            "devai://pair",                        // no query at all
-            "devai://pair?",                       // empty query
+            "devai://pair",                         // no query at all
+            "devai://pair?",                        // empty query
             "devai://pair/?addr=192.168.1.20:4567&token=abc", // a path
             "devai://pair?addr=192.168.1.20:4567&token=abc&x=1", // extra parameter
-            "devai://pair?addr=192.168.1.20:4567", // no token
-            "devai://pair?token=abc",              // no address
+            "devai://pair?addr=192.168.1.20:4567",  // no token
+            "devai://pair?token=abc",               // no address
             "devai://pair?addr=192.168.1.20:4567&addr=192.168.1.21:4567&token=abc",
             "devai://pair?addr=192.168.1.20:4567&token=",
             "devai://pair?addr=8.8.8.8:4567&token=abc", // outside a home network

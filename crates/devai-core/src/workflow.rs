@@ -685,8 +685,7 @@ pub fn answer_review_cycle(
     if task.return_state != Some(TaskState::Review) {
         return Err(CoreError::guard(format!(
             "this question did not come from a finished review (remembered stage: {}) — it is not the review-cycle gate",
-            task
-                .return_state
+            task.return_state
                 .map(|s| s.as_str().to_string())
                 .unwrap_or_else(|| "none".into())
         )));

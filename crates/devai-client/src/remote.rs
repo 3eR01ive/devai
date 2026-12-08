@@ -93,11 +93,19 @@ impl RemoteDoor {
 
     /// Один вызов опубликованной операции. Ответ — тот же конверт, что у
     /// локального клиента: `{ok:true,data}` либо `{ok:false,error}`.
-    pub fn call(&self, operation: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    pub fn call(
+        &self,
+        operation: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let body = serde_json::json!({ "op": operation, "args": args }).to_string();
         let (status, _headers, raw) = self.request("POST", "/rpc", Some(&body))?;
-        let parsed: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|e| format!("дверь {addr} ответила не JSON ({status}): {e}", addr = self.addr))?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "дверь {addr} ответила не JSON ({status}): {e}",
+                addr = self.addr
+            )
+        })?;
         Ok(parsed)
     }
 
@@ -111,8 +119,8 @@ impl RemoteDoor {
             .map_err(|e| format!("адрес двери не годится: {e}"))?;
         let conn = rustls::ClientConnection::new(Arc::new(insecure_config()), server)
             .map_err(|e| format!("TLS двери: {e}"))?;
-        let mut sock =
-            TcpStream::connect(&self.addr).map_err(|e| format!("дверь {} недоступна: {e}", self.addr))?;
+        let mut sock = TcpStream::connect(&self.addr)
+            .map_err(|e| format!("дверь {} недоступна: {e}", self.addr))?;
         sock.set_read_timeout(Some(std::time::Duration::from_secs(30)))
             .map_err(|e| format!("таймаут двери: {e}"))?;
         let mut tls = rustls::StreamOwned::new(conn, sock);
@@ -203,7 +211,9 @@ fn read_chunked<R: BufRead>(reader: &mut R) -> Result<String, String> {
             break;
         }
         let mut buf = vec![0u8; size];
-        reader.read_exact(&mut buf).map_err(|e| format!("chunked тело: {e}"))?;
+        reader
+            .read_exact(&mut buf)
+            .map_err(|e| format!("chunked тело: {e}"))?;
         out.push_str(&String::from_utf8_lossy(&buf));
         let mut crlf = String::new();
         let _ = reader.read_line(&mut crlf);

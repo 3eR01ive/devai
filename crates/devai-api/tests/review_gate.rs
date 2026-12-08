@@ -166,7 +166,13 @@ fn a_blocker_loops_the_round_without_asking() {
     body["findings"] = json!([
         {"severity": "blocker", "description": "признак дома противоречит сам себе", "requirement_ref": "R-1"}
     ]);
-    publish(&api, &id, ArtifactKind::ReviewReport, body, Some("needs_revision"));
+    publish(
+        &api,
+        &id,
+        ArtifactKind::ReviewReport,
+        body,
+        Some("needs_revision"),
+    );
 
     // Блокер — круг открывается САМ: задача снова в анализе, вопросов человеку нет.
     let task = api.task_get(&id).unwrap();
@@ -207,7 +213,11 @@ fn back_to_analysis_opens_the_round_and_sign_off_reaches_the_gate() {
             ),
         )
         .unwrap();
-    assert_eq!(out.to_state, TaskState::Analysis, "«вернуть в анализ» opens the round");
+    assert_eq!(
+        out.to_state,
+        TaskState::Analysis,
+        "«вернуть в анализ» opens the round"
+    );
     assert_eq!(api.task_get(&id).unwrap().return_state, None);
 
     // Второй круг: новая спека → снова проверка без блокеров → «на подпись».

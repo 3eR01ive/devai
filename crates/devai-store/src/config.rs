@@ -4790,7 +4790,6 @@ mod merge_template_tests {
     }
 }
 
-
 // ── Платформенные файлы конфигурации: обновление дома ──────────────────────
 //
 // Софт обновился — дом не должен падать. Часть дерева принадлежит ПЛАТФОРМЕ
@@ -4836,8 +4835,14 @@ pub struct SyncReport {
 /// обязан положить пользовательский слой последним — иначе слой молчит.
 pub fn sort_local_last(paths: &mut [std::path::PathBuf]) {
     paths.sort_by_key(|p| {
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        (name.ends_with(".local.yaml") || name.ends_with(".local.yml"), name)
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (
+            name.ends_with(".local.yaml") || name.ends_with(".local.yml"),
+            name,
+        )
     });
 }
 
@@ -4845,23 +4850,83 @@ pub fn sort_local_last(paths: &mut [std::path::PathBuf]) {
 pub fn platform_files() -> &'static [PlatformFile] {
     use PlatformFileOwner::{Human, Platform};
     const FILES: &[PlatformFile] = &[
-        PlatformFile { rel: "workflow/process.yaml", bytes: include_str!("../../../config/workflow/process.yaml"), owner: Platform },
-        PlatformFile { rel: "workflow/artifact-kinds.yaml", bytes: include_str!("../../../config/workflow/artifact-kinds.yaml"), owner: Platform },
-        PlatformFile { rel: "workflow/inbox-waits.yaml", bytes: include_str!("../../../config/workflow/inbox-waits.yaml"), owner: Platform },
+        PlatformFile {
+            rel: "workflow/process.yaml",
+            bytes: include_str!("../../../config/workflow/process.yaml"),
+            owner: Platform,
+        },
+        PlatformFile {
+            rel: "workflow/artifact-kinds.yaml",
+            bytes: include_str!("../../../config/workflow/artifact-kinds.yaml"),
+            owner: Platform,
+        },
+        PlatformFile {
+            rel: "workflow/inbox-waits.yaml",
+            bytes: include_str!("../../../config/workflow/inbox-waits.yaml"),
+            owner: Platform,
+        },
         // `workflow/usage.yaml` намеренно НЕ в списке: его пишет акт человека
         // (`devai usage budget`) — это настройка дома, а не файл сборки.
-        PlatformFile { rel: "workflow/humanize.yaml", bytes: include_str!("../../../config/workflow/humanize.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/task-name.yaml", bytes: include_str!("../../../config/workflow/task-name.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/rework-context.yaml", bytes: include_str!("../../../config/workflow/rework-context.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/response-form-loop.yaml", bytes: include_str!("../../../config/workflow/response-form-loop.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/agent-failure.yaml", bytes: include_str!("../../../config/workflow/agent-failure.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/park-reasons.yaml", bytes: include_str!("../../../config/workflow/park-reasons.yaml"), owner: Human },
-        PlatformFile { rel: "workflow/merge-templates.yaml", bytes: include_str!("../../../config/workflow/merge-templates.yaml"), owner: Human },
-        PlatformFile { rel: "evaluation/base.yaml", bytes: include_str!("../../../config/evaluation/base.yaml"), owner: Human },
-        PlatformFile { rel: "evaluation/quality.yaml", bytes: include_str!("../../../config/evaluation/quality.yaml"), owner: Human },
-        PlatformFile { rel: "prompts/common.yaml", bytes: include_str!("../../../config/prompts/common.yaml"), owner: Human },
-        PlatformFile { rel: "criteria/review.yaml", bytes: include_str!("../../../config/criteria/review.yaml"), owner: Human },
-        PlatformFile { rel: "models.yaml", bytes: include_str!("../../../config/models.yaml"), owner: Human },
+        PlatformFile {
+            rel: "workflow/humanize.yaml",
+            bytes: include_str!("../../../config/workflow/humanize.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/task-name.yaml",
+            bytes: include_str!("../../../config/workflow/task-name.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/rework-context.yaml",
+            bytes: include_str!("../../../config/workflow/rework-context.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/response-form-loop.yaml",
+            bytes: include_str!("../../../config/workflow/response-form-loop.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/agent-failure.yaml",
+            bytes: include_str!("../../../config/workflow/agent-failure.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/park-reasons.yaml",
+            bytes: include_str!("../../../config/workflow/park-reasons.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/merge-templates.yaml",
+            bytes: include_str!("../../../config/workflow/merge-templates.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "evaluation/base.yaml",
+            bytes: include_str!("../../../config/evaluation/base.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "evaluation/quality.yaml",
+            bytes: include_str!("../../../config/evaluation/quality.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "prompts/common.yaml",
+            bytes: include_str!("../../../config/prompts/common.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "criteria/review.yaml",
+            bytes: include_str!("../../../config/criteria/review.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "models.yaml",
+            bytes: include_str!("../../../config/models.yaml"),
+            owner: Human,
+        },
     ];
     FILES
 }
@@ -4918,7 +4983,6 @@ pub fn sync_platform_config(home: &std::path::Path, apply: bool) -> std::io::Res
     }
     Ok(report)
 }
-
 
 #[cfg(test)]
 mod platform_sync_tests {
@@ -4980,7 +5044,6 @@ mod platform_sync_tests {
         assert!(r.written.iter().any(|p| p == "workflow/process.yaml"));
     }
 }
-
 
 #[cfg(test)]
 mod config_layers_tests {

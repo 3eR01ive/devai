@@ -582,7 +582,11 @@ impl Api {
     /// без вопроса — это тупик: карточка говорит «ждёт ответа», а ответить нечем
     /// (жалобы 17.11 и 18.11). Такой холд обязан называть выход: вернуть в
     /// работу или отменить.
-    fn escape_allowed(&self, process: &devai_core::process::Process, t: &Task) -> ApiResult<Vec<String>> {
+    fn escape_allowed(
+        &self,
+        process: &devai_core::process::Process,
+        t: &Task,
+    ) -> ApiResult<Vec<String>> {
         let ops = workflow::allowed_ops(process, t);
         if t.state != TaskState::WaitingForInput {
             return Ok(ops);
@@ -595,7 +599,11 @@ impl Api {
         if open {
             return Ok(ops);
         }
-        Ok(vec!["resume".to_string(), "rewind".to_string(), "cancel".to_string()])
+        Ok(vec![
+            "resume".to_string(),
+            "rewind".to_string(),
+            "cancel".to_string(),
+        ])
     }
 
     pub fn task_status(&self, id_prefix: &str) -> ApiResult<StatusView> {

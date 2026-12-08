@@ -66,7 +66,11 @@ impl Finding {
     /// есть) и текст — в том виде, в каком их записал проверяющий.
     pub fn quoted(&self) -> String {
         let mut line = format!("{}. [{}]", self.number, self.severity.as_str());
-        if let Some(r) = self.requirement_ref.as_deref().filter(|r| !r.trim().is_empty()) {
+        if let Some(r) = self
+            .requirement_ref
+            .as_deref()
+            .filter(|r| !r.trim().is_empty())
+        {
             line.push_str(&format!(" {r}"));
         }
         line.push_str(&format!(" — {}", self.description.trim()));

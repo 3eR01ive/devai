@@ -556,11 +556,11 @@ impl LanAccess {
         let now = Utc::now();
         // Одна просьба с одного адреса за минуту: страница может обновляться
         // сколько угодно, а человек не должен видеть десяток одинаковых строк.
-        if let Some(existing) = inner
-            .requests
-            .iter()
-            .find(|r| r.addr == device.addr && r.granted_token.is_none() && (now - r.asked_at).num_seconds() < 60)
-        {
+        if let Some(existing) = inner.requests.iter().find(|r| {
+            r.addr == device.addr
+                && r.granted_token.is_none()
+                && (now - r.asked_at).num_seconds() < 60
+        }) {
             return Ok(existing.view(now));
         }
         let id = format!("req-{}", fresh_secret(&self.counter, 8));
@@ -959,12 +959,18 @@ mod tests {
         let asked = lan.request_invite(&phone).unwrap();
         assert_eq!(asked.state, "pending");
         assert_eq!(lan.invite_request(&asked.id).unwrap().state, "pending");
-        assert!(lan.granted_token_of(&asked.id).is_none(), "без выдачи кода нет");
+        assert!(
+            lan.granted_token_of(&asked.id).is_none(),
+            "без выдачи кода нет"
+        );
 
         let token = lan.grant_invite_request(&asked.id).unwrap();
         assert!(!token.is_empty());
         assert_eq!(lan.invite_request(&asked.id).unwrap().state, "granted");
-        assert_eq!(lan.granted_token_of(&asked.id).as_deref(), Some(token.as_str()));
+        assert_eq!(
+            lan.granted_token_of(&asked.id).as_deref(),
+            Some(token.as_str())
+        );
         // Статус для окна: выданная просьба больше не висит в списке «просят».
         assert!(lan.status().invite_requests.is_empty());
     }
@@ -977,7 +983,11 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("lan-access.json");
         let first = LanAccess::new(path.clone());
-        assert_eq!(first.persisted_port(), None, "нечего помнить до первого запуска");
+        assert_eq!(
+            first.persisted_port(),
+            None,
+            "нечего помнить до первого запуска"
+        );
         first.remember_port(41234);
         assert_eq!(first.persisted_port(), Some(41234));
 
@@ -993,7 +1003,10 @@ mod tests {
         );
         let doc: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert!(doc.get("enabled").is_some(), "флаг «включён» остался в файле");
+        assert!(
+            doc.get("enabled").is_some(),
+            "флаг «включён» остался в файле"
+        );
     }
 
     fn claims(name: &str) -> DeviceClaim {
