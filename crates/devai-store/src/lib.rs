@@ -1938,6 +1938,18 @@ impl Store {
     /// Failed row failed — `response_form` / `provider` / `platform` (the
     /// `failure_class` vocabulary in core) — so form-vs-content stays
     /// answerable as data, never by parsing the error text.
+    /// Record that `id` CONTINUES an earlier run (the «продолжить» door): the
+    /// row already exists and is owned by the runner, so the link is written
+    /// right after the launch handshake. Metadata only — the row's state,
+    /// owner and outcome are never touched here.
+    pub fn set_parent_execution(&self, id: Id, parent: Id) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE role_executions SET parent_execution=?2 WHERE id=?1",
+            params![id.to_string(), parent.to_string()],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_execution_classified(
         &self,
         e: &RoleExecution,
@@ -2492,9 +2504,10 @@ impl Store {
     }
 
     pub fn list_decisions(&self, task_id: Id) -> StoreResult<Vec<Decision>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id,task_id,kind,verdict,actor,rationale,refs,created_at,payload FROM decisions WHERE task_id=?1 ORDER BY created_at",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM decisions WHERE task_id=?1 ORDER BY created_at, id",
+            rows::DECISION_COLUMNS
+        ))?;
         let mut rows = stmt.query(params![task_id.to_string()])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -2508,9 +2521,10 @@ impl Store {
     /// error, never a guess). The revocation door (`profile revoke`) needs
     /// to name the decision it takes out of force.
     pub fn get_decision(&self, id: &str) -> StoreResult<Decision> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id,task_id,kind,verdict,actor,rationale,refs,created_at,payload FROM decisions WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {} FROM decisions WHERE id=?1 OR id LIKE ?1 || '%' LIMIT 2",
+            rows::DECISION_COLUMNS
+        ))?;
         let mut rows = stmt.query(params![id.to_lowercase()])?;
         let mut found: Vec<Decision> = Vec::new();
         while let Some(r) = rows.next()? {
@@ -3249,6 +3263,242 @@ fn single_writer_repair(tx: &Transaction<'_>, step: &SchemaRung) -> StoreResult<
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Merge runs (task 01a1a40a): the platform-level integration process. Storage
+// only — the class, the template and the signature rules live in the API/
+// runtime planes; these methods keep the facts appendable and readable.
+// ---------------------------------------------------------------------------
+impl Store {
+    pub fn put_merge_run(&self, run: &MergeRun) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO merge_runs(id,repo,base_ref,base_head,preview_branch,preview_dir,status,checks,report,signature_actor,signature_rationale,signed_base_head,signed_preview_head,signed_cases,created_at,prepared_at,signed_at,applied_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+            params![
+                run.id.to_string(),
+                run.repo,
+                run.base_ref,
+                run.base_head,
+                run.preview_branch,
+                run.preview_dir,
+                run.status,
+                json_string(&run.checks),
+                run.report.to_string(),
+                run.signature_actor,
+                run.signature_rationale,
+                run.signed_base_head,
+                run.signed_preview_head,
+                json_string(&run.signed_cases),
+                rows::ts(&run.created_at),
+                run.prepared_at.as_ref().map(rows::ts),
+                run.signed_at.as_ref().map(rows::ts),
+                run.applied_at.as_ref().map(rows::ts),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Rewrite the MUTABLE half of one run row (status, checks, report and the
+    /// signature facts). The id, repository and prepared points are never
+    /// rewritten by an update — a run is one prepared set.
+    pub fn update_merge_run(&self, run: &MergeRun) -> StoreResult<()> {
+        self.conn.execute(
+            "UPDATE merge_runs SET status=?2,checks=?3,report=?4,signature_actor=?5,signature_rationale=?6,signed_base_head=?7,signed_preview_head=?8,signed_cases=?9,prepared_at=?10,signed_at=?11,applied_at=?12 WHERE id=?1",
+            params![
+                run.id.to_string(),
+                run.status,
+                json_string(&run.checks),
+                run.report.to_string(),
+                run.signature_actor,
+                run.signature_rationale,
+                run.signed_base_head,
+                run.signed_preview_head,
+                json_string(&run.signed_cases),
+                run.prepared_at.as_ref().map(rows::ts),
+                run.signed_at.as_ref().map(rows::ts),
+                run.applied_at.as_ref().map(rows::ts),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn merge_run(&self, id: &str) -> StoreResult<Option<MergeRun>> {
+        let sql = format!(
+            "SELECT {} FROM merge_runs WHERE id=?1",
+            rows::MERGE_RUN_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![id])?;
+        match found.next()? {
+            Some(r) => Ok(Some(rows::merge_run_from_row(r)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every run in stored chronology — the reuse scan of `merge.prepare` reads
+    /// this instead of keeping an in-memory index.
+    pub fn list_merge_runs(&self) -> StoreResult<Vec<MergeRun>> {
+        let sql = format!(
+            "SELECT {} FROM merge_runs ORDER BY created_at, id",
+            rows::MERGE_RUN_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = found.next()? {
+            out.push(rows::merge_run_from_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn put_merge_run_item(&self, item: &MergeRunItem) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO merge_run_items(run_id,task_id,ord,name,branch,start_point,status,class,template,explanation,diagnosis,into_before,into_after,commit_sha) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![
+                item.run_id.to_string(),
+                item.task_id.to_string(),
+                item.ord as i64,
+                item.name,
+                item.branch,
+                item.start_point,
+                item.status,
+                item.class,
+                item.template,
+                item.explanation,
+                item.diagnosis.to_string(),
+                item.into_before,
+                item.into_after,
+                item.commit,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn merge_run_items(&self, run_id: Id) -> StoreResult<Vec<MergeRunItem>> {
+        let sql = format!(
+            "SELECT {} FROM merge_run_items WHERE run_id=?1 ORDER BY ord",
+            rows::MERGE_ITEM_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![run_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(r) = found.next()? {
+            out.push(rows::merge_item_from_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn put_merge_run_question(&self, q: &MergeRunQuestion) -> StoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO merge_run_questions(id,run_id,task_id,text,context,options,status,answer,answered_by,answered_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                q.id.to_string(),
+                q.run_id.to_string(),
+                q.task_id.map(|t| t.to_string()),
+                q.text,
+                q.context,
+                json_string(&q.options),
+                q.status,
+                q.answer,
+                q.answered_by,
+                q.answered_at.as_ref().map(rows::ts),
+                rows::ts(&q.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn merge_run_questions(&self, run_id: Id) -> StoreResult<Vec<MergeRunQuestion>> {
+        let sql = format!(
+            "SELECT {} FROM merge_run_questions WHERE run_id=?1 ORDER BY created_at, id",
+            rows::MERGE_QUESTION_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![run_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(r) = found.next()? {
+            out.push(rows::merge_question_from_row(r)?);
+        }
+        Ok(out)
+    }
+
+    /// Answer ONE run question. `false` when the row is already answered or
+    /// does not exist — the caller records the refusal, never a second answer.
+    pub fn answer_merge_run_question(
+        &self,
+        id: &str,
+        answer: &str,
+        actor: &str,
+        at: &Timestamp,
+    ) -> StoreResult<bool> {
+        let sql = format!(
+            "UPDATE merge_run_questions SET status=?5, answer=?2, answered_by=?3, answered_at=?4 WHERE id=?1 AND status=?6"
+        );
+        let changed = self.conn.execute(
+            &sql,
+            params![
+                id,
+                answer,
+                actor,
+                rows::ts(at),
+                merge_question_status::ANSWERED,
+                merge_question_status::OPEN
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Every ANSWERED question of any run about ONE task, in answer order. A
+    /// re-preparation reads this: an answered semantic stop is executed
+    /// instead of asked again (REQ-MM-06; the exit from the «answer →
+    /// prepare → same stop» loop).
+    pub fn merge_questions_for_task(&self, task_id: Id) -> StoreResult<Vec<MergeRunQuestion>> {
+        let sql = format!(
+            "SELECT {} FROM merge_run_questions WHERE task_id=?1 ORDER BY created_at, id",
+            rows::MERGE_QUESTION_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![task_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(row) = found.next()? {
+            out.push(rows::merge_question_from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// Every decision row of ONE kind, in chronology — the batch read the
+    /// merge queue needs to know what is already merged (one query instead of
+    /// one per task).
+    pub fn decisions_by_kind(&self, kind: &str) -> StoreResult<Vec<Decision>> {
+        let sql = format!(
+            "SELECT {} FROM decisions WHERE kind=?1 ORDER BY created_at, id",
+            rows::DECISION_COLUMNS
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut found = stmt.query(params![kind])?;
+        let mut out = Vec::new();
+        while let Some(row) = found.next()? {
+            out.push(rows::decision_from_row(row)?);
+        }
+        Ok(out)
+    }
+
+    /// The acceptance time of every task that was ever accepted: one grouped
+    /// query, `MIN(created_at)` per task — the queue's ONLY clock input, read
+    /// once per queue build instead of once per row.
+    pub fn acceptance_times(&self) -> StoreResult<BTreeMap<Id, Timestamp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, MIN(created_at) FROM workflow_events WHERE kind=?1 GROUP BY task_id",
+        )?;
+        let mut rows = stmt.query(params![event_kind::TASK_ACCEPTED])?;
+        let mut out = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let id: String = rows::get(row, 0)?;
+            let at: String = rows::get(row, 1)?;
+            out.insert(rows::parse_id(id)?, rows::parse_ts(at)?);
+        }
+        Ok(out)
+    }
 }
 
 /// Input for publishing a new artifact version.

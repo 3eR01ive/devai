@@ -19,6 +19,7 @@ use devai_store::{ArtifactDraft, Store};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -232,3 +233,5 @@ fn signature_prints_every_populated_block_and_never_the_fallback_paragraph() {
     assert_eq!(v["signature"]["kind"], "approval");
     assert_eq!(v["signature"]["rationale"], "подписываю");
 }
+
+mod common;

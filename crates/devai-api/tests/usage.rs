@@ -425,3 +425,92 @@ fn the_budget_question_answers_raise_or_stop_and_leave_a_decision() {
     assert_eq!(d.verdict, Verdict::Rejected);
     assert_eq!(d.actor, "usage-tester");
 }
+
+/// REQ-USG-06: «поднять до N» answers the LEVEL that refused. A run-level stop
+/// answered with a raise stores a RUN decision (level in the payload), and the
+/// very gate that refused the run lets the same run through — while the task's
+/// own budget stays where it was. A raise of one capacity is never a raise of
+/// another.
+#[test]
+fn a_run_level_answer_raises_the_run_budget_and_opens_the_gate() {
+    let (dir, api) = home();
+    let id = task(&api, "run gate");
+    api.task_start(&id).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let t = store.resolve_task(&id).unwrap();
+    // The pair's history says the next run of this role costs ~1000 tokens.
+    run(&store, t.id, "statement-reviewer", Some((900, 100)));
+
+    // The declared run budget is 500: the run level refuses, before any spend.
+    let policy = devai_store::config::UsagePolicy {
+        budgets: devai_store::config::TokenBudgets {
+            run: Some(500),
+            task: Some(50_000_000),
+            day: None,
+        },
+        ..Default::default()
+    };
+    let refusal =
+        devai_runtime::usage::check_budget(&store, t.id, "statement-reviewer", &policy, Utc::now())
+            .unwrap()
+            .expect("the run level refuses");
+    assert_eq!(refusal.level.as_str(), "run");
+
+    // Park exactly the way the platform does: one blocking question, N = the
+    // cost of the refused run, the stage remembered.
+    let qid = new_id();
+    let stop = devai_runtime::usage::task_stop(&refusal, policy.budgets.task);
+    assert_eq!(stop.raise_to, 1_000, "N is the cost of the refused run");
+    let m = workflow::park_usage_budget(
+        &devai_core::process::Process::factory(),
+        &t,
+        qid,
+        &stop,
+        PLATFORM_ACTOR,
+        Utc::now(),
+    )
+    .unwrap();
+    store.commit(t.lock_version, &m).unwrap();
+    assert_eq!(
+        store.get_task(&id).unwrap().return_state,
+        Some(TaskState::Statement),
+        "the stage it was stopped on is remembered"
+    );
+
+    let answered = api
+        .question_answer(&qid.to_string(), "поднять до 1000")
+        .unwrap();
+    assert_eq!(
+        answered.to_state,
+        TaskState::Statement,
+        "the raise returns the task to the stage it was stopped on"
+    );
+
+    let d = store
+        .list_decisions(t.id)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == decision_kind::USAGE_BUDGET)
+        .expect("the raise is a stored decision");
+    assert_eq!(d.verdict, Verdict::Approved);
+    assert_eq!(
+        d.payload[json_field::LEVEL],
+        "run",
+        "the decision names the capacity it raised"
+    );
+    assert_eq!(d.payload[json_field::TOKEN_BUDGET], 1_000_i64);
+
+    // The same run passes the same gate now — no new refusal, no second chance
+    // taken: nothing was launched by this test.
+    assert_eq!(
+        devai_runtime::usage::check_budget(&store, t.id, "statement-reviewer", &policy, Utc::now())
+            .unwrap(),
+        None,
+        "the answered raise opens the run gate of the same task"
+    );
+    assert_eq!(
+        api.task_usage(&id).unwrap().limit,
+        Some(50_000_000),
+        "a run-level raise does not touch the task budget"
+    );
+}

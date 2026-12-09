@@ -31,6 +31,7 @@ use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -186,15 +187,18 @@ fn backfill_runs_on_open_lands_deterministic_rows_and_progress_stays_clean() {
     let (e_appr, e_rej, e_null) = seed_legacy_events(home.path(), &id);
     let (e_modern, modern_rationale) = seed_modern_pair(home.path(), &id);
 
-    // Any command opens the store — the rung lands here.
+    // After the server split the store is opened by the SERVER, not by each
+    // command (REQ-SRV-01: clients never open the home), so the "next open"
+    // that applies the rung is the next server START. The seeded rank 3 is
+    // picked up when the harness brings the platform up again.
+    common::stop_server(home.path());
     devai(home.path(), &["task", "events", &id]);
-    // v16: rung 014 (agent failures, task 01a1b60c) + rung 015 (run identity,
-    // task 01a1b7dc) + rung 016 (execution usage, task 01a1b851) — the top
-    // moves with all three.
+    // v17: rungs 014 (agent failures) + 015 (run identity) + 016 (execution
+    // usage) + 017 (merge runs, task 01a1a40a) — the top moves with all four.
     assert_eq!(
         version_of(home.path()),
-        16,
-        "fresh install lands at the ladder top (v16)"
+        17,
+        "fresh install lands at the ladder top (v17)"
     );
 
     // The human view stays exactly as it was (ratified OQ1 variant (б)):
@@ -309,6 +313,9 @@ fn backfill_runs_on_open_lands_deterministic_rows_and_progress_stays_clean() {
         let conn = Connection::open(home.path().join("devai.db")).unwrap();
         conn.execute_batch("PRAGMA user_version=3;").unwrap();
     }
+    // Same rule: the ranking is read when the server opens the home, so the
+    // re-forced rung needs the platform to open it again.
+    common::stop_server(home.path());
     devai(home.path(), &["task", "events", &id]);
     assert_eq!(
         read_decisions(home.path(), &id).len(),
@@ -388,7 +395,15 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
             "--wait",
         ],
     );
-    assert_eq!(r1["gate"], "WAITING_APPROVAL", "{r1}");
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только «на подпись» открывает гейт подписи.
+    assert_eq!(r1["gate"]["HOLD"], "WAITING_FOR_INPUT", "{r1}");
+    common::sign_off_if_asked(home.path(), &id);
+    // «на подпись» — единственная дверь в подпись: состояние читается заново,
+    // а не из снимка, снятого ДО ответа человека.
+    let st: serde_json::Value =
+        serde_json::from_str(&devai(home.path(), &["--json", "task", "get", &id])).unwrap();
+    assert_eq!(st["state"], "APPROVAL", "{st}");
 
     // Seed legacy history AT the approval gate and let the next command
     // (the migration) land before the modern approve follows.
@@ -466,8 +481,10 @@ fn backfilled_legacy_rationale_reaches_the_auditor_prompt() {
     );
     assert_eq!(
         version_of(home.path()),
-        16,
-        "the walked ladder ends at the v16 top"
+        17,
+        "the walked ladder ends at the v17 top"
     );
     println!("──── dogfood evidence: APPROVED_DECISIONS with backfilled rows ────\n{section}");
 }
+
+mod common;

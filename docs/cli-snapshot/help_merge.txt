@@ -1,0 +1,18 @@
+Очередь вливания (task 01a1a40a): принятые ветки выстраиваются по зависимостям, укладываются в ОТДЕЛЬНОЕ рабочее дерево с разбором каждого столкновения, и только подпись человека двигает основную ветку
+
+Usage: devai merge [OPTIONS] <COMMAND>
+
+Commands:
+  queue    Очередь вливания: принятые задачи с невлитой веткой, в порядке укладки
+  prepare  Подготовить (или переиспользовать) набор вливания в отдельном дереве
+  show     Показать подготовленный набор: дерево, файлы, диффы, разбор каждого случая и кнопку «влить» с причиной недоступности
+  sign     Подписать подготовленный набор: точки и каждый разрешённый случай привязываются к подписи. Только человек
+  apply    Влить подписанный набор в основную ветку. Только человек; при сдвинувшейся основной ветке — отказ и пересборка предпросмотра
+  answer   Ответить на вопрос смысловой остановки (вопрос адресован прогону)
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --home <HOME>    Data directory (default: $DEVAI_HOME or ~/.devai) [env: DEVAI_HOME=]
+      --actor <ACTOR>  Actor identity recorded in events/decisions (default: $DEVAI_USER or $USER) [env: DEVAI_USER=]
+      --json           Machine-readable JSON output where supported
+  -h, --help           Print help

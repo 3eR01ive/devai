@@ -41,7 +41,10 @@ async function createTask() {
   createBusy.value = true;
   error.value = null;
   try {
-    const t = await api.taskNew(newTitle.value.trim(), newBody.value, newProject.value || null);
+    // `task.create` отвечает задачей И связями: id берём у задачи, иначе окно
+    // уходило на `task/undefined` (жалоба 18.11).
+    const created = await api.taskNew(newTitle.value.trim(), newBody.value, newProject.value || null);
+    const t = created.task;
     creating.value = false;
     await router.push(`/proto/task/${t.id}`);
   } catch (e) {
@@ -95,9 +98,32 @@ function age(iso: string): string {
 const rowOf = (t: Task) => {
   const p = progress.value[t.id];
   const stages = (p?.graph?.stages ?? []).map((s) => ({
-    short: SHORT[s.state] ?? s.label, status: s.status, gate: s.gate,
+    short: SHORT[s.state] ?? s.label, status: s.status, gate: s.gate, state: s.state,
   }));
   const running = p?.running_executions ?? [];
+  // Где мы сейчас на пути. Ядро ставит `current` только когда позиция — стадия;
+  // у задачи вне пути (REWORK / BLOCKED / откат) текущего не было вовсе, и в
+  // списке не подсвечивалось ничего. Порядок тот же, что в карточке: живой
+  // прогон → куда возвращают → сама стадия → последняя тронутая.
+  // Стадию живого прогона берём у узла графа: в строке прогона стадии нет.
+  const liveStage = ((p?.graph?.nodes ?? []) as any[])
+    .find((n) => (n.executions ?? []).some((e: any) => e.status === "RUNNING"))?.state;
+  let now = -1;
+  for (const cand of [liveStage, t.return_state, t.state]) {
+    if (!cand) continue;
+    const i = stages.findIndex((s) => s.state === cand);
+    if (i >= 0) { now = i; break; }
+  }
+  // Состояние вне пути называет не стадию, а петлю: REWORK — это переделка
+  // реализации, и подсвечивать надо её, а не последнюю пройденную точку.
+  if (now < 0 && [t.state, t.return_state].includes("REWORK")) {
+    now = stages.findIndex((s) => s.state === "IMPLEMENTATION");
+  }
+  if (now < 0) {
+    for (let i = stages.length - 1; i >= 0; i--) {
+      if (stages[i].status && stages[i].status !== "pending") { now = i; break; }
+    }
+  }
   let kind = "idle";
   let word = "прогона нет";
   if (running.length) {
@@ -117,7 +143,8 @@ const rowOf = (t: Task) => {
   else if (t.state === "CANCELLED") { kind = "done"; word = "отменена · " + age(t.updated_at); }
   else { word = "прогона нет · " + age(t.updated_at); }
   return {
-    t, stages, kind, word,
+    t, stages, kind, word, now,
+    running: running.length > 0,
     state: STATE_WORD[t.state] ?? t.state.toLowerCase(),
     tone: TONE[t.state] ?? "b-mute",
     u: usage.value[t.id],
@@ -303,7 +330,7 @@ onMounted(load);
             v-for="(s, i) in r.stages"
             :key="i"
             class="p-step"
-            :class="[s.status, { gate: s.gate }]"
+            :class="[s.status, { gate: s.gate, current: i === r.now, busy: i === r.now && r.running }]"
           >
             <div v-if="i" class="rail" />
             <div class="p-node" />

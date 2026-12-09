@@ -13,23 +13,25 @@ use std::time::SystemTime;
 use anyhow::{Context as _, Result, bail};
 use devai_core::types::*;
 use devai_core::workflow;
-use devai_runtime::{Gate, worktree};
+use devai_runtime::Gate;
 use uuid::Uuid;
 
 use crate::outln;
 use crate::{
-    AgentCmd, ApiCmd, ArtifactCmd, Cmd, ContractCmd, ExecCmd, ModelCmd, ProfileCmd, ProjectCmd,
-    QuestionCmd, RoleCmd, TaskCmd,
+    AgentCmd, ApiCmd, ArtifactCmd, Cmd, ContractCmd, ExecCmd, MergeCmd, ModelCmd, ProfileCmd,
+    ProjectCmd, QuestionCmd, RoleCmd, TaskCmd,
 };
 use devai_api::{
     AdvanceReq, AgentAddReq, Api, ApiError, AskReq, ContractAddReq, DependReq, ExecStartReq,
-    MergeRecordReq, MutationResult, ProfileRatifyReq, ProfileRevokeReq, ProjectAddReq, PublishReq,
-    ReviseReq, RunLaunch, RunReq, SupervisedRunReq, TaskCreateReq, TaskProjectSetReq,
+    MutationResult, ProfileRatifyReq, ProfileRevokeReq, ProjectAddReq, PublishReq, ReviseReq,
+    RunLaunch, RunReq, SupervisedRunReq, TaskCreateReq, TaskMergeReq, TaskProjectSetReq,
     TaskRenameReq,
 };
 
 pub struct Ctx {
-    api: Api,
+    platform: crate::platform::Platform,
+    home: PathBuf,
+    actor: String,
 }
 
 impl Ctx {
@@ -44,33 +46,46 @@ impl Ctx {
         };
         let actor =
             actor.unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "user".into()));
-        // Cycle 2 (REQ-MUT-04, human-ratified Q2): the API opens the home
-        // and OWNS the store handle — the bootstrap entry stays outside the
-        // operation registry (RATIFIED OQ-10) but is no longer consumer-
-        // side store access. Every command dispatches through `Ctx::api`.
-        //
-        // RV4 AC2: the CLI is also the one place that can tell a human shell
-        // from a role run. The adapters export the run's artifact sink
-        // (`DEVAI_EVIDENCE_DIR`, REQ-WT-05) to every role process they spawn
-        // and the agent never chooses it, so a `devai` invocation inheriting
-        // that marker IS a role run; the API then refuses the human-only acts
-        // against the declared session instead of trusting the actor string.
+        // Since the server split (REQ-SRV-05) the console is a THIN CLIENT:
+        // it opens no home, holds no store and reads no rule of its own. It
+        // connects to `devai demon` on the first operation that needs it, and
+        // a missing server is a typed `no_server` refusal naming the command
+        // (REQ-SRV-02 AC1) — never a silent local shortcut.
+        Ok(Ctx {
+            platform: crate::platform::Platform::new(dir.clone(), actor.clone()),
+            home: dir,
+            actor,
+        })
+    }
+
+    /// The platform door the console calls operations through. After the
+    /// server split this is a CLIENT handle, not a store: reads and mutations
+    /// alike are one published operation each, executed by the server.
+    pub fn api(&self) -> &crate::platform::Platform {
+        &self.platform
+    }
+
+    /// The one home the console was pointed at — the DIRECTORY a server is
+    /// discovered in. Reading it opens nothing.
+    pub fn home_dir(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+
+    /// The BOOTSTRAP door (ratified OQ-10, kept out of the operation
+    /// registry): `devai init` seeds a home BEFORE any server can exist, and
+    /// the hidden `__supervise` runner is the platform's own child process —
+    /// both are the platform, not clients of it. Nothing else may use this.
+    pub fn bootstrap_api(&self) -> Result<Api> {
         let session = if std::env::var_os("DEVAI_EVIDENCE_DIR").is_some() {
             devai_api::SessionKind::Role
         } else {
             devai_api::SessionKind::Human
         };
-        let api = Api::open_session(&dir, &actor, session).context("open local store")?;
-        Ok(Ctx { api })
-    }
-
-    /// The platform API surface this CLI consumes as its first consumer
-    /// (REQ-API-03, ratified OQ-1: in-process crate). After cycle 2 this
-    /// is the ONLY path to data: reads (REQ-API-03 AC1) and mutations
-    /// (REQ-MUT-02) alike — no direct store handle exists in this crate
-    /// (pinned by tests/api_cycle2_mutations.rs::cli_sources_touch_no_store).
-    pub fn api(&self) -> &Api {
-        &self.api
+        Ok(Api::open_session(&self.home, &self.actor, session).context("open local store")?)
     }
 }
 
@@ -92,9 +107,11 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
         // the API (no consumer-side Store) yet never an operation of the
         // registry.
         Cmd::Init { config } => init(ctx, config.as_deref(), json),
+        Cmd::Upgrade { apply } => upgrade(ctx, apply),
         Cmd::Project(c) => project(ctx, c, json),
         Cmd::Profile(c) => profile(ctx, c, json),
         Cmd::Task(c) => task(ctx, c, json),
+        Cmd::Merge(c) => merge(ctx, c, json),
         Cmd::Artifact(c) => artifact(ctx, c, json),
         Cmd::Question(c) => question(ctx, c, json),
         Cmd::Role(c) => role(ctx, c, json),
@@ -111,8 +128,29 @@ pub fn run(ctx: &Ctx, cmd: Cmd, json: bool) -> Result<()> {
             agent,
             workspace,
             force_reaudit,
-        } => supervise(ctx, task, run, ack, agent, workspace, force_reaudit, json),
+            resume,
+        } => supervise(
+            ctx,
+            task,
+            run,
+            ack,
+            agent,
+            workspace,
+            force_reaudit,
+            resume,
+            json,
+        ),
         Cmd::Api(c) => api_registry(ctx, c, json),
+        Cmd::Budget {
+            run,
+            task,
+            day,
+            reason,
+        } => budget(ctx, run, task, day, reason.as_deref(), json),
+        // THE SERVER (REQ-SRV-02): the one command that brings the platform
+        // up. Everything else in this binary is a client of it.
+        Cmd::Demon { addr, scope } => demon(ctx, addr.as_deref(), scope.as_deref()),
+        Cmd::Openapi { write } => openapi(write),
         Cmd::Usage {
             task,
             day,
@@ -276,19 +314,18 @@ fn api_registry(ctx: &Ctx, cmd: ApiCmd, json: bool) -> Result<()> {
             // the versioned PUBLICATION (single source SURFACE_VERSION);
             // the human view stays byte-identical — the version belongs to
             // the contract artifact, not to operator prose.
-            let publication = ctx.api().api_registry_publication();
+            let publication = ctx
+                .api()
+                .api_registry_publication()
+                .map_err(render_api_error)?;
             if json {
                 outln!("{}", serde_json::to_string_pretty(&publication)?);
             } else {
                 let ops = publication.operations;
                 for o in &ops {
-                    let class = match o.class {
-                        devai_api::OpClass::Read => "read",
-                        devai_api::OpClass::Mutation => "mutation",
-                        // Homes-registry cycle: the platform plane renders
-                        // as its own token; existing rows stay byte-identical.
-                        devai_api::OpClass::Registry => "registry",
-                    };
+                    // The class token comes from the server, verbatim: the
+                    // console does not map classes of its own.
+                    let class = o.class.token();
                     outln!("{}  [{class}]  in={}  out={}", o.name, o.input, o.output);
                     outln!("    {}", o.description);
                 }
@@ -303,28 +340,115 @@ fn api_registry(ctx: &Ctx, cmd: ApiCmd, json: bool) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// demon — the platform SERVER (REQ-SRV-02 AC1/AC2)
+// ---------------------------------------------------------------------------
+
+/// `devai demon`: bring the platform up. The command is the ONLY way the
+/// server exists (no unit, no autostart), it prints the address it bound and
+/// the OpenAPI document, and a second start against the same home is refused
+/// with the running one — never a silent second server.
+fn demon(ctx: &Ctx, addr: Option<&str>, scope: Option<&str>) -> Result<()> {
+    let scope = match scope {
+        Some(text) => devai_server::Scope::parse(text)
+            .with_context(|| format!("unknown scope `{text}`: use `write` (default) or `read`"))?,
+        None => devai_server::Scope::Write,
+    };
+    let bind = addr.unwrap_or("127.0.0.1:0");
+    devai_server::serve(devai_server::Options {
+        home: ctx.home_dir().to_path_buf(),
+        actor: Some(ctx.actor().to_string()),
+        bind: bind.to_string(),
+        scope,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// `devai openapi [--write]` — the contract artifact (REQ-SRV-03 AC2). The
+/// document is the server's own generator, so there is no second hand-written
+/// spec to drift: `--write` refreshes `docs/openapi.json`, and the server's
+/// test fails when the tree is stale.
+fn openapi(write: bool) -> Result<()> {
+    if write {
+        let root = std::env::current_dir()?;
+        devai_server::openapi::write_artifact(&root)
+            .with_context(|| format!("запись {}", devai_server::openapi::ARTIFACT_PATH))?;
+        outln!("{} обновлён", devai_server::openapi::ARTIFACT_PATH);
+        return Ok(());
+    }
+    let document = devai_server::openapi::artifact();
+    outln!("{}", serde_json::to_string_pretty(&document)?);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // init
 // ---------------------------------------------------------------------------
 
+/// Свести дерево дома с тем, что несёт сборка: платформенные декларации
+/// (процесс и его компаньоны) обновляются, настройки человека не перетираются.
+fn report_sync(ctx: &Ctx, home: &Path, apply: bool) -> Result<()> {
+    let _ = home;
+    let r = ctx.bootstrap_api()?.sync_platform_config(apply)?;
+    let verb = if apply {
+        "обновлено"
+    } else {
+        "будет обновлено"
+    };
+    if !r.written.is_empty() {
+        outln!("{} ({}): {}", verb, r.written.len(), r.written.join(", "));
+    }
+    if !r.pending.is_empty() {
+        // Это не проблема, а норма: файлы принадлежат человеку, обновление их
+        // не касается. Рядом лежит вариант сборки — сравнить, если захочется.
+        outln!(
+            "ваши настройки (обновление их не трогает): {}",
+            r.pending.join(", ")
+        );
+    }
+    if r.written.is_empty() && r.pending.is_empty() {
+        outln!("конфигурация дома совпадает со сборкой");
+    }
+    Ok(())
+}
+
+/// `devai upgrade [--apply]` — тот же свод, что делает `init`, но отдельным
+/// явным шагом: сначала посмотреть, потом применить.
+fn upgrade(ctx: &Ctx, apply: bool) -> Result<()> {
+    let home = ctx.home_dir();
+    outln!("дом: {}", home.display());
+    if !apply {
+        outln!("режим просмотра: ничего не пишется (добавьте --apply, чтобы применить)");
+    }
+    report_sync(ctx, &home.join("config"), apply)
+}
+
 fn init(ctx: &Ctx, config_dir: Option<&Path>, json: bool) -> Result<()> {
+    // The bootstrap pair (ratified OQ-10) is the ONE thing that runs BEFORE a
+    // server can exist: initialising the home is what creates the store the
+    // server will own. It stays local by design (spec open question 1) and is
+    // not an operation of the registry.
+    let api = ctx.bootstrap_api()?;
     let (seeded, cfg_path) = match config_dir {
         Some(dir) => (
-            ctx.api().seed_config(Some(dir)).map_err(render_api_error)?,
+            api.seed_config(Some(dir)).map_err(render_api_error)?,
             dir.to_path_buf(),
         ),
         None => {
-            let dir = ctx.api().home().join("config");
-            (ctx.api().seed_config(None).map_err(render_api_error)?, dir)
+            let dir = api.home().join("config");
+            (api.seed_config(None).map_err(render_api_error)?, dir)
         }
     };
     if json {
         outln!(
             "{}",
-            serde_json::json!({"home": ctx.api().home(), "config": cfg_path, "roles_seeded": seeded})
+            serde_json::json!({"home": api.home(), "config": cfg_path, "roles_seeded": seeded})
         );
     } else {
-        outln!("devai home: {}", ctx.api().home().display());
+        outln!("devai home: {}", api.home().display());
         outln!("config tree: {}", cfg_path.display());
+        // Софт мог обновиться: дом догоняем ЗДЕСЬ, а не молчаливым падением
+        // «process.version N is not supported by this build».
+        report_sync(ctx, &cfg_path, true)?;
         if seeded > 0 {
             outln!("seeded/updated {seeded} role version(s) from config");
             outln!(
@@ -578,7 +702,8 @@ fn task_verbs(ctx: &Ctx, cmd: TaskCmd, json: bool) -> Result<()> {
         | TaskCmd::Approve { .. }
         | TaskCmd::Reject { .. }
         | TaskCmd::Accept { .. }
-        | TaskCmd::Return { .. }) => task_verdicts(ctx, cmd)?,
+        | TaskCmd::Return { .. }
+        | TaskCmd::Unreturn { .. }) => task_verdicts(ctx, cmd)?,
         cmd @ (TaskCmd::Start { .. }
         | TaskCmd::Pause { .. }
         | TaskCmd::Resume { .. }
@@ -609,10 +734,15 @@ fn task_reads(ctx: &Ctx, cmd: TaskCmd, json: bool) -> Result<()> {
         TaskCmd::Signature { id } => task_signature(ctx, &id, json)?,
         TaskCmd::Progress { id } => progress(ctx, &id, json)?,
         TaskCmd::Active => active_overview(ctx, json)?,
-        TaskCmd::Workspace { id } => task_workspace(ctx, &id, json)?,
-        TaskCmd::WorkspaceDiff { id, path, full } => {
-            task_workspace_diff(ctx, &id, &path, full, json)?
+        TaskCmd::Workspace { id, execution } => {
+            task_workspace(ctx, &id, execution.as_deref(), json)?
         }
+        TaskCmd::WorkspaceDiff {
+            id,
+            path,
+            full,
+            execution,
+        } => task_workspace_diff(ctx, &id, &path, execution.as_deref(), full, json)?,
         TaskCmd::Report { id } => show_report(ctx, &id, json)?,
         TaskCmd::Events { id, limit } => task_events(ctx, &id, limit, json)?,
         TaskCmd::Decisions { id } => task_decisions(ctx, &id, json)?,
@@ -625,10 +755,10 @@ fn task_reads(ctx: &Ctx, cmd: TaskCmd, json: bool) -> Result<()> {
 /// the task's isolated branch against the stored bound baseline (read-only
 /// view; REQ-WV-01/03/07). The CLI renders the state verdicts as data, never
 /// as errors.
-fn task_workspace(ctx: &Ctx, id: &str, json: bool) -> Result<()> {
+fn task_workspace(ctx: &Ctx, id: &str, execution: Option<&str>, json: bool) -> Result<()> {
     let v = ctx
         .api()
-        .task_workspace_changes(id)
+        .task_workspace_changes(id, execution)
         .map_err(render_api_error)?;
     if json {
         outln!("{}", serde_json::to_string_pretty(&v)?);
@@ -641,11 +771,18 @@ fn task_workspace(ctx: &Ctx, id: &str, json: bool) -> Result<()> {
 /// `task workspace-diff` — API task.workspace_diff: one file's diff over
 /// exactly the range the changeset used (REQ-WV-02). A path outside the list
 /// keeps the platform's not_found refusal (code + text).
-fn task_workspace_diff(ctx: &Ctx, id: &str, path: &str, full: bool, json: bool) -> Result<()> {
+fn task_workspace_diff(
+    ctx: &Ctx,
+    id: &str,
+    path: &str,
+    execution: Option<&str>,
+    full: bool,
+    json: bool,
+) -> Result<()> {
     let v = if full {
-        ctx.api().task_workspace_diff_full(id, path)
+        ctx.api().task_workspace_diff_full(id, path, execution)
     } else {
-        ctx.api().task_workspace_diff(id, path)
+        ctx.api().task_workspace_diff(id, path, execution)
     }
     .map_err(render_api_error)?;
     if json {
@@ -950,7 +1087,10 @@ fn task_verdicts(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
             render_mutation(&op(ctx.api().task_accept(&id, rationale))?)?;
         }
         TaskCmd::Return { id, rationale } => {
-            render_mutation(&op(ctx.api().task_return(&id, rationale))?)?
+            render_mutation(&op(ctx.api().task_return(&id, rationale))?)?;
+        }
+        TaskCmd::Unreturn { id, rationale } => {
+            render_mutation(&op(ctx.api().task_unreturn(&id, rationale))?)?
         }
         _ => unreachable!("the dispatcher routes only verdict arms here"),
     }
@@ -1589,22 +1729,43 @@ fn wait_for_run(ctx: &Ctx, first_exec: &str, json: bool) -> Result<()> {
         .run_id
         .map(|r| r.to_string())
         .unwrap_or_else(|| row.id.to_string());
-    if let Some(view) = stored_outcome(ctx, &task_ref, &run_id) {
-        return render_run_outcome(&view, &run_id, json);
+    match stored_outcome(ctx, &task_ref, &run_id)? {
+        StoredOutcome::Settled(view) => render_run_outcome(&view, &run_id, json),
+        StoredOutcome::Absent => {
+            // No stored outcome: the runner stopped without finishing the chain
+            // (killed, refused, engine error). The rows carry the reason — show
+            // them.
+            report_unfinished_run(ctx, &task_ref, &run_id, json)
+        }
+        StoredOutcome::Damaged(reason) => bail!(
+            "run {run_id} stored an outcome that cannot be read ({reason}) — that is damaged \
+             evidence, not a run without an outcome"
+        ),
     }
-    // No stored outcome: the runner stopped without finishing the chain
-    // (killed, refused, engine error). The rows carry the reason — show them.
-    report_unfinished_run(ctx, &task_ref, &run_id, json)
 }
 
-/// The settled report the runner stored (`outcome.json`), when it is there and
-/// readable. A missing/unparsable file is `None` — the caller then reports
-/// from the rows instead of inventing an outcome.
-fn stored_outcome(ctx: &Ctx, task_ref: &str, run_id: &str) -> Option<devai_api::RunOutcome> {
+/// What the run's `outcome.json` says: the settled report, its honest ABSENCE,
+/// or the fact that a file is there and cannot be read. The three are different
+/// facts (rl/error-handling) — a damaged file must never be reported as «the
+/// runner stopped first», which would blame the run for a broken evidence file.
+enum StoredOutcome {
+    Settled(devai_api::RunOutcome),
+    Absent,
+    Damaged(String),
+}
+
+fn stored_outcome(ctx: &Ctx, task_ref: &str, run_id: &str) -> Result<StoredOutcome> {
     let path = devai_runtime::launch::run_evidence_dir(&ctx.api().home(), task_ref, run_id)
         .join(devai_runtime::launch::OUTCOME_FILE);
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(StoredOutcome::Absent),
+        Err(e) => return Ok(StoredOutcome::Damaged(format!("{}: {e}", path.display()))),
+    };
+    match serde_json::from_str(&text) {
+        Ok(view) => Ok(StoredOutcome::Settled(view)),
+        Err(e) => Ok(StoredOutcome::Damaged(format!("{}: {e}", path.display()))),
+    }
 }
 
 /// The runner is gone and left no `outcome.json`: list the run's executions
@@ -1739,7 +1900,7 @@ fn render_quality_text(o: &devai_api::RunOutcome) {
     }
 }
 
-/// The hidden runner arm (`__supervise`, REQ-AR-01/03): open the execution
+/// The hidden runner arm (`supervise`, REQ-AR-01/03): open the execution
 /// row owned by THIS detached process, hand the caller the id, drive the
 /// chain, and close the row with the role's own outcome. Everything it prints
 /// lands in the run's `supervisor.log` under the home's evidence tree.
@@ -1751,6 +1912,7 @@ fn supervise(
     agent: Option<String>,
     workspace: Option<std::path::PathBuf>,
     force_reaudit: bool,
+    resume: Option<String>,
     json: bool,
 ) -> Result<()> {
     let task_ref = task.clone();
@@ -1762,11 +1924,10 @@ fn supervise(
         force_reaudit,
         run_id: run,
         ack,
+        resume,
     };
-    let result = ctx
-        .api()
-        .task_run_supervised(&req)
-        .map_err(render_api_error);
+    let api = ctx.bootstrap_api()?;
+    let result = api.task_run_supervised(&req).map_err(render_api_error);
     let code = if matches!(&result, Ok(Some(_)) | Ok(None)) {
         0
     } else {
@@ -1836,17 +1997,18 @@ fn render_supervised_result(
 /// The merge gate (REQ-WT-07): a plain `git merge` of the task's
 /// platform-created `rework/<task-id>` branch into the workspace's current
 /// baseline branch, performed ONLY because a human invoked this command.
-/// This is deliberately the single merge path in the platform — the git
-/// invocation lives in the CLI, behind a human subcommand, so no
-/// engine/runtime code can reach it, and it rewrites nothing: fast-forward
-/// or ordinary merge commit made with the HUMAN's git identity; a conflict
-/// leaves the merge to the human, unrecorded. The target baseline is the
-/// branch checked out when the command runs (OQ-9: the business does not
-/// fix a configured baseline — what the human has checked out is theirs to
-/// merge into). Task state is untouched by design: the merge is a repository
-/// act, recorded (API `task.merge`) as a decision + event, not a workflow
-/// transition. Cycle 2 moves the RECORDING behind the API; the repository
-/// act stays here exactly where REQ-WT-07 ratified it.
+///
+/// This is the single merge path in the platform and it stays behind a human
+/// subcommand — but the ACT now runs on the SERVER (`task.merge`), because the
+/// console is a thin client like the window and the phone (REQ-SRV-05 AC2/AC4,
+/// REQ-SRV-01): the CLI names the operation and the checkout, and holds no git
+/// act of its own. It rewrites nothing: fast-forward or ordinary merge commit
+/// made with the HUMAN's git identity; a conflict leaves the merge to the human,
+/// unrecorded. The target baseline is the branch checked out when the command
+/// runs (OQ-9: the business does not fix a configured baseline — what the human
+/// has checked out is theirs to merge into). Task state is untouched by design:
+/// the merge is a repository act, recorded as a decision + event, not a
+/// workflow transition.
 fn task_merge(
     ctx: &Ctx,
     id: &str,
@@ -1854,37 +2016,15 @@ fn task_merge(
     rationale: Option<String>,
     json: bool,
 ) -> Result<()> {
-    let task = ctx.api().task_get(id).map_err(render_api_error)?;
     let repo = match workspace {
         Some(p) => p.to_path_buf(),
         None => std::env::current_dir().context("no current directory; pass --workspace")?,
     };
-    if !worktree::is_git_repo(&repo) {
-        bail!(
-            "{} is not a git repository — nothing to merge into",
-            repo.display()
-        );
-    }
-    let branch = worktree::branch_name(task.id);
-    if !worktree::has_branch(&repo, task.id) {
-        bail!(
-            "task {} has no `{branch}` branch — a writing stage creates it via the platform worktree; there is nothing to merge",
-            short(&task.id)
-        );
-    }
-    let head_before = git_in(&repo, &["rev-parse", "--verify", "HEAD"])
-        .context("baseline checkout has no commits to merge into")?;
-    git_in(&repo, &["merge", "--no-edit", &branch])?;
-    let head_after = git_in(&repo, &["rev-parse", "HEAD"])?;
-
     let r = ctx
         .api()
-        .task_merge_record(MergeRecordReq {
-            id: task.id.to_string(),
-            branch: branch.clone(),
-            workspace: repo.display().to_string(),
-            head_before: head_before.clone(),
-            head_after: head_after.clone(),
+        .task_merge_run(TaskMergeReq {
+            id_prefix: id.to_string(),
+            workspace: Some(repo.display().to_string()),
             rationale,
         })
         .map_err(render_api_error)?;
@@ -1898,8 +2038,11 @@ fn task_merge(
         );
     } else {
         outln!(
-            "merged `{branch}` into {}  {head_before} → {head_after}",
-            repo.display()
+            "merged `{}` into {}  {} → {}",
+            r.branch,
+            r.workspace,
+            r.head_before,
+            r.head_after
         );
         outln!(
             "branch and worktree persist — their removal is a lifecycle decision the platform does not automate (OQ-1)"
@@ -1958,26 +2101,6 @@ fn ratify_empty_rework(ctx: &Ctx, id: &str, rationale: Option<String>, json: boo
         outln!("next: {}", r.allowed_operations.join(" | "));
     }
     Ok(())
-}
-
-/// Read-only git plumbing for the merge gate: the CLI never grows domain
-/// logic, it only performs exactly the one repository act a human ordered
-/// (REQ-WT-07 — the git invocation stays CLI-side BY RATIFICATION; it is a
-/// repository act, not store access, and is out of the REQ-MUT-02 scope).
-fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .with_context(|| format!("launch git in {}", dir.display()))?;
-    if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn task_signature(ctx: &Ctx, id: &str, json: bool) -> Result<()> {
@@ -2910,6 +3033,13 @@ fn exec(ctx: &Ctx, cmd: ExecCmd, json: bool) -> Result<()> {
                 .map_err(render_api_error)?;
             outln!("execution {} completed", short(&e.id));
         }
+        ExecCmd::Continue { exec_id } => {
+            let out = ctx
+                .api()
+                .exec_continue(&exec_id)
+                .map_err(render_api_error)?;
+            outln!("{}", out.line);
+        }
         ExecCmd::Transcript { id, execution } => {
             let t = ctx
                 .api()
@@ -3132,7 +3262,7 @@ fn exec(ctx: &Ctx, cmd: ExecCmd, json: bool) -> Result<()> {
 /// involved and each address comes from ONE source: the execution's own dir
 /// (`launch::run_evidence_dir` with the execution id) and the RUN's dir
 /// (`launch::run_evidence_dir`/`launch::runner_tail_path` with the run id) —
-/// exactly where `__supervise` and the adapters wrote them.
+/// exactly where `supervise` and the adapters wrote them.
 fn render_evidence(e: &RoleExecution, home: &Path) {
     let task_id = e.task_id.to_string();
     let ev = devai_runtime::launch::run_evidence_dir(home, &task_id, &e.id.to_string());
@@ -3147,7 +3277,7 @@ fn render_evidence(e: &RoleExecution, home: &Path) {
         ev.join(devai_runtime::LIVE_STDERR_FILE),
     ];
     // The runner's own record (exit code + transcript tail) is written by
-    // `__supervise` under the RUN's dir; the same address is read here, so
+    // `supervise` under the RUN's dir; the same address is read here, so
     // the record the platform wrote is the record the operator sees.
     if let Some(run_id) = e.run_id {
         let run = run_id.to_string();
@@ -3613,4 +3743,384 @@ mod freshness_line_tests {
             "the stored marker is printed verbatim"
         );
     }
+}
+
+/// `devai budget [--run N] [--task N] [--day N] [--reason "…"]`.
+///
+/// Without flags: what the home declares right now (the same numbers the
+/// «Расход» screen shows). With flags: the HUMAN act of declaring them —
+/// refused without a reason, recorded with the previous numbers in history.
+fn budget(
+    ctx: &Ctx,
+    run: Option<u64>,
+    task: Option<u64>,
+    day: Option<u64>,
+    reason: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let writing = run.is_some() || task.is_some() || day.is_some();
+    let limits = if writing {
+        let reason = reason.unwrap_or("").trim();
+        if reason.is_empty() {
+            bail!(
+                "изменение бюджета — акт человека: нужна причина (--reason), она останется в истории"
+            );
+        }
+        ctx.api().usage_budget_set(&devai_api::BudgetSetReq {
+            run,
+            task,
+            day,
+            reason: reason.to_string(),
+        })?
+    } else {
+        // Чтение: те же лимиты, что видит экран расхода — из объявленной
+        // политики дома (без прогонов и без побочных эффектов).
+        ctx.api().usage_limits()?
+    };
+    if json {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&limits).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let word = |v: Option<u64>| match v {
+        Some(n) => format!("{n}"),
+        None => "без лимита".to_string(),
+    };
+    outln!(
+        "бюджеты дома: прогон {} · задача {} · сутки {}",
+        word(limits.run),
+        word(limits.task),
+        word(limits.day)
+    );
+    if writing {
+        outln!("записано в декларацию дома; следующий прогон уже считает по этим числам");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Очередь вливания (task 01a1a40a). The console renders the server's prepared
+// set verbatim: statuses, classes, explanations, checks and the button all come
+// from the operation; nothing is recomputed here.
+// ---------------------------------------------------------------------------
+
+fn merge_workspace(workspace: Option<&Path>) -> Result<String> {
+    let repo = match workspace {
+        Some(p) => p.to_path_buf(),
+        None => std::env::current_dir().context("нет текущего каталога; назовите --workspace")?,
+    };
+    Ok(repo.display().to_string())
+}
+
+/// The first eight CHARACTERS of a point — a byte slice would panic on a
+/// non-ASCII value read from a stored diagnosis (rl/crash-free).
+fn short_sha(value: &str) -> &str {
+    value
+        .char_indices()
+        .nth(8)
+        .map_or(value, |(index, _)| &value[..index])
+}
+
+fn merge(ctx: &Ctx, cmd: MergeCmd, json: bool) -> Result<()> {
+    match cmd {
+        MergeCmd::Queue { workspace } => {
+            let view: devai_api::MergeQueueView = ctx
+                .api()
+                .op(
+                    "merge.queue",
+                    &devai_api::MergeQueueReq {
+                        workspace: merge_workspace(workspace.as_deref())?,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                outln!(
+                    "очередь вливания: {} (основная ветка «{}» @ {})",
+                    view.repo,
+                    view.base_ref,
+                    short_sha(&view.base_head)
+                );
+                if let Some(cycle) = &view.cycle {
+                    outln!("  остановка: {cycle}");
+                    return Ok(());
+                }
+                for (i, row) in view.rows.iter().enumerate() {
+                    let start = row.start_point.as_deref().map(short_sha).unwrap_or("—");
+                    outln!(
+                        "  {}. {} — {}  [{}]  {}  от {}",
+                        i + 1,
+                        row.name,
+                        row.branch,
+                        row.status_word,
+                        row.task_id,
+                        start
+                    );
+                    if let Some(reason) = &row.reason {
+                        outln!("     {reason}");
+                    }
+                }
+                if !view.unavailable.is_empty() {
+                    outln!("  вне очереди (работа не вливается):");
+                    for row in &view.unavailable {
+                        outln!(
+                            "   • {} — {} [{}] {}",
+                            row.name,
+                            row.branch,
+                            row.status_word,
+                            row.task_id
+                        );
+                        if let Some(reason) = &row.reason {
+                            outln!("     {reason}");
+                        }
+                    }
+                }
+                outln!("{}", view.note);
+            }
+            Ok(())
+        }
+        MergeCmd::Prepare { workspace } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.prepare",
+                    &devai_api::MergePrepareReq {
+                        workspace: merge_workspace(workspace.as_deref())?,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            merge_render_view(ctx, &view.run.id.to_string(), json)
+        }
+        MergeCmd::Show { run } => merge_render_view(ctx, run.as_deref().unwrap_or(""), json),
+        MergeCmd::Sign { run, rationale } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.sign",
+                    &devai_api::MergeSignReq {
+                        run: run.clone(),
+                        rationale,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            outln!("подписан набор {}", view.run.id);
+            merge_render_view(ctx, &run, json)
+        }
+        MergeCmd::Apply { run, rationale } => {
+            let view: devai_api::MergePreviewView = ctx
+                .api()
+                .op(
+                    "merge.apply",
+                    &devai_api::MergeApplyReq {
+                        run: run.clone(),
+                        rationale,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if !json {
+                outln!(
+                    "влито: основная ветка «{}» теперь @ {}",
+                    view.base_ref,
+                    view.preview_head.as_deref().map(short_sha).unwrap_or("—")
+                );
+            }
+            merge_render_view(ctx, &run, json)
+        }
+        MergeCmd::Answer {
+            run,
+            task,
+            question,
+            answer,
+        } => {
+            let view: devai_api::MergePrepareView = ctx
+                .api()
+                .op(
+                    "merge.answer",
+                    &devai_api::MergeAnswerReq {
+                        run: run.clone(),
+                        task,
+                        question,
+                        answer,
+                    },
+                )
+                .map_err(render_api_error)?;
+            if json {
+                outln!("{}", serde_json::to_string_pretty(&view)?);
+                return Ok(());
+            }
+            outln!(
+                "ответ записан; набор {} ждёт пересборки предпросмотра",
+                view.run.id
+            );
+            merge_render_view(ctx, &run, json)
+        }
+    }
+}
+
+/// The prepared set as a human reads it: points, every case with its
+/// explanation (clean ones included), the diffs it brought, a stop's diagnosis
+/// and question, the checks and the ONE button.
+fn merge_render_view(ctx: &Ctx, run: &str, json: bool) -> Result<()> {
+    let req = devai_api::MergePreviewReq {
+        run: (!run.is_empty()).then(|| run.to_string()),
+    };
+    let view: devai_api::MergePreviewView = ctx
+        .api()
+        .op("merge.preview", &req)
+        .map_err(render_api_error)?;
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&view)?);
+        return Ok(());
+    }
+    let head = short_sha;
+    outln!(
+        "набор {}: {} ({})",
+        head(&view.run.id.to_string()),
+        view.run_status_word,
+        view.run.id
+    );
+    outln!(
+        "основная ветка «{}» @ {} — не сдвинута подготовкой",
+        view.base_ref,
+        head(&view.base_head)
+    );
+    outln!(
+        "подготовленное дерево: {} (ветка {}, @ {})",
+        view.preview_dir,
+        view.run.preview_branch,
+        view.preview_head.as_deref().map(head).unwrap_or("—")
+    );
+    if let Some(error) = &view.preview_head_error {
+        outln!("  точка подготовленного дерева не прочитана: {error}");
+    }
+    if view.run.status == "APPLIED" {
+        outln!(
+            "итог: влито {}, остановлено {}, ждёт {}",
+            view.totals.merged,
+            view.totals.stopped,
+            view.totals.waiting
+        );
+    } else {
+        outln!(
+            "итог: подготовлено {}, остановлено {}, ждёт {}",
+            view.totals.prepared,
+            view.totals.stopped,
+            view.totals.waiting
+        );
+    }
+    for item in &view.items {
+        outln!(
+            "\n  • {} — {} [{}]{}",
+            item.name,
+            item.class_word,
+            item.status_word,
+            item.template
+                .as_deref()
+                .map(|t| format!(", шаблон «{t}»"))
+                .unwrap_or_default()
+        );
+        outln!("    {}", item.explanation);
+        if let Some(against) = &item.probed_against {
+            outln!(
+                "    класс поставлен против состояния {}",
+                short_sha(against)
+            );
+        }
+        for file in &item.files {
+            outln!("    файл {} ({})", file.path, file.status);
+            if let Some(error) = &file.diff_error {
+                outln!("      дифф не прочитан: {error}");
+            }
+        }
+        if let Some(question) = &item.question {
+            outln!("    вопрос человеку: {}", question.text);
+            outln!("    варианты: {}", question.options.join(" | "));
+            if let Some(answer) = &question.answer {
+                outln!("    ответ: {answer}");
+            }
+        }
+        if item.class.as_deref() == Some("semantic") {
+            if let Some(sides) = item.diagnosis.get("sides").and_then(|s| s.as_array()) {
+                for side in sides {
+                    if let Some(path) = side.get("path").and_then(|p| p.as_str()) {
+                        outln!(
+                            "    расхождение в {path}: аддитивно с обеих сторон — {}",
+                            if side
+                                .get("additive")
+                                .and_then(|a| a.as_bool())
+                                .unwrap_or(false)
+                            {
+                                "да"
+                            } else {
+                                "нет"
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for row in &view.unavailable {
+        outln!("\n  не вливается: {} — {}", row.name, row.branch);
+        if let Some(reason) = &row.reason {
+            outln!("    {reason}");
+        }
+    }
+    for waiting in &view.waiting {
+        outln!(
+            "\n  ждёт: {} — {}",
+            waiting
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("строка"),
+            waiting
+                .get("reason")
+                .and_then(|r| r.as_str())
+                .unwrap_or("причина не названа")
+        );
+    }
+    outln!("\nпроверки:");
+    if view.checks.is_empty() {
+        outln!("  не объявлены (причина — в строке кнопки ниже)");
+    }
+    for check in &view.checks {
+        outln!(
+            "  {} — {} (код {:?})",
+            check.name,
+            if check.ok {
+                "зелено"
+            } else {
+                "красно"
+            },
+            check.exit_code
+        );
+        if !check.ok && !check.tail.is_empty() {
+            outln!("     {}", check.tail.lines().last().unwrap_or(""));
+        }
+    }
+    outln!(
+        "\nкнопка «{}»: {}",
+        view.button.label,
+        if view.button.available {
+            "доступна".to_string()
+        } else {
+            format!(
+                "недоступна — {}",
+                view.button.reason.clone().unwrap_or_default()
+            )
+        }
+    );
+    outln!("{}", view.note);
+    Ok(())
 }

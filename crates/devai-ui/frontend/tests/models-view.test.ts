@@ -124,7 +124,7 @@ test("удержание имеет порог; клик без удержани
 
 test("ModelsView: снимок рендерит связку, ОДИН статус и задержку", async () => {
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return snapshot();
+    if (cmd === "model.snapshot") return snapshot();
     throw new Error(`unexpected command: ${cmd}`);
   });
   const view = await loadView(harness, "/src/views/ModelsView.vue");
@@ -167,7 +167,7 @@ test("ModelsView: слова полей приходят от платформы
     },
   });
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return served;
+    if (cmd === "model.snapshot") return served;
     throw new Error(`unexpected command: ${cmd}`);
   });
   const view = await loadView(harness, "/src/views/ModelsView.vue");
@@ -185,7 +185,7 @@ test("ModelsView: слова полей приходят от платформы
 
 test("ModelsView: «не работает» горит баннером и предлагает живую связку", async () => {
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot")
+    if (cmd === "model.snapshot")
       return snapshot({
         status: {
           state: "not_working",
@@ -221,8 +221,8 @@ test("ModelsView: «не работает» горит баннером и пр�
 test("ModelsView: одиночный клик не применяет, удержание — применяет", async () => {
   let switches = 0;
   installInvoke((cmd, args) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_switch") {
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.switch") {
       switches += 1;
       assert.equal((args as { bundle_id: string }).bundle_id, "hermes-alibaba");
       return {
@@ -259,8 +259,8 @@ test("ModelsView: одиночный клик не применяет, удер�
 test("ModelsView: короткое нажатие отпускает без применения", async () => {
   let switches = 0;
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_switch") {
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.switch") {
       switches += 1;
       return {
         outcome: "applied",
@@ -300,8 +300,8 @@ test("ModelsView: смена имени агента называет идущи
   });
   let switches = 0;
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return snap;
-    if (cmd === "model_switch") {
+    if (cmd === "model.snapshot") return snap;
+    if (cmd === "model.switch") {
       switches += 1;
       return {
         outcome: "applied",
@@ -344,8 +344,8 @@ function inputByField(root: FakeNode, field: string): FakeNode {
 test("ModelsView: идентификатор приходит с сервера, окно его не выводит", async () => {
   const asked: string[] = [];
   installInvoke((cmd, args) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_bundle_handle") {
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.bundle_handle") {
       asked.push((args as { label: string }).label);
       // Нарочно НЕ совпадает с выводом, который окно могло бы посчитать
       // само: печатается ровно серверное значение (ASM-9, один источник).
@@ -374,10 +374,11 @@ test("ModelsView: идентификатор приходит с сервера,
 test("ModelsView: сохранение новой связки уходит в платформу с полями формы", async () => {
   let sent: Record<string, unknown> | null = null;
   installInvoke((cmd, args) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_bundle_handle") return { id: "hermes-alibaba" };
-    if (cmd === "model_bundle_create") {
-      sent = (args as { input: Record<string, unknown> }).input;
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.bundle_handle") return { id: "hermes-alibaba" };
+    if (cmd === "model.bundle_create") {
+      // The operation's request model IS the form: args are the flat fields.
+      sent = args as Record<string, unknown>;
       return {
         outcome: "created",
         outcome_text: "создана",
@@ -446,10 +447,11 @@ test("ModelsView: фабричная политика пробы приходи�
     },
   });
   installInvoke((cmd, args) => {
-    if (cmd === "model_snapshot") return served;
-    if (cmd === "model_bundle_handle") return { id: "hermes-alibaba" };
-    if (cmd === "model_bundle_create") {
-      sent = (args as { input: Record<string, unknown> }).input;
+    if (cmd === "model.snapshot") return served;
+    if (cmd === "model.bundle_handle") return { id: "hermes-alibaba" };
+    if (cmd === "model.bundle_create") {
+      // The operation's request model IS the form: args are the flat fields.
+      sent = args as Record<string, unknown>;
       return {
         outcome: "created",
         outcome_text: "создана",
@@ -485,9 +487,9 @@ test("ModelsView: фабричная политика пробы приходи�
 
 test("ModelsView: отказ платформы оставляет форму открытой и объясняет поле", async () => {
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_bundle_handle") return { id: "hermes-alibaba" };
-    if (cmd === "model_bundle_create") {
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.bundle_handle") return { id: "hermes-alibaba" };
+    if (cmd === "model.bundle_create") {
       return Promise.reject({
         code: "invalid_input",
         message:
@@ -512,7 +514,7 @@ test("ModelsView: отказ платформы оставляет форму о
 
 test("ModelsView: действующую связку удалить нельзя — причина подписана", async () => {
   installInvoke((cmd) => {
-    if (cmd === "model_snapshot") return snapshot();
+    if (cmd === "model.snapshot") return snapshot();
     throw new Error(`unexpected command: ${cmd}`);
   });
   const view = await loadView(harness, "/src/views/ModelsView.vue");
@@ -529,8 +531,8 @@ test("ModelsView: действующую связку удалить нельз�
 test("ModelsView: удаление — удержание на кнопке; одиночный клик ничего не удаляет", async () => {
   let deletes = 0;
   installInvoke((cmd, args) => {
-    if (cmd === "model_snapshot") return snapshot();
-    if (cmd === "model_bundle_delete") {
+    if (cmd === "model.snapshot") return snapshot();
+    if (cmd === "model.bundle_delete") {
       deletes += 1;
       assert.equal((args as { bundle_id: string }).bundle_id, "hermes-alibaba");
       assert.equal((args as { file_revision: string }).file_revision, "rev-1");

@@ -21,6 +21,8 @@ vi.mock("../api", () => ({
   // свой опрос: pairingShell=false, pageWatchesPairing=false (task 01a1bf78).
   pageWatchesPairing: false,
   pairingShell: false,
+  // Окно (не телефон): машинные экраны доступны, поток идёт по IPC-адресу.
+  isRpcTransport: () => false,
 }));
 
 const stubs = {

@@ -26,8 +26,10 @@
 
 .p-head {
   position: sticky; top: 0; z-index: 9;
-  background: rgba(12, 15, 19, 0.94);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 15, 19, 0.97);
+  /* `backdrop-filter` на телефоне гасит отрисовку всего полотна (webview +
+     аппаратное ускорение дают чёрный экран вместо интерфейса). Размытие тут
+     косметика — от него отказываемся, фон остаётся плотным. */
   border-bottom: 1px solid var(--p-line);
   margin: 0 -22px 10px; padding: 12px 24px 10px;
 }
@@ -88,6 +90,13 @@
 .p-step.gate .p-node { border-radius: 2px; transform: rotate(45deg); }
 .p-step .cap { margin-top: 6px; font-size: 10px; color: var(--p-dim2); white-space: nowrap; }
 .p-step.current .cap { color: var(--p-now); font-weight: 700; }
+/* Прогон идёт: узел текущего шага дышит — в списке видно, что работа живая,
+   а не просто «где-то стоит» */
+.p-step.current.busy .p-node { animation: p-list-busy 1.4s ease-in-out infinite; }
+@keyframes p-list-busy {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(243, 106, 22, .22); }
+  50% { box-shadow: 0 0 0 8px rgba(243, 106, 22, .04); }
+}
 
 /* группы списка */
 .p-grp { position: sticky; top: 62px; z-index: 8; background: var(--p-bg);
@@ -151,3 +160,60 @@
    а имя, данное человеком, иначе в списке не найти. */
 .p-sub{font-size:11px;color:var(--p-dim2);margin-top:1px;max-width:52ch;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* вход прогона: чем роль была занята — читаемо, свёрнуто по умолчанию */
+.p-prompt{margin:0 0 8px}
+.p-prompt.none{font-size:12px;color:#8b97a6}
+.p-prompt-head{display:flex;gap:8px;align-items:center;background:none;border:0;padding:2px 0;
+  font:inherit;font-size:12px;color:#8b97a6;cursor:pointer}
+.p-prompt-head:hover{color:#e9eef4}
+.p-prompt-chip{font-size:11px;padding:1px 6px;border-radius:5px;color:#f36a16;
+  border:1px solid rgba(243,106,22,.45);background:rgba(243,106,22,.10)}
+.p-prompt-size{font-size:11px;opacity:.7}
+.p-prompt-body{max-height:280px;overflow:auto;margin:6px 0 0;padding:8px 10px;border-radius:7px;
+  background:#0c0f13;border:1px solid #242e39;font-size:12px;line-height:1.45;white-space:pre-wrap}
+
+/* причина запуска шага: одна строка, сразу видно «зачем это работает» */
+.p-why{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;font-size:12px;
+  margin:6px 0 4px;color:#8b97a6}
+.p-why-k{color:#8b97a6}
+.p-why-what{color:#e9eef4}
+.p-why-words{color:#7aa7ff}
+
+/* разбор проверки: вердикт + вывод + нумерованные пункты */
+.p-rdig{margin:6px 0 10px;border:1px solid #242e39;border-radius:8px;background:#10151b;padding:10px 12px}
+.p-rdig-head{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.p-rdig-verdict{font-size:11px;padding:1px 7px;border-radius:5px;color:#3ecf8e;
+  border:1px solid rgba(62,207,142,.45);background:rgba(62,207,142,.10);font-weight:600}
+.p-rdig-verdict.bad{color:#f0616d;border-color:rgba(240,97,109,.5);background:rgba(240,97,109,.10)}
+.p-rdig-title{font-size:12px;color:#8b97a6;text-transform:lowercase}
+.p-rdig-lead{margin:0 0 8px;font-size:13px;line-height:1.5;color:#e9eef4}
+.p-rdig-list{margin:0;padding-left:20px;font-size:12.5px;line-height:1.5;color:#cfd8e3}
+.p-rdig-list li{margin:0 0 6px}
+.p-rdig-sev{display:inline-block;margin-right:6px;font-size:10.5px;padding:0 5px;border-radius:4px;
+  color:#f0a05a;border:1px solid rgba(240,160,90,.4);background:rgba(240,160,90,.10);vertical-align:1px}
+.p-rdig-sev.bad{color:#f0616d;border-color:rgba(240,97,109,.45);background:rgba(240,97,109,.10)}
+.p-rdig-text{white-space:pre-wrap}
+
+/* пункт проверки: уровень, на какое требование, что именно */
+.p-rdig-ref{display:inline-block;margin-right:6px;font-size:11px;color:#8b97a6}
+
+/* гейт круга: пункты с галочками и две двери */
+.acycle{display:flex;flex-direction:column;gap:8px}
+.acycle-list{display:flex;flex-direction:column;gap:4px;max-height:280px;overflow:auto;
+  border:1px solid #242e39;border-radius:7px;padding:6px 8px;background:#0c0f13}
+.acycle-item{display:flex;gap:6px;align-items:baseline;font-size:12px;color:#cfd8e3;cursor:pointer;
+  padding:3px 4px;border-radius:5px}
+.acycle-item:hover{background:#141a21}
+.acycle-item.on{background:rgba(122,167,255,.08)}
+.acycle-item input{margin-top:2px}
+.acycle-n{color:#8b97a6;min-width:14px}
+.acycle-sev{font-size:10.5px;padding:0 5px;border-radius:4px;color:#f0a05a;
+  border:1px solid rgba(240,160,90,.4);background:rgba(240,160,90,.10)}
+.acycle-sev.bad{color:#f0616d;border-color:rgba(240,97,109,.45);background:rgba(240,97,109,.10)}
+.acycle-ref{font-size:11px;color:#8b97a6}
+.acycle-text{white-space:pre-wrap}
+
+/* выжимка входа: первые строки контекста доработки, полный текст — по клику */
+.p-prompt-peek{margin:4px 0 0;padding:6px 10px;border-left:2px solid #242e39;font-size:11.5px;
+  line-height:1.45;color:#8b97a6;white-space:pre-wrap;max-height:84px;overflow:hidden}

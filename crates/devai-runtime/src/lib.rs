@@ -16,6 +16,7 @@ pub mod human_view;
 pub mod humanize;
 pub mod launch;
 pub mod liveness;
+pub mod merge_master;
 pub mod probe;
 mod prompt;
 pub mod reclaim;

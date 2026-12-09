@@ -179,7 +179,7 @@ fn both_stages_are_present_whatever_the_task_state() {
     let api = home.api();
     let progress = api.task_progress(&task.id.to_string()).unwrap();
     let conv = progress.convergence.expect("non-terminal task");
-    let names: Vec<&str> = conv.stages.iter().map(|s| s.stage).collect();
+    let names: Vec<&str> = conv.stages.iter().map(|s| s.stage.as_str()).collect();
     assert!(names.contains(&STAGE_SPEC_REVIEW));
     assert!(names.contains(&STAGE_QUALITY));
     assert_eq!(names[0], STAGE_SPEC_REVIEW, "fixed stage order");

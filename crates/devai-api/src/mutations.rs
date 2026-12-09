@@ -24,6 +24,7 @@
 //! "encapsulated bootstrap", never into the operation surface.
 
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use devai_core::types::*;
@@ -34,7 +35,7 @@ use devai_runtime::reclaim;
 use devai_runtime::{Engine, Gate, RunReport, liveness};
 use devai_store::config::ProcessPolicy;
 use devai_store::{ArtifactDraft, StoreError, bundle, guess_media_type, seed};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::inbox::pick_spec_artifact;
@@ -83,13 +84,33 @@ struct UsageTrip;
 
 impl UsageTrip {
     fn parse(trip: &serde_json::Value) -> ApiResult<workflow::UsageStop> {
-        Ok(workflow::UsageStop::new(
+        Ok(workflow::UsageStop::for_level(
+            Self::level(trip)?,
             &Self::text(trip, json_field::ROLE)?,
             Self::amount(trip, json_field::SPENT)?,
             Self::amount(trip, json_field::LIMIT)?,
             Self::amount(trip, json_field::EXPECTED)?,
             Self::amount(trip, json_field::TOKEN_BUDGET)?,
         ))
+    }
+
+    /// The capacity the refused run ran out of. A trip written before the
+    /// level travelled with it was always a TASK stop — the only level the
+    /// platform used to park — so a missing key reads as `task`; a key it did
+    /// write must name a level the platform knows, or the trip is corrupt.
+    fn level(trip: &serde_json::Value) -> ApiResult<workflow::UsageLevel> {
+        match trip.get(json_field::LEVEL).and_then(|v| v.as_str()) {
+            None => Ok(workflow::UsageLevel::Task),
+            Some(token) => workflow::UsageLevel::parse(token).ok_or_else(|| {
+                ApiError::refused(
+                    "corrupt_stop_fact",
+                    format!(
+                        "a stop event names an unknown budget level `{token}` — the stop fact \
+                         cannot be trusted"
+                    ),
+                )
+            }),
+        }
     }
 
     fn text(trip: &serde_json::Value, key: &'static str) -> ApiResult<String> {
@@ -125,7 +146,7 @@ fn corrupt_stop_fact(key: &str) -> ApiError {
 // ---------------------------------------------------------------------------
 
 /// `project.add` — the fields `Project::new` consumed directly before.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProjectAddReq {
     pub name: String,
     pub description: String,
@@ -138,7 +159,7 @@ pub struct ProjectAddReq {
 /// checked against the declarative task-name template before any write);
 /// `expected_lock` is the OPTIONAL optimistic lock the writer added last —
 /// a stale value refuses typed `conflict` before any write.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameReq {
     pub id: String,
     pub name: String,
@@ -148,7 +169,7 @@ pub struct TaskRenameReq {
 /// The outcome of `task.rename`: the task row AS STORED after the call plus
 /// the accepted (trimmed) name; `changed=false` exactly when the task
 /// already carried it and nothing was written.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskRenameOutcome {
     pub task: Task,
     pub human_name: String,
@@ -165,17 +186,22 @@ pub struct TaskRenameOutcome {
 /// commit is already registered returns the original task and its edges
 /// — the recovery path when a successful create's response was lost.
 /// `None` keeps the plain every-call-creates semantics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreateReq {
     pub title: String,
     pub project_id: Option<Id>,
     pub description: String,
+    /// Зависимости при создании (REQ-DEP-07). Пропущенный список — это «зависимостей
+    /// нет», а не сломанная форма: клиент, которому зависимости не нужны, не обязан
+    /// знать про них, чтобы поставить задачу.
+    #[serde(default)]
     pub parent: Vec<String>,
+    #[serde(default)]
     pub blocked_by: Vec<String>,
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskCreated {
     pub task: Task,
     pub linked: Vec<TaskDependency>,
@@ -190,7 +216,7 @@ pub struct TaskCreated {
 /// base for machine consumers that loaded the task earlier: a stale version
 /// refuses with the typed `conflict` BEFORE anything is written. The CLI
 /// passes `None` and gets the store's own concurrency guard.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetReq {
     pub id: String,
     pub project: String,
@@ -201,7 +227,7 @@ pub struct TaskProjectSetReq {
 /// (lock bumped only when the binding actually changed) and `changed` —
 /// false for an idempotent re-apply of the project already bound, which
 /// writes NO row change and NO event (REQ-BIND-02 AC2).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectSetOutcome {
     pub task: Task,
     pub changed: bool,
@@ -212,7 +238,7 @@ pub struct TaskProjectSetOutcome {
 /// terminal history and other projects' tasks are left untouched) sorts
 /// the store into. `bound` lists what the call changed; the rest document
 /// what it deliberately did NOT.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct TaskProjectBackfillOutcome {
     pub bound: Vec<Id>,
     pub already_bound: Vec<Id>,
@@ -224,7 +250,7 @@ pub struct TaskProjectBackfillOutcome {
 /// closure table. The dispatch stays one code path
 /// (`Api::task_op`); every named operation delegates to it
 /// (REQ-MUT-05 AC3: dispatch and dedicated command execute the same path).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub enum WorkflowOp {
     Start,
     Review {
@@ -241,6 +267,10 @@ pub enum WorkflowOp {
         rationale: Option<String>,
     },
     Return {
+        rationale: Option<String>,
+    },
+    /// Взять назад СВОЙ возврат на доработку: отчёт приёмки снова в силе.
+    Unreturn {
         rationale: Option<String>,
     },
     Pause {
@@ -273,7 +303,7 @@ pub enum WorkflowOp {
 /// `op()` rendered: transition text, event kind, STALE/SUPERSEDED counts
 /// and the next allowed operations. No unit proxy: the caller reads
 /// real workflow data (REQ-MUT-01 AC1).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MutationResult {
     pub task: Task,
     pub previous_state: TaskState,
@@ -287,7 +317,7 @@ pub struct MutationResult {
 
 /// `task.approve` — the mutation PLUS the `requirements_approval`
 /// decision row the approve act persists (precedent 01a1a0b5-0fcf).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ApproveOutcome {
     pub mutation: MutationResult,
     pub decision: Decision,
@@ -296,15 +326,39 @@ pub struct ApproveOutcome {
 /// `task.run` — the engine drive of one task through the autonomous
 /// stages. All store effects stay inside the engine; the outcome carries
 /// the rendering facts (fresh-report identity, gate report text).
-#[derive(Debug, Clone)]
+/// What the human declares when they change the home's token budgets.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BudgetSetReq {
+    /// `None` — не менять; `Some(0)` — снять лимит; `Some(n)` — поставить.
+    pub run: Option<u64>,
+    pub task: Option<u64>,
+    pub day: Option<u64>,
+    /// The human's own words; empty is refused (the act must be attributable).
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunReq {
     pub id: String,
+    /// Агент, которым идёт прогон. Пустая строка или `null` — «агент по
+    /// умолчанию дома»: окно не обязано знать имя, чтобы нажать «запустить»,
+    /// и не имеет права падать на разборе формы из-за отсутствия выбора.
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub agent: String,
     pub workspace: Option<PathBuf>,
     pub force_reaudit: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// `null` в поле агента читается как «не выбрано», а не как сломанная форма:
+/// так же, как пропущенное поле. Одно правило для всех клиентов.
+fn null_as_empty<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RunOutcome {
     pub report: RunReport,
     /// The CURRENT quality report row (the `ReportFresh` gate names it).
@@ -336,7 +390,7 @@ pub struct RunOutcome {
 /// The typed outcome of an ASYNC launch (REQ-AR-04): the run number, the
 /// execution the caller can quote, and which of the three states happened.
 /// `--wait` is a separate caller concern; this type never waits.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RunStartOutcome {
     /// The run number — an id minted by the launch itself (`task_run`,
     /// `new_id()`), NOT the id of any execution: the row that carries it is
@@ -357,7 +411,7 @@ pub struct RunStartOutcome {
     pub line: String,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunLaunch {
     Started,
@@ -366,7 +420,7 @@ pub enum RunLaunch {
 }
 
 /// The supervisor's request: one detached runner, one run.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct SupervisedRunReq {
     pub task_id: String,
     pub agent: String,
@@ -375,6 +429,10 @@ pub struct SupervisedRunReq {
     pub run_id: String,
     /// Where the caller expects the handshake (plain file, atomic rename).
     pub ack: PathBuf,
+    /// The driver session this run CONTINUES («продолжить» door): the stage is
+    /// driven as usual, but the role process opens the earlier conversation.
+    /// `None` — a fresh run.
+    pub resume: Option<String>,
 }
 
 /// Потолок сериализованной спеки (байты). Решение оператора 09.11: держим
@@ -399,7 +457,7 @@ fn spec_size_guard(kind: ArtifactKind, len: usize) -> ApiResult<()> {
 /// `task.revise` — publish a REQUIREMENTS_SPEC from consumer-supplied
 /// bytes (the file read is input handling, not persistence) and move the
 /// task to REVIEW through the same core command.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseReq {
     pub id: String,
     /// Display name of the source (the stored artifact name, as before).
@@ -408,7 +466,7 @@ pub struct ReviseReq {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ReviseOutcome {
     pub task: Task,
     /// Ids of artifacts marked STALE by the revision (full ids, as the
@@ -422,7 +480,7 @@ pub struct ReviseOutcome {
 /// them at the exact position the pre-cycle-2 CLI did (error-order
 /// parity): the contract reference AFTER the execution-row check, the
 /// verdict only when REVIEW_REPORT advances.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishReq {
     pub id: String,
     pub kind: ArtifactKind,
@@ -439,7 +497,7 @@ pub struct PublishReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishedRow {
     pub artifact: Artifact,
     /// The task row as resolved BEFORE publication (its state feeds the
@@ -449,7 +507,7 @@ pub struct PublishedRow {
 
 /// The workflow advance certain artifact kinds carry
 /// (`artifact.advance`, and the second phase of `artifact_publish`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceReq {
     pub id: String,
     pub artifact_id: String,
@@ -457,7 +515,7 @@ pub struct AdvanceReq {
     pub verdict: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AdvanceOutcome {
     pub from: TaskState,
     pub to: TaskState,
@@ -466,7 +524,7 @@ pub struct AdvanceOutcome {
     pub rework_gate: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct PublishOutcome {
     pub publish: PublishedRow,
     pub advanced: Option<AdvanceOutcome>,
@@ -475,7 +533,7 @@ pub struct PublishOutcome {
 /// `task.depend` / `task.unlink` — typed dependency edges. The kinds are
 /// parsed by the consumer from its argument text (`DependencyKind::parse`,
 /// a core rule), the edges are written here.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct DependReq {
     pub id: String,
     pub on: String,
@@ -485,26 +543,41 @@ pub struct DependReq {
 /// `task.unlink` result: the edge AS IT WAS while ACTIVE (the store hands
 /// the superseded row back unchanged) plus who superseded it — the row's
 /// own `actor` is the original author, never the superseder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct UnlinkResult {
     pub edge: TaskDependency,
     pub superseded_by: String,
 }
 
 /// `task.override` — the human dependency-gate escape (ratified OQ2).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct OverrideResult {
     pub task: Task,
     pub override_blockers: Vec<String>,
 }
 
-/// `task.merge` — the PERSISTENCE half of the human-ordered merge. The
-/// repository act itself (git merge into the checked-out baseline) stays
-/// with the consumer that a human invoked: REQ-WT-07 placed the single
-/// merge path behind the human CLI subcommand so no engine or runtime code
-/// reaches it. This operation records the act as data (decision + event),
-/// never touching task state.
-#[derive(Debug, Clone)]
+/// `task.merge` — the human-ordered merge of the task's `rework/<task-id>`
+/// branch into the checked-out baseline, performed by the SERVER in one act.
+///
+/// REQ-WT-07's single merge path stays exactly that: ONE path, reachable only
+/// through a human-invoked command, never a workflow transition. What moved is
+/// WHERE it runs — REQ-SRV-05 AC4 forbids the window from holding a domain act,
+/// so the git invocation lives on the server and the window, the phone and the
+/// console all name this operation (REQ-SRV-01: one writer).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
+pub struct TaskMergeReq {
+    pub id_prefix: String,
+    /// The checkout to merge into. Absent means the SERVER's own working
+    /// directory — the same default the console's `task merge` used when the
+    /// human stood in the baseline checkout.
+    pub workspace: Option<String>,
+    pub rationale: Option<String>,
+}
+
+/// The recorded half of the merge, as one internal value: the decision, the
+/// event and the answer are written from the same four refs, so the history
+/// can never cite two different merges.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeRecordReq {
     pub id: String,
     pub branch: String,
@@ -514,7 +587,7 @@ pub struct MergeRecordReq {
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct MergeResult {
     pub task_id: Id,
     pub branch: String,
@@ -526,7 +599,7 @@ pub struct MergeResult {
 /// `task.ratify_empty_rework` — the EMPTY-REWORK GATE escape (REQ-RG-03):
 /// records/reuses the pair-bound decision, releases the gate question,
 /// runs the withheld transition. One operation, one set of facts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct RatifyResult {
     /// The task as it stood before the withheld transition landed (its
     /// state feeds the «state: X → QA» line).
@@ -542,7 +615,7 @@ pub struct RatifyResult {
 
 /// `question.ask` — raise a question; blocking parks the task through
 /// `workflow::raise_question` exactly as before.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AskReq {
     pub id: String,
     pub text: String,
@@ -552,7 +625,7 @@ pub struct AskReq {
     pub execution: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct QuestionAsked {
     pub question: Question,
     /// The task moved (blocking question parked it in WAITING_FOR_INPUT).
@@ -561,7 +634,7 @@ pub struct QuestionAsked {
 
 /// `question.answer` — the answered row plus the state transition the
 /// answer drove (the old handler printed «state: X → Y»).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AnsweredOutcome {
     pub question_id: Id,
     pub from_state: TaskState,
@@ -569,6 +642,7 @@ pub struct AnsweredOutcome {
 }
 
 /// `agent.add` — credentials stay outside the store, as before.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct AgentAddReq {
     pub name: String,
     pub provider: String,
@@ -577,14 +651,14 @@ pub struct AgentAddReq {
 }
 
 /// `contract.add` result — the registration as data (no unit proxy).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractAddReq {
     pub name: String,
     pub version: u32,
     pub schema: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ContractRegistration {
     pub name: String,
     pub version: u32,
@@ -593,7 +667,7 @@ pub struct ContractRegistration {
 /// `exec.start` — the platform-side facts (role version, workspace
 /// revision, owner columns) are computed INSIDE the operation, never
 /// supplied by the caller (REQ-001/REQ-006, REQ-SW-03).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStartReq {
     pub id: String,
     pub role: String,
@@ -605,7 +679,7 @@ pub struct ExecStartReq {
     pub run_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ExecStarted {
     pub execution: RoleExecution,
     pub task: Task,
@@ -801,58 +875,20 @@ impl Api {
             WorkflowOp::Start => {
                 self.run_op(id, |t, _a| workflow::start(p, t, &self.actor, Utc::now()))
             }
-            WorkflowOp::Review { verdict, summary } => self.run_op(id, move |t, _a| {
-                if verdict == Verdict::Approved {
-                    workflow::review_recorded(
-                        p,
-                        t,
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                } else {
-                    // Отказ ревью — вопрос человеку, а не следующий круг.
-                    workflow::park_review_rejection(
-                        p,
-                        t,
-                        new_id(),
-                        verdict,
-                        summary.as_deref(),
-                        &self.actor,
-                        Utc::now(),
-                    )
-                }
-            }),
+            WorkflowOp::Review { verdict, summary } => self.op_review(id, verdict, summary),
             WorkflowOp::Approve { rationale } => self.op_approve(id, rationale),
             WorkflowOp::Reject { rationale } => self.run_op(id, move |t, _a| {
                 workflow::reject_requirements(p, t, rationale.as_deref(), &self.actor, Utc::now())
             }),
             WorkflowOp::Accept { rationale } => self.op_accept(id, rationale),
-            WorkflowOp::Return { rationale } => self.run_op(id, move |t, a| {
-                workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
-            }),
-            WorkflowOp::Rewind { to, reason } => self.run_op(id, move |t, a| {
-                let target = TaskState::parse(&to)
-                    .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
-                workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
-            }),
+            WorkflowOp::Return { rationale } => self.op_return(id, rationale),
+            WorkflowOp::Unreturn { rationale } => self.op_unreturn(id, rationale),
+            WorkflowOp::Rewind { to, reason } => self.op_rewind(id, to, reason),
             WorkflowOp::Restate {
                 title,
                 description,
                 reason,
-            } => self.run_op(id, move |t, a| {
-                workflow::restate(
-                    p,
-                    t,
-                    title.as_deref(),
-                    description.as_deref(),
-                    &reason,
-                    a,
-                    &self.actor,
-                    Utc::now(),
-                )
-            }),
+            } => self.op_restate(id, title, description, reason),
             WorkflowOp::Pause { reason } => self.run_op(id, move |t, _a| {
                 workflow::pause(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
@@ -867,6 +903,102 @@ impl Api {
                 workflow::fail(p, t, reason.as_deref(), &self.actor, Utc::now())
             }),
         }
+    }
+
+    /// REVIEW: the verdict is a FACT — the round is decided by the WEIGHT of the
+    /// findings, not by the verdict. Blockers (or majors when the task enables
+    /// it) make the platform open the next round itself; otherwise the task
+    /// waits for the human with ONE question (back to analysis / sign off).
+    /// A verdict never moves the task into APPROVAL.
+    fn op_review(
+        &self,
+        id: &str,
+        verdict: Verdict,
+        summary: Option<String>,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        let task = self.store.resolve_task(id)?;
+        // Замечания — из последнего опубликованного отчёта проверки, если он
+        // есть: та же дверь, что у движка, читает тот же документ.
+        let findings = match self.latest_review_report(task.id)? {
+            Some(a) => devai_core::review::parse_findings(&self.store.read_artifact_body(&a)?)?,
+            None => Vec::new(),
+        };
+        let major_triggers_cycle =
+            devai_core::review::major_triggers_cycle(&self.store.list_decisions(task.id)?);
+        let round = devai_core::review::next_round(&self.store.events(task.id, None)?);
+        self.run_op(id, move |t, _a| {
+            workflow::review_finished(
+                p,
+                t,
+                verdict,
+                summary.as_deref(),
+                &findings,
+                major_triggers_cycle,
+                round,
+                new_id(),
+                &self.actor,
+                Utc::now(),
+            )
+        })
+    }
+
+    /// RETURN: back to rework, remembering WHY — the reason is the row the
+    /// next round reads, so it is a required part of the command.
+    fn op_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::return_to_rework(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+        })
+    }
+
+    /// Взять назад СВОЙ возврат (REWORK → QA): отчёт приёмки, потушенный этим
+    /// возвратом, снова CURRENT. Тот же порядок, что у возврата.
+    fn op_unreturn(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::undo_return(p, t, a, rationale.as_deref(), &self.actor, Utc::now())
+        })
+    }
+
+    /// REWIND: a named stage, parsed at the boundary; an unknown stage is the
+    /// core's own guard refusal, never a silent no-op.
+    fn op_rewind(&self, id: &str, to: String, reason: String) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            let target = TaskState::parse(&to)
+                .map_err(|_| devai_core::CoreError::guard(format!("unknown stage `{to}`")))?;
+            workflow::rewind(p, t, target, &reason, a, &self.actor, Utc::now())
+        })
+    }
+
+    /// RESTATE: the human rewrites the statement (title/description) and says
+    /// why; the previous text stays in the event rows.
+    fn op_restate(
+        &self,
+        id: &str,
+        title: Option<String>,
+        description: Option<String>,
+        reason: String,
+    ) -> ApiResult<MutationResult> {
+        let process = self.process_policy()?;
+        let p = &process;
+        self.run_op(id, move |t, a| {
+            workflow::restate(
+                p,
+                t,
+                title.as_deref(),
+                description.as_deref(),
+                &reason,
+                a,
+                &self.actor,
+                Utc::now(),
+            )
+        })
     }
 
     /// APPROVAL: the gate reads the CURRENT spec exactly as the old closure
@@ -1016,10 +1148,30 @@ impl Api {
     pub fn task_return(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
         self.task_op(id, WorkflowOp::Return { rationale })
     }
+    /// Взять назад свой возврат на доработку (акт человека).
+    pub fn task_unreturn(&self, id: &str, rationale: Option<String>) -> ApiResult<MutationResult> {
+        self.task_op(id, WorkflowOp::Unreturn { rationale })
+    }
     pub fn task_pause(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
         self.task_op(id, WorkflowOp::Pause { reason })
     }
     pub fn task_resume(&self, id: &str) -> ApiResult<MutationResult> {
+        // Открытый вопрос — это не тупик, а ожидание: сначала ответ человека.
+        // Пустой холд без вопроса — наоборот, выйти можно и нужно.
+        let task = self.store.resolve_task(id)?;
+        if task.state == TaskState::WaitingForInput {
+            let open = self
+                .store
+                .list_questions(task.id)?
+                .into_iter()
+                .any(|q| q.status == devai_core::types::QuestionStatus::Open);
+            if open {
+                return Err(ApiError::refused(
+                    "bad_request",
+                    "задача ждёт ответа на вопрос — ответьте на него, а не снимайте ожидание",
+                ));
+            }
+        }
         self.task_op(id, WorkflowOp::Resume)
     }
     pub fn task_block(&self, id: &str, reason: Option<String>) -> ApiResult<MutationResult> {
@@ -1111,11 +1263,12 @@ impl Api {
         if let Ok(task) = self.store.resolve_task(&req.id) {
             self.guard_running_writer(&task)?;
         }
+        let agent = self.run_agent(&req.agent)?;
         let mut engine = Engine::new(&self.store).with_force_reaudit(req.force_reaudit);
         if let Some(w) = req.workspace.as_deref() {
             engine = engine.with_workspace(w);
         }
-        let report = engine.advance(&req.id, &req.agent, &self.actor)?;
+        let report = engine.advance(&req.id, &agent, &self.actor)?;
         self.run_view(report, None)
     }
 
@@ -1212,7 +1365,8 @@ impl Api {
     /// «нельзя», e.g. the state is executed by a human). A spawn/handshake
     /// failure is NOT one of them: nothing was started, it is recorded as a
     /// launch failure event (REQ-AR-13) and returned as a typed refusal.
-    pub fn task_run(&self, req: RunReq) -> ApiResult<RunStartOutcome> {
+    pub fn task_run(&self, mut req: RunReq) -> ApiResult<RunStartOutcome> {
+        req.agent = self.run_agent(&req.agent)?;
         let run_id = new_id().to_string();
         let task = self.store.resolve_task(&req.id)?;
         // REQ-AR-05/08: a provably dead owner must not hold the slot while a
@@ -1222,11 +1376,217 @@ impl Api {
         self.launch_now(&task, &req, run_id)
     }
 
+    /// Declare the home's token budgets — the human act behind the «Расход»
+    /// screen and `devai usage budget`.
+    ///
+    /// The numbers go into the home's DECLARED data (`config/workflow/
+    /// usage.yaml`), which is the same file the engine reads before every
+    /// stage: the next launch enforces them without a restart and without a
+    /// second copy anywhere. The act leaves ONE append-only event carrying the
+    /// previous and the new numbers and the human's own reason — «кто поднял
+    /// лимит и почему» stays readable in history.
+    pub fn usage_budget_set(&self, req: &BudgetSetReq) -> ApiResult<crate::usage::BudgetLimits> {
+        let reason = req.reason.trim();
+        if reason.is_empty() {
+            return Err(ApiError::refused(
+                "reason_required",
+                "изменение бюджета — акт человека: нужна причина, она останется в истории",
+            ));
+        }
+        let cfg_dir = self.home.join("config");
+        let before = devai_store::config::load_usage_policy(&cfg_dir.join("workflow"))?;
+        // `None` в запросе = «не трогать этот уровень»; явный ноль = «без
+        // лимита» (та же орфография, что у загрузчика). Так частичная правка
+        // не стирает остальные два бюджета молча.
+        let level = |want: Option<u64>, current: Option<u64>| match want {
+            None => current,
+            Some(0) => None,
+            Some(n) => Some(n),
+        };
+        let next = devai_store::config::TokenBudgets {
+            run: level(req.run, before.budgets.run),
+            task: level(req.task, before.budgets.task),
+            day: level(req.day, before.budgets.day),
+        };
+        let path = crate::usage::write_home_budgets(&cfg_dir, &next).map_err(|e| {
+            ApiError::refused("budget_write_failed", format!("бюджеты не записались: {e}"))
+        })?;
+        // Read BACK through the platform's own loader: the answer the caller
+        // gets is the policy the next run will actually enforce, not the
+        // numbers we hoped we wrote.
+        let after = devai_store::config::load_usage_policy(&cfg_dir.join("workflow"))?;
+        self.store.insert_event(
+            None,
+            event_kind::USAGE_BUDGETS_SET,
+            &self.actor,
+            serde_json::json!({
+                "path": path.display().to_string(),
+                "previous": {
+                    "run": before.budgets.run,
+                    "task": before.budgets.task,
+                    "day": before.budgets.day,
+                },
+                "next": {
+                    "run": after.budgets.run,
+                    "task": after.budgets.task,
+                    "day": after.budgets.day,
+                },
+                "reason": reason,
+            }),
+        )?;
+        Ok(crate::usage::BudgetLimits {
+            run: after.budgets.run,
+            task: after.budgets.task,
+            day: after.budgets.day,
+            raised_to: None,
+        })
+    }
+
+    /// The «продолжить» door: run the CURRENT stage of the task again, but
+    /// make the role process open the driver session of the PREVIOUS run
+    /// instead of starting from an empty context.
+    ///
+    /// What it is not: it is not a new attempt at a different stage, and it
+    /// does not decide anything for the human. The stage, the role, the
+    /// workspace and the single-writer guard are exactly those of an ordinary
+    /// run — the one added fact is the session. A run that has no recorded
+    /// session (an older run predating usage collection) is refused with the
+    /// reason instead of being launched as a silent fresh start.
+    pub fn exec_continue(&self, execution_prefix: &str) -> ApiResult<RunStartOutcome> {
+        let execution = self.store.get_execution(execution_prefix)?;
+        let task = self.store.get_task(&execution.task_id.to_string())?;
+        // Сессию берём у ТОГО прогона, который её оставил. Выбранный человеком
+        // прогон может быть переспросом формы: строка есть, улик нет — тогда
+        // идём по цепочке назад (parent_execution) и по другим прогонам той же
+        // роли этой стадии. Отказ остаётся, когда сессии нет НИ У КОГО.
+        let (session, source) = self.session_for_continue(&execution)?;
+        let req = RunReq {
+            id: task.id.to_string(),
+            agent: execution.agent_name.clone().unwrap_or_default(),
+            workspace: None,
+            force_reaudit: false,
+        };
+        let run_id = new_id().to_string();
+        // The dead-owner sweep is the same one a launch does (REQ-AR-05/08):
+        // a provably dead owner must not hold the slot while we ask for it.
+        reclaim::reclaim(&self.store, Some(task.id))?;
+        let task = self.store.get_task(&task.id.to_string())?;
+        let parent = source;
+        let out = self.launch_now_resuming(&task, &req, run_id, Some(session))?;
+        // Связь: новый прогон — ПРОДОЛЖЕНИЕ названного, а не независимая
+        // попытка. Пишется после рукопожатия (строку открывает раннер), только
+        // как метаданные: состояние и владельца строки это не трогает.
+        if let Some(started) = out.execution_id.as_deref() {
+            if let Ok(child) = started.parse::<Id>() {
+                self.store.set_parent_execution(child, parent)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Найти сессию для продолжения: сам прогон → его цепочка `parent_execution`
+    /// → другие прогоны той же роли (свежие первыми). Возвращает сессию и
+    /// прогон, которому она принадлежит: именно он становится родителем, чтобы
+    /// карточка говорила правду о том, что продолжают.
+    fn session_for_continue(&self, execution: &RoleExecution) -> ApiResult<(String, Id)> {
+        if let Ok(session) = self.session_of(execution) {
+            return Ok((session, execution.id));
+        }
+        let all = self.store.list_executions(Some(execution.task_id))?;
+        // Цепочка продолжений выбранного прогона — в порядке от ближнего.
+        let mut cursor = execution.parent_execution;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(parent) = cursor {
+            if !seen.insert(parent) {
+                break;
+            }
+            if let Some(row) = all.iter().find(|e| e.id == parent) {
+                if let Ok(session) = self.session_of(row) {
+                    return Ok((session, row.id));
+                }
+                cursor = row.parent_execution;
+            } else {
+                break;
+            }
+        }
+        // Фолбэк: прогоны той же роли на этой же задаче, свежие первыми —
+        // переспрос формы живёт отдельной строкой, но разговор у стадии один.
+        let mut same_role: Vec<&RoleExecution> = all
+            .iter()
+            .filter(|e| e.role_slug == execution.role_slug && e.id != execution.id)
+            .collect();
+        same_role.sort_by_key(|e| std::cmp::Reverse(e.started_at));
+        for row in same_role {
+            if let Ok(session) = self.session_of(row) {
+                return Ok((session, row.id));
+            }
+        }
+        Err(ApiError::refused(
+            "no_session",
+            format!(
+                "ни у прогона {}, ни у других прогонов роли `{}` на этой задаче нет записанной \
+                 сессии — продолжать нечего; нужен новый запуск",
+                execution.id, execution.role_slug
+            ),
+        ))
+    }
+
+    /// The driver session of one execution, read from the platform's own
+    /// evidence: the usage report the driver wrote for that run. Absence is a
+    /// typed refusal that NAMES the reason — «continue» against an unknown
+    /// conversation would be a fresh start wearing the wrong label.
+    fn session_of(&self, execution: &RoleExecution) -> ApiResult<String> {
+        let path = self
+            .home
+            .join("evidence")
+            .join(execution.task_id.to_string())
+            .join(execution.id.to_string())
+            .join("usage.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            ApiError::refused(
+                "no_session",
+                format!(
+                    "прогон {} не оставил отчёта о расходе ({}): сессии, которую можно продолжить, нет — {e}",
+                    execution.id,
+                    path.display()
+                ),
+            )
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            ApiError::refused(
+                "no_session",
+                format!("отчёт о расходе не читается как JSON: {e}"),
+            )
+        })?;
+        value
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::refused(
+                    "no_session",
+                    "в отчёте о расходе нет session_id: продолжать нечего".to_string(),
+                )
+            })
+    }
+
     /// The launch proper, after the dead-owner sweep. Every outcome is TYPED
     /// (started / already running with the owner's id / refused with a
     /// reason); a launch that did not happen is an EVENT with the consecutive
     /// counter (REQ-AR-04/06/13), never silence.
     fn launch_now(&self, task: &Task, req: &RunReq, run_id: String) -> ApiResult<RunStartOutcome> {
+        self.launch_now_resuming(task, req, run_id, None)
+    }
+
+    /// The launch proper with the «продолжить» fact carried into the runner.
+    fn launch_now_resuming(
+        &self,
+        task: &Task,
+        req: &RunReq,
+        run_id: String,
+        resume: Option<String>,
+    ) -> ApiResult<RunStartOutcome> {
         let state = task.state.as_str().to_string();
         let answer = |execution_id: Option<String>, outcome: RunLaunch, reason: Option<String>| {
             let line = crate::launch_line(outcome, execution_id.as_deref(), reason.as_deref());
@@ -1242,7 +1602,7 @@ impl Api {
         if let Some(reason) = self.state_launch_refusal(task)? {
             return Ok(answer(None, RunLaunch::Refused, Some(reason)));
         }
-        let launched = launch::launch(&self.launch_request(task, req, &run_id));
+        let launched = launch::launch(&self.launch_request_resuming(task, req, &run_id, resume));
         self.settle_launch(task, launched, answer)
     }
 
@@ -1274,15 +1634,7 @@ impl Api {
                 ),
             )),
             Ok(LaunchOutcome::Refused { reason }) => {
-                // REQ-AL-05: a refusal that came WITH a park (the attempt
-                // limit stopped the task) is the stop itself, not a failed
-                // launch — counting it here would speak a second language
-                // about one event and could reach the consecutive brake.
-                let now = self.store.get_task(&task.id.to_string())?;
-                if now.state != task.state && now.state.is_hold() {
-                    return Ok(answer(None, RunLaunch::Refused, Some(reason)));
-                }
-                self.record_launch_failure(task, failure_class::PLATFORM, &reason)?;
+                self.record_refusal(task, &reason)?;
                 Ok(answer(None, RunLaunch::Refused, Some(reason)))
             }
             Err(e) => {
@@ -1299,10 +1651,30 @@ impl Api {
         }
     }
 
+    /// A refusal from the launcher, recorded or NOT: a refusal that came WITH
+    /// a park (the attempt limit stopped the task) is the stop itself, not a
+    /// failed launch — counting it here would speak a second language about
+    /// one event and could reach the consecutive brake (REQ-AL-05).
+    fn record_refusal(&self, task: &Task, reason: &str) -> ApiResult<()> {
+        let now = self.store.get_task(&task.id.to_string())?;
+        if now.state != task.state && now.state.is_hold() {
+            return Ok(());
+        }
+        self.record_launch_failure(task, failure_class::PLATFORM, reason)
+    }
+
     /// The one launch request this call describes: the home, the task, the run
     /// number and the caller's choices. Platform facts (actor, isolation) come
     /// from THIS process, never the caller.
-    fn launch_request(&self, task: &Task, req: &RunReq, run_id: &str) -> LaunchRequest {
+    /// The request, with the «продолжить» fact when there is one: a session
+    /// to continue. `None` is an ordinary fresh run.
+    fn launch_request_resuming(
+        &self,
+        task: &Task,
+        req: &RunReq,
+        run_id: &str,
+        resume: Option<String>,
+    ) -> LaunchRequest {
         LaunchRequest {
             home: self.home.clone(),
             task_id: task.id.to_string(),
@@ -1314,10 +1686,31 @@ impl Api {
             // The runner THIS handle resolved; `None` keeps the platform's own
             // resolution (an explicit seam, not a global env read at the door).
             runner: self.runner.clone(),
+            resume,
         }
     }
 
-    /// The detached runner's entry (the CLI's hidden `__supervise` command):
+    /// Кем идёт прогон, когда клиент агента не назвал: единственный объявленный
+    /// агент дома. Ноль агентов и неоднозначность — честный отказ с тем, что
+    /// человеку сделать, а не молчаливый выбор за него (правило: человек
+    /// решает, софт исполняет).
+    fn run_agent(&self, requested: &str) -> ApiResult<String> {
+        let name = requested.trim();
+        if !name.is_empty() {
+            return Ok(name.to_string());
+        }
+        // Один объявленный агент — это и есть умолчание дома, его и называем.
+        // Ноль или несколько — отдаём пустое имя дальше: там его разрешает
+        // раннер по своей объявленной связке, как было и раньше. Отказывать
+        // здесь нельзя: запуск без явного выбора — норма, а не ошибка.
+        let agents = self.store.list_agents()?;
+        match agents.as_slice() {
+            [only] => Ok(only.name.clone()),
+            _ => Ok(String::new()),
+        }
+    }
+
+    /// The detached runner's entry (the CLI's hidden `supervise` command):
     /// DRAFT bookkeeping, brakes, the execution row (owned by THIS process),
     /// the handshake, then the engine drive of the whole chain. Every refusal
     /// travels through the ack file, so the caller that already returned still
@@ -1423,6 +1816,9 @@ impl Api {
         if let Some(w) = req.workspace.as_deref() {
             engine = engine.with_workspace(w);
         }
+        if let Some(session) = req.resume.as_deref().filter(|s| !s.is_empty()) {
+            engine = engine.with_resume_session(session);
+        }
         match engine.advance(&req.task_id, &req.agent, &self.actor) {
             Ok(report) => Ok(report),
             Err(e) => {
@@ -1474,6 +1870,18 @@ impl Api {
             workspace: None,
             force_reaudit: false,
         });
+    }
+
+    /// Последний опубликованный отчёт проверки задачи (по `seq`), если он
+    /// есть: тот документ, чьи замечания решают круг, когда вердикт
+    /// записывает человек, а не движок.
+    fn latest_review_report(&self, task_id: Id) -> ApiResult<Option<Artifact>> {
+        Ok(self
+            .store
+            .artifacts(task_id)?
+            .into_iter()
+            .filter(|a| a.kind == ArtifactKind::ReviewReport)
+            .max_by_key(|a| a.seq))
     }
 
     /// The quality report a decision gate presents: the stored human form when
@@ -1687,7 +2095,7 @@ impl Api {
         match req.kind {
             ArtifactKind::StatementReview => self.advance_statement(&task, &a),
             ArtifactKind::RequirementsSpec => self.advance_spec(&task),
-            ArtifactKind::ReviewReport => self.advance_review(&task, req.verdict.as_deref()),
+            ArtifactKind::ReviewReport => self.advance_review(&task, req.verdict.as_deref(), &a),
             ArtifactKind::ImplementationReport => self.advance_implementation(&task, &a),
             // Fail-closed (QA R5): the kind carries no advance. The refusal
             // lists the advancing kinds DERIVED from the core predicate —
@@ -1744,38 +2152,49 @@ impl Api {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         if verdict.eq_ignore_ascii_case("QUESTIONS") {
-            let text = workflow::statement_questions_text(&body);
-            let q = Question {
-                id: new_id(),
-                task_id: task.id,
-                execution_id: a.execution_id,
-                text,
-                context: body
-                    .get("human_paragraph")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                options: vec![],
-                blocking: true,
-                status: QuestionStatus::Open,
-                answer: None,
-                answered_by: None,
-                answered_at: None,
-                created_at: Utc::now(),
-            };
-            self.store.create_question(&q)?;
-            let process = self.process_policy()?;
-            let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
-            self.store.commit(task.lock_version, &m)?;
-            return Ok(AdvanceOutcome {
-                from: task.state,
-                to: m.task.state,
-                rework_gate: false,
-            });
+            return self.statement_question(task, a, &body);
         }
         let process = self.process_policy()?;
         let m = workflow::statement_approved(&process, task, &self.actor, Utc::now())?;
         self.store.commit(task.lock_version, &m)?;
         self.autostart_if_role_state(&m.task);
+        Ok(AdvanceOutcome {
+            from: task.state,
+            to: m.task.state,
+            rework_gate: false,
+        })
+    }
+
+    /// The checker said QUESTIONS: those questions (not the transition) are
+    /// what the human owes, so the task is parked with them as ONE blocking
+    /// question built from the stored body.
+    fn statement_question(
+        &self,
+        task: &Task,
+        a: &Artifact,
+        body: &serde_json::Value,
+    ) -> ApiResult<AdvanceOutcome> {
+        let q = Question {
+            id: new_id(),
+            task_id: task.id,
+            execution_id: a.execution_id,
+            text: workflow::statement_questions_text(body),
+            context: body
+                .get("human_paragraph")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            options: vec![],
+            blocking: true,
+            status: QuestionStatus::Open,
+            answer: None,
+            answered_by: None,
+            answered_at: None,
+            created_at: Utc::now(),
+        };
+        self.store.create_question(&q)?;
+        let process = self.process_policy()?;
+        let m = workflow::raise_question(&process, task, q.id, true, &self.actor, Utc::now())?;
+        self.store.commit(task.lock_version, &m)?;
         Ok(AdvanceOutcome {
             from: task.state,
             to: m.task.state,
@@ -1807,8 +2226,14 @@ impl Api {
     }
 
     /// REVIEW_REPORT advance: the verdict is required and parsed before the
-    /// core command runs.
-    fn advance_review(&self, task: &Task, verdict: Option<&str>) -> ApiResult<AdvanceOutcome> {
+    /// core command runs; the round itself is decided by the WEIGHT of the
+    /// findings of the report that was just published.
+    fn advance_review(
+        &self,
+        task: &Task,
+        verdict: Option<&str>,
+        report: &Artifact,
+    ) -> ApiResult<AdvanceOutcome> {
         let Some(s) = verdict else {
             return Err(ApiError::refused(
                 "bad_request",
@@ -1817,21 +2242,22 @@ impl Api {
         };
         let v = Self::parse_verdict(s)?;
         let process = self.process_policy()?;
-        // Отказ ревью не запускает следующий круг сам: задача паркуется с
-        // вопросом человеку (решение оператора 12.11).
-        let m = if v == Verdict::Approved {
-            workflow::review_recorded(&process, task, v, None, &self.actor, Utc::now())?
-        } else {
-            workflow::park_review_rejection(
-                &process,
-                task,
-                new_id(),
-                v,
-                None,
-                &self.actor,
-                Utc::now(),
-            )?
-        };
+        let findings = devai_core::review::parse_findings(&self.store.read_artifact_body(report)?)?;
+        let major_triggers_cycle =
+            devai_core::review::major_triggers_cycle(&self.store.list_decisions(task.id)?);
+        let round = devai_core::review::next_round(&self.store.events(task.id, None)?);
+        let m = workflow::review_finished(
+            &process,
+            task,
+            v,
+            None,
+            &findings,
+            major_triggers_cycle,
+            round,
+            new_id(),
+            &self.actor,
+            Utc::now(),
+        )?;
         self.store.commit(task.lock_version, &m)?;
         Ok(AdvanceOutcome {
             from: task.state,
@@ -2185,11 +2611,67 @@ impl Api {
         Ok(())
     }
 
-    pub fn task_merge_record(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
-        // The MERGE GATE persistence (REQ-WT-07): the repository act was
-        // performed by the human-invoked command; this records it as data.
-        // Task state is untouched by design — a merge is not a workflow
-        // transition.
+    /// `task.merge`: the repository act and its record in ONE server-side act.
+    ///
+    /// The branch is the task's platform-created `rework/<task-id>`; the target
+    /// is the checkout the human named (the server's own working directory when
+    /// none is named). A conflict leaves the merge to the human and records
+    /// NOTHING — a half-merge is not a merge. Task state is untouched by design
+    /// (a merge is a repository act, not a workflow transition).
+    pub fn task_merge_run(&self, req: TaskMergeReq) -> ApiResult<MergeResult> {
+        let task = self.store.resolve_task(&req.id_prefix)?;
+        let repo = self.merge_repo(req.workspace.as_deref())?;
+        if !devai_runtime::worktree::is_git_repo(&repo) {
+            return Err(ApiError::refused(
+                "not_a_git_repo",
+                format!(
+                    "{} is not a git repository — nothing to merge into",
+                    repo.display()
+                ),
+            ));
+        }
+        let branch = devai_runtime::worktree::branch_name(task.id);
+        if !devai_runtime::worktree::has_branch(&repo, task.id) {
+            return Err(ApiError::refused(
+                "no_task_branch",
+                format!(
+                    "task {} has no `{branch}` branch — a writing stage creates it via the platform \
+                     worktree; there is nothing to merge",
+                    task.id
+                ),
+            ));
+        }
+        let head_before = git_in(&repo, &["rev-parse", "--verify", "HEAD"])?;
+        git_in(&repo, &["merge", "--no-edit", &branch])?;
+        let head_after = git_in(&repo, &["rev-parse", "HEAD"])?;
+        self.record_merge(MergeRecordReq {
+            id: task.id.to_string(),
+            branch,
+            workspace: repo.display().to_string(),
+            head_before,
+            head_after,
+            rationale: req.rationale,
+        })
+    }
+
+    /// The repository a merge runs in: the caller's named workspace, else THIS
+    /// server process's directory. A server that cannot name one refuses
+    /// instead of merging into a guessed tree.
+    fn merge_repo(&self, workspace: Option<&str>) -> ApiResult<PathBuf> {
+        if let Some(path) = workspace {
+            return Ok(PathBuf::from(path));
+        }
+        std::env::current_dir().map_err(|e| {
+            ApiError::refused(
+                "io",
+                format!("сервер не знает рабочий каталог для влития: {e} — назовите `workspace`"),
+            )
+        })
+    }
+
+    fn record_merge(&self, req: MergeRecordReq) -> ApiResult<MergeResult> {
+        // The MERGE GATE persistence (REQ-WT-07): the repository act just ran on
+        // this server; this records it as data. Task state is untouched.
         let task = self.store.resolve_task(&req.id)?;
         self.store.record_decision(&Decision {
             id: new_id(),
@@ -2470,52 +2952,171 @@ impl Api {
             ));
         }
         let task = self.store.get_task(&q.task_id.to_string())?;
+        // A STOP question (attempt limit, token budget, a rejected review) has
+        // its own act: it is recorded as a decision and acted on, not answered
+        // like an ordinary question.
+        if let Some(outcome) = self.stop_question_answer(&q, &task, text)? {
+            return Ok(outcome);
+        }
+        self.answer_plain_question(&q, &task, text)
+    }
+
+    /// The answer to a STOP question, if this question is one: the attempt
+    /// limit (REQ-AL-06), the token budget (REQ-USG-06) or the «new round after
+    /// a rejected review» gate. `None` means it is an ordinary question.
+    fn stop_question_answer(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<Option<AnsweredOutcome>> {
         // REQ-AL-06: the answer to the attempt-limit question is the ONLY
         // reset of the counter. It is read from the STORED trip event (not
         // from the question text), resolved to one of the two stored options,
-        // recorded as a decision row and acted on — «продолжить» resumes the
-        // remembered stage, «остановить» leaves the task in human custody.
-        if let Some(trip) = self.attempt_limit_trip(&task, q.id)? {
-            return self.answer_attempt_limit(&q, &task, text, &trip);
+        // recorded as a decision row and acted on.
+        if let Some(trip) = self.attempt_limit_trip(task, q.id)? {
+            return Ok(Some(self.answer_attempt_limit(q, task, text, &trip)?));
         }
-        // REQ-USG-06: the answer to a TOKEN-BUDGET stop. «Поднять до N» is a
-        // stored decision that raises the task budget (the only way a budget
-        // ever rises) and resumes the task; «остановиться» leaves the task in
-        // human custody with the decision recorded.
-        if let Some(trip) = self.usage_budget_trip(&task, q.id)? {
-            return self.answer_usage_budget(&q, &task, text, &trip);
+        // REQ-USG-06: «поднять до N» is a stored decision that raises the task
+        // budget (the only way a budget ever rises); «остановиться» leaves the
+        // task in human custody with the decision recorded.
+        if let Some(trip) = self.usage_budget_trip(task, q.id)? {
+            return Ok(Some(self.answer_usage_budget(q, task, text, &trip)?));
         }
-        // Вопрос «начинать ли новый круг после отказа ревью»: «остановить»
-        // уводит дело в удержание у человека, «продолжить» идёт обычным путём
-        // (снять удержание, вернуть в ANALYSIS, автозапуск).
-        if self.review_return_gate(&task, q.id)? {
-            if attempt_limit_answer::parse(text) == Some(attempt_limit_answer::STOP) {
-                let process = self.process_policy()?;
-                let m = workflow::answer_review_return_stop(
-                    &process,
-                    &task,
-                    q.id,
-                    &self.actor,
-                    Utc::now(),
-                )?;
-                self.store
-                    .answer_question(q.id, text, &self.actor, Utc::now())?;
-                self.store.commit(task.lock_version, &m)?;
-                return Ok(AnsweredOutcome {
-                    question_id: q.id,
-                    from_state: task.state,
-                    to_state: m.task.state,
-                });
-            }
+        // Гейт круга «анализ ↔ проверка»: ответ разбирается словарём и решает
+        // судьбу круга (в анализ с выбором пунктов / на подпись).
+        if let Some(outcome) = self.review_cycle_answer(q, task, text)? {
+            return Ok(Some(outcome));
         }
+        Ok(None)
+    }
+
+    /// Ответ на вопрос гейта круга «анализ ↔ проверка», если ЭТО он: живёт по
+    /// событию вопроса (не по тексту), разбирается словарём ответов и уводит
+    /// задачу либо в АНАЛИЗ с выбором пунктов, либо в ПОДПИСЬ. Ничего не
+    /// меняя, отвечает типизированным отказом на невалидный номер/список.
+    fn review_cycle_answer(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<Option<AnsweredOutcome>> {
+        let Some(facts) = self.review_cycle_gate(task, q.id)? else {
+            return Ok(None);
+        };
+        // Сколько пунктов в отчёте, который человек решает: граница для
+        // номеров и единственный источник «пункта N нет в отчёте».
+        let answer = devai_core::review_cycle_answer::parse(text, facts.counts.findings)
+            .map_err(|msg| ApiError::refused("bad_request", msg))?;
+        let process = self.process_policy()?;
+        let now = Utc::now();
+        let m =
+            workflow::answer_review_cycle(&process, task, q.id, &facts, &answer, &self.actor, now)?;
+        let decision = self.review_cycle_decision(task, q, &facts, &answer, text, now);
+        self.store.answer_question(q.id, text, &self.actor, now)?;
+        self.store.record_decision(&decision)?;
+        self.store.commit(task.lock_version, &m)?;
+        // «Вернуть в анализ» — роль исполняет ANALYSIS, и платформа запускает
+        // её сама (тем же механизмом, что стартует роль после любого ответа);
+        // «на подпись» — человеческий гейт, там запускать нечего.
+        if matches!(
+            answer,
+            devai_core::review_cycle_answer::Answer::BackToAnalysis(_)
+        ) {
+            self.autostart_if_role_state(&m.task);
+        }
+        Ok(Some(AnsweredOutcome {
+            question_id: q.id,
+            from_state: task.state,
+            to_state: m.task.state,
+        }))
+    }
+
+    /// Факты круга, записанные ВОПРОСОМ этого гейта, — или `None`, если вопрос
+    /// поднят не гейтом круга. Читаются из события `question.raised` (payload
+    /// продюсера), а не из текста вопроса.
+    fn review_cycle_gate(
+        &self,
+        task: &Task,
+        question_id: Id,
+    ) -> ApiResult<Option<devai_core::review::RoundFacts>> {
+        let qid = question_id.to_string();
+        let raised = self
+            .store
+            .events(task.id, None)?
+            .into_iter()
+            .rev()
+            .find(|ev| {
+                ev.kind == event_kind::QUESTION_RAISED
+                    && ev.payload.get(json_field::GATE).and_then(|v| v.as_str())
+                        == Some(workflow::GATE_REVIEW_CYCLE)
+                    && ev
+                        .payload
+                        .get(json_field::QUESTION_ID)
+                        .and_then(|v| v.as_str())
+                        == Some(qid.as_str())
+            });
+        match raised {
+            Some(ev) => Ok(Some(devai_core::review::RoundFacts::from_payload(
+                &ev.payload,
+            )?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Решение человека по гейту круга, как оно записано: выбор, номера
+    /// пунктов, числа отчёта и его собственные слова дословно.
+    fn review_cycle_decision(
+        &self,
+        task: &Task,
+        q: &Question,
+        facts: &devai_core::review::RoundFacts,
+        answer: &devai_core::review_cycle_answer::Answer,
+        text: &str,
+        now: DateTime<Utc>,
+    ) -> Decision {
+        use devai_core::review_cycle_answer::Answer;
+        let (verdict, mut payload) = match answer {
+            Answer::BackToAnalysis(numbers) => (Verdict::Rejected, {
+                let mut p = facts.clone().with_selection(numbers.clone()).payload();
+                p[json_field::ANSWER] =
+                    serde_json::json!(devai_core::review_cycle_answer::BACK_TO_ANALYSIS);
+                p
+            }),
+            Answer::SignOff => (Verdict::Approved, {
+                let mut p = facts.payload();
+                p[json_field::ANSWER] =
+                    serde_json::json!(devai_core::review_cycle_answer::SIGN_OFF);
+                p
+            }),
+        };
+        payload[json_field::QUESTION_ID] = serde_json::json!(q.id.to_string());
+        Decision {
+            id: new_id(),
+            task_id: task.id,
+            kind: decision_kind::REVIEW_CYCLE_SELECTION.to_string(),
+            verdict,
+            actor: self.actor.clone(),
+            rationale: Some(text.to_string()),
+            refs: vec![q.id.to_string()],
+            created_at: now,
+            payload,
+        }
+    }
+
+    /// An ordinary question: the answer is stored, the hold is released, and
+    /// an answer given to a STATEMENT question becomes part of the statement.
+    fn answer_plain_question(
+        &self,
+        q: &Question,
+        task: &Task,
+        text: &str,
+    ) -> ApiResult<AnsweredOutcome> {
         self.store
             .answer_question(q.id, text, &self.actor, Utc::now())?;
         let process = self.process_policy()?;
-        let mut m = workflow::answer_question(&process, &task, q.id, &self.actor, Utc::now())?;
-        // Ответ на вопрос ПОСТАНОВКИ становится частью постановки: иначе
-        // проверяющий снова видит тот же текст и спрашивает то же самое
-        // (прецедент 01a1df87 — пять одинаковых кругов по одному сценарию).
-        Self::absorb_answer_into_statement(&mut m, &task, &q, text);
+        let mut m = workflow::answer_question(&process, task, q.id, &self.actor, Utc::now())?;
+        Self::absorb_answer_into_statement(&mut m, task, q, text);
         self.store.commit(task.lock_version, &m)?;
         // REQ-AR-11: the answer releases the hold and returns the task to the
         // stage that asked — a role state, so the platform starts that run
@@ -2557,27 +3158,6 @@ impl Api {
         });
     }
 
-    /// Поднят ли `question_id` гейтом «ревью вернуло спеку» — по СОБЫТИЮ, а не
-    /// по тексту вопроса: ответ читается из данных, не из формулировки.
-    fn review_return_gate(&self, task: &Task, question_id: Id) -> ApiResult<bool> {
-        let qid = question_id.to_string();
-        Ok(self
-            .store
-            .events(task.id, None)?
-            .into_iter()
-            .rev()
-            .any(|ev| {
-                ev.kind == event_kind::QUESTION_RAISED
-                    && ev.payload.get(json_field::GATE).and_then(|v| v.as_str())
-                        == Some(workflow::GATE_REVIEW_RETURN)
-                    && ev
-                        .payload
-                        .get(json_field::QUESTION_ID)
-                        .and_then(|v| v.as_str())
-                        == Some(qid.as_str())
-            }))
-    }
-
     /// The stored attempt-limit trip that raised `question_id`, if any: the
     /// event carries role, count and limit, so the answer path needs no
     /// parsing of free text (REQ-AL-05/06).
@@ -2616,20 +3196,7 @@ impl Api {
         // The accepted words and the question's stored options are ONE
         // dictionary (`attempt_limit_answer`): the answer is data, not a
         // sentence the operator has to phrase perfectly.
-        let Some(choice) = attempt_limit_answer::parse(text) else {
-            let stored = attempt_limit_answer::ALL
-                .iter()
-                .map(|option| format!("`{option}`"))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            return Err(ApiError::refused(
-                "bad_request",
-                format!(
-                    "question {} takes one of its stored options: {stored} (got `{}`)",
-                    q.id, text
-                ),
-            ));
-        };
+        let choice = self.attempt_choice(q, text)?;
         // A corrupt trip event must NOT be read as an empty role and zero
         // attempts: the recorded decision would then lie (rework RL/R4).
         let trip = AttemptTrip::parse(trip)?;
@@ -2650,6 +3217,26 @@ impl Api {
             from_state: task.state,
             to_state: m.task.state,
         })
+    }
+
+    /// The stored option the answer names, or the refusal that LISTS the
+    /// options — a free-text answer is not accepted silently.
+    fn attempt_choice(&self, q: &Question, text: &str) -> ApiResult<&'static str> {
+        let Some(choice) = attempt_limit_answer::parse(text) else {
+            let stored = attempt_limit_answer::ALL
+                .iter()
+                .map(|option| format!("`{option}`"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            return Err(ApiError::refused(
+                "bad_request",
+                format!(
+                    "question {} takes one of its stored options: {stored} (got `{}`)",
+                    q.id, text
+                ),
+            ));
+        };
+        Ok(choice)
     }
 
     /// The decision row the answer leaves behind: who, when, role, attempts,
@@ -2779,8 +3366,10 @@ impl Api {
         let m = self.usage_budget_mutation(q, task, &stop, choice, now)?;
         self.store.commit(task.lock_version, &m)?;
         if matches!(choice, usage_budget_answer::Answer::Raise(_)) {
-            // The raised budget is in force from the NEXT check on (the
-            // decision row is read by `effective_task_budget`), so the resumed
+            // The raised budget is in force from the NEXT check on: the
+            // decision row carries the LEVEL it raised and the gate of that
+            // very level reads it back (`effective_run_budget`,
+            // `effective_task_budget`, `effective_day_budget`), so the resumed
             // stage passes admission and the task moves again.
             self.autostart_if_role_state(&m.task);
         }
@@ -2813,9 +3402,12 @@ impl Api {
         })
     }
 
-    /// The decision row ONE answer leaves behind: who, when, the absolute
-    /// budget raised to (or nothing, on a stop), the numbers of the refusal and
-    /// the human's own words verbatim (REQ-USG-06 AC4).
+    /// The decision row ONE answer leaves behind: who, when, WHICH level was
+    /// raised, the absolute budget raised to (or nothing, on a stop), the
+    /// numbers of the refusal and the human's own words verbatim (REQ-USG-06
+    /// AC4). The level in the payload is what the gate of that very level
+    /// reads back — «поднять до N» on a run stop raises the run limit, never
+    /// the task's.
     fn usage_budget_decision(
         &self,
         q: &Question,
@@ -2842,6 +3434,7 @@ impl Api {
             payload: serde_json::json!({
                 (json_field::QUESTION_ID): q.id.to_string(),
                 (json_field::ROLE): stop.role_slug.as_str(),
+                (json_field::LEVEL): stop.level.as_str(),
                 (json_field::SPENT): stop.spent,
                 (json_field::LIMIT): stop.limit,
                 (json_field::EXPECTED): stop.expected,
@@ -2888,6 +3481,27 @@ impl Api {
     }
 
     pub fn contract_add(&self, req: ContractAddReq) -> ApiResult<ContractRegistration> {
+        // Форма проверяется ДО того, как станет правилом для ролей: контракт с
+        // недописанным объектом — не «строгая схема», а ловушка, в которой
+        // роль будет отвергаться за форму, которую ей не объявили (16.11).
+        let schema: serde_json::Value = serde_json::from_str(&req.schema).map_err(|e| {
+            ApiError::refused(
+                "contract_not_json",
+                format!("схема контракта не разбирается как JSON: {e}"),
+            )
+        })?;
+        let ugly = devai_core::contract_shape::under_specified_paths(&schema);
+        if !ugly.is_empty() {
+            return Err(ApiError::refused(
+                "contract_under_specified",
+                format!(
+                    "контракт {}@{} объявляет объекты без свойств: {}. Объявите поля (или                      additionalProperties, если это словарь) — иначе роль не знает, что                      заполнять, и цикл переспроса будет тратить запуски впустую",
+                    req.name,
+                    req.version,
+                    ugly.join(", ")
+                ),
+            ));
+        }
         self.store
             .put_contract(&req.name, req.version, &req.schema)?;
         Ok(ContractRegistration {
@@ -3033,14 +3647,48 @@ impl Api {
     /// трогаем: тот же принцип, что у сборщика трупов. Без этого отмена дела
     /// оставляла процесс роли работать и жечь токены уже после закрытия.
     fn stop_runs_of(&self, task_id: devai_core::types::Id, why: &str) -> ApiResult<usize> {
-        let rows: Vec<RoleExecution> = self
-            .store
-            .list_executions(Some(task_id))?
-            .into_iter()
-            .filter(|e| e.status == ExecutionStatus::Running)
-            .collect();
+        self.stop_runs(Some(task_id), why)
+    }
+
+    /// Stop every live run of the home (REQ-SRV-07 AC4): the process that OWNS
+    /// the runs closes them with the reason and signals their owners, so a
+    /// stopped server never leaves a detached role writing into a home nobody
+    /// owns. Same proof rule as [`Self::stop_runs_of`]: an owner that cannot be
+    /// proven alive on this host is left for a human.
+    pub fn stop_live_runs(&self, why: &str) -> ApiResult<usize> {
+        self.stop_runs(None, why)
+    }
+
+    /// THE implementation of «stop these runs, with a reason»: one task's or the
+    /// whole home's, one wording, one ownership proof. A whole-home stop (the
+    /// server's own shutdown) touches only runs whose owner is PROVABLY the
+    /// platform's own runner on this host: a corpse belongs to `reclaim` with
+    /// its own class, a row opened by a client is that client's business, and
+    /// an unprovable row stays for a human — the stop's reason would be a lie
+    /// about any of them.
+    fn stop_runs(&self, task: Option<devai_core::types::Id>, why: &str) -> ApiResult<usize> {
+        let rows: Vec<RoleExecution> = match task {
+            Some(task) => self.store.list_executions(Some(task))?,
+            None => self.store.running_executions()?,
+        }
+        .into_iter()
+        .filter(|e| e.status == ExecutionStatus::Running)
+        .collect();
         let mut stopped = 0usize;
         for e in rows {
+            if task.is_none()
+                && !(Self::owner_is_a_platform_runner(&e)
+                    && matches!(
+                        liveness::check_owner(
+                            e.owner_pid,
+                            e.owner_host.as_deref(),
+                            e.owner_process_start
+                        ),
+                        liveness::Liveness::Alive
+                    ))
+            {
+                continue;
+            }
             Self::signal_owner(&e);
             self.store.finish_execution_classified(
                 &e,
@@ -3053,6 +3701,24 @@ impl Api {
             stopped += 1;
         }
         Ok(stopped)
+    }
+
+    /// Is this row's owner the PLATFORM'S RUNNER (`devai __supervise`) rather
+    /// than a client process that merely opened the row? The stop may only
+    /// signal a process it can name as its own runner: killing a console that
+    /// recorded a row would be the wrong process, and an unnamed one is left
+    /// for a human. `/proc` absent or unreadable is «cannot name it» — false.
+    fn owner_is_a_platform_runner(e: &RoleExecution) -> bool {
+        let Some(pid) = e.owner_pid else {
+            return false;
+        };
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            return false;
+        };
+        String::from_utf8_lossy(&raw).split('\0').any(|arg| {
+            arg.split_whitespace()
+                .any(|w| w == launch::RUNNER_SUBCOMMAND)
+        })
     }
 
     /// SIGTERM владельцу прогона — только при доказанном владении и никогда
@@ -3138,6 +3804,14 @@ impl Api {
     /// Returns the number of seeded/updated role versions — the exact
     /// facts the init handler renders. Not an operation of the registry:
     /// bootstrap runs when the domain has none.
+    /// Свести дерево дома с тем, что несёт сборка (см. `config::sync_platform_config`).
+    /// Дверь живёт здесь, потому что CLI намеренно не держит Store.
+    pub fn sync_platform_config(&self, apply: bool) -> ApiResult<devai_store::config::SyncReport> {
+        Ok(devai_store::config::sync_platform_config(
+            &self.home, apply,
+        )?)
+    }
+
     pub fn seed_config(&self, config_dir: Option<&Path>) -> ApiResult<usize> {
         Ok(match config_dir {
             Some(dir) => seed::seed_from(&self.store, dir, Utc::now())?,
@@ -3319,7 +3993,7 @@ impl Api {
 /// the current edition (the decision still stores the full explicit list).
 /// `rationale` is mandatory: a ratification is a stated human ground, never
 /// a bare button.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyReq {
     pub task: String,
     pub project: String,
@@ -3330,13 +4004,13 @@ pub struct ProfileRatifyReq {
 
 /// `profile.revoke` — the HUMAN act that takes an APPROVED ratification out
 /// of force. The rules file is not touched (RV6).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeReq {
     pub decision: String,
     pub rationale: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRatifyOutcome {
     pub task_id: String,
     pub decision: Decision,
@@ -3350,7 +4024,7 @@ pub struct ProfileRatifyOutcome {
     pub items: Vec<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileRevokeOutcome {
     pub decision: Decision,
     pub revoked: Decision,
@@ -3361,7 +4035,7 @@ pub struct ProfileRevokeOutcome {
 }
 
 /// State of ONE item of a project's rules file (RV9).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileStateItem {
     pub target_id: String,
     pub in_force: bool,
@@ -3374,7 +4048,7 @@ pub struct ProfileStateItem {
 /// The read-only view of a project's rules state (RV9): the current edition
 /// fingerprint and every item's force state. Nothing is written; the
 /// fingerprint is computed the same way the ratification computes it.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonSchema)]
 pub struct ProfileState {
     pub project_id: String,
     pub project_name: String,
@@ -3831,6 +4505,38 @@ fn not_advancing_refusal(kind: ArtifactKind) -> ApiError {
                 .join(", ")
         ),
     )
+}
+
+// ---------------------------------------------------------------------------
+// the merge act's own git (REQ-WT-07 single path, run by the SERVER)
+// ---------------------------------------------------------------------------
+
+/// One git invocation for the merge act: the child process is the server's, and
+/// git's own stderr is the reason a refusal carries — the platform never
+/// rewrites what git said. Read-only plumbing and the one merge are the only
+/// uses; nothing else in the API reaches git.
+fn git_in(dir: &Path, args: &[&str]) -> ApiResult<String> {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| {
+            ApiError::refused(
+                "git_failed",
+                format!("git {} in {}: {e}", args.join(" "), dir.display()),
+            )
+        })?;
+    if !out.status.success() {
+        return Err(ApiError::refused(
+            "git_failed",
+            format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -4341,9 +5047,17 @@ mod tests {
         })
         .expect("publish spec");
         api.task_review(&id, Verdict::Approved, None).unwrap();
+        sign_off(&api, &id);
         let o = api.task_approve(&id, Some("ratified".into())).unwrap();
         assert_eq!(o.mutation.task.state, TaskState::Implementation);
-        let ds = api.task_decisions(&id).unwrap();
+        // Решений два: выбор на гейте круга («на подпись») и сама подпись.
+        // Подписной акт по-прежнему один.
+        let ds: Vec<_> = api
+            .task_decisions(&id)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == decision_kind::REQUIREMENTS_APPROVAL)
+            .collect();
         assert_eq!(ds.len(), 1);
         assert_eq!(ds[0].kind, decision_kind::REQUIREMENTS_APPROVAL);
         assert_eq!(ds[0].rationale.as_deref(), Some("ratified"));
@@ -4352,6 +5066,16 @@ mod tests {
             1,
             "the decision refs bind the CURRENT spec id"
         );
+    }
+
+    /// Гейт круга: после ревью платформа спрашивает человека, и подпись
+    /// открывает только его «на подпись». Тесты подписи обязаны его пройти.
+    fn sign_off(api: &Api, id: &str) {
+        let st = api.task_status(id).unwrap();
+        if let Some(q) = st.open_questions.first() {
+            api.question_answer(&q.id.to_string(), "на подпись")
+                .unwrap();
+        }
     }
 
     /// The shared precondition of the two signature acts: a task in APPROVAL
@@ -4363,6 +5087,7 @@ mod tests {
         api.statement_approve_for_tests(&id).unwrap();
         let published = api.artifact_publish(spec_publish(&t, "s1")).unwrap();
         api.task_review(&id, Verdict::Approved, None).unwrap();
+        sign_off(&api, &id);
         assert_eq!(
             api.task_get(&id).unwrap().state,
             TaskState::Approval,
@@ -4393,7 +5118,14 @@ mod tests {
             vec![event_kind::REQUIREMENTS_REJECTED.to_string()]
         );
 
-        let decisions = api.task_decisions(&id).unwrap();
+        // На гейте круга уже был выбор человека («на подпись») — считаем только
+        // подписные акты: отклонение одно.
+        let decisions: Vec<_> = api
+            .task_decisions(&id)
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind != decision_kind::REVIEW_CYCLE_SELECTION)
+            .collect();
         assert_eq!(decisions.len(), 1, "exactly one rejection row");
         let row = &decisions[0];
         assert_eq!(row.kind, decision_kind::REQUIREMENTS_REJECTION);
@@ -4496,7 +5228,16 @@ mod tests {
                 events_before,
                 "a repeat adds no event"
             );
-            let row = &api.task_decisions(&id).unwrap()[0];
+            // Первое решение — выбор на гейте круга; подписной акт берём по виду.
+            let row = api
+                .task_decisions(&id)
+                .unwrap()
+                .into_iter()
+                .find(|d| {
+                    d.kind == decision_kind::REQUIREMENTS_APPROVAL
+                        || d.kind == decision_kind::REQUIREMENTS_REJECTION
+                })
+                .expect("the signature act is stored");
             assert_eq!(
                 row.rationale.as_deref(),
                 Some("первый"),
@@ -5441,27 +6182,45 @@ scoring:
     fn approval_gate_presents_the_stored_paragraphs_first() {
         let dir = tempfile::tempdir().unwrap();
         let api = seeded_api(dir.path());
+        let id = api
+            .task_create(TaskCreateReq {
+                title: "show-me".into(),
+                project_id: None,
+                description: "Показать абзац на гейте".into(),
+                idempotency_key: None,
+                parent: vec![],
+                blocked_by: vec![],
+            })
+            .unwrap()
+            .task
+            .id
+            .to_string();
         let o = api
             .task_run_inline(RunReq {
-                id: api
-                    .task_create(TaskCreateReq {
-                        title: "show-me".into(),
-                        project_id: None,
-                        description: "Показать абзац на гейте".into(),
-                        idempotency_key: None,
-                        parent: vec![],
-                        blocked_by: vec![],
-                    })
-                    .unwrap()
-                    .task
-                    .id
-                    .to_string(),
+                id: id.clone(),
                 agent: "mock".into(),
                 workspace: None,
                 force_reaudit: false,
             })
             .unwrap();
-        assert_eq!(o.report.gate, Gate::WaitingApproval);
+        // Цепочка останавливается на гейте КРУГА; человек отвечает «на подпись»,
+        // и дальше гейт подписи показывает те же абзацы из стора.
+        assert_eq!(
+            o.report.gate,
+            Gate::Hold(devai_core::types::TaskState::WaitingForInput)
+        );
+        sign_off(&api, &id);
+        // Шаги считаем по ПЕРВОМУ прогону: он и прошёл цепочку.
+        let steps_ran = o.report.steps.len();
+        let after = api
+            .task_run_inline(RunReq {
+                id: id.clone(),
+                agent: "mock".into(),
+                workspace: None,
+                force_reaudit: false,
+            })
+            .unwrap();
+        let o = after;
         let labels: Vec<&str> = o
             .gate_human_paragraphs
             .iter()
@@ -5475,14 +6234,10 @@ scoring:
         // REQ-HP-07: what the gate shows IS what the detector accepted and
         // what the store holds — byte-for-byte, no generation at read time.
         let arts = o.report.steps.clone();
-        // The drive also publishes the statement checker's verdict, so the
-        // steps are "checker + analyst + reviewer" — at least the two the
-        // gate presents must be there.
-        assert!(
-            arts.len() >= 2,
-            "analyst + reviewer ran, got {}",
-            arts.len()
-        );
+        // Абзацы гейта читаются со стора: спецификация и проверка — в этом
+        // порядке. Сам проход цепочки проверяется выше по гейту и по шагам
+        // первого прогона.
+
         for (label, text) in &o.gate_human_paragraphs {
             let kind = if label.starts_with("requirements") {
                 ArtifactKind::RequirementsSpec

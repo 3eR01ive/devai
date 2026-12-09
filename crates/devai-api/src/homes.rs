@@ -41,6 +41,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use devai_core::types::{Project, Task};
 use devai_store::{DB_FILE_NAME, Store};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::codes;
@@ -64,7 +65,7 @@ pub const HOMES_LOCK_FILE: &str = "homes.json.lock";
 /// NOT "the store could not be read" (`Unreadable`, cause carried beside
 /// it). The previous code flattened both into one silently-derived string,
 /// so a transient read failure became a permanent label with no trace.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectSource {
     /// A registry document written before this marker existed — the label
@@ -85,7 +86,7 @@ pub enum ProjectSource {
 /// (REQ-HOME-01: activity is a saved fact, not process memory). Naming
 /// pair: `HomeEntry` is what homes.json holds; `HomeRecord` is what the
 /// enumeration operation renders for a consumer.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct HomeEntry {
     pub path: String,
     pub project: String,
@@ -104,7 +105,7 @@ pub struct HomeEntry {
 /// descriptor plus the attributes probed at read (availability, stored
 /// schema rank, and the cause text when the home is absent or of a
 /// different version — REQ-HOME-07 / REQ-HOME-09 honesty requirements).
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 pub struct HomeRecord {
     pub path: String,
     pub project: String,
@@ -140,7 +141,7 @@ pub struct HomeRecord {
 /// the verdict is about, `hint` is the platform's own operator advice and
 /// `message` is the human text. The previous shape was `Option<String>`, so
 /// a UI could only see "there is text" and never branch on the kind.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, serde::Deserialize, JsonSchema)]
 pub struct HomeIssue {
     pub code: String,
     pub path: String,
@@ -181,7 +182,7 @@ impl HomeIssue {
 /// REQ-HOME-08). `error` localizes an unreadable home without collapsing
 /// the view (`HomeIssue`: machine code + path + hint + text); `records`
 /// stays honestly empty then.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, serde::Deserialize, JsonSchema)]
 pub struct HomeRecordsView<T> {
     pub snapshot_at: DateTime<Utc>,
     pub home_path: String,
@@ -195,7 +196,7 @@ pub struct HomeRecordsView<T> {
     pub records: Vec<T>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 struct HomesFile {
     version: u32,
     homes: Vec<HomeEntry>,
@@ -815,7 +816,7 @@ fn apply_label(e: &mut HomeEntry, probe: &LabelProbe) -> bool {
 /// registry did not know before may be created on disk; a recorded home
 /// whose path vanished is `home_unavailable` (R4 quality return —
 /// REQ-HOME-07 in private).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct LaunchResolution {
     pub active: Option<PathBuf>,
     pub registered_here: bool,

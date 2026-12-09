@@ -4,7 +4,7 @@
 // хватит» и строку суточного гейта. Окно ничего не складывает и не
 // пересчитывает: все суммы и число прогонов приходят из операции чтения
 // (REQ-USG-03 AC4). «Неизвестно» показывается числом прогонов, а не нулём.
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { api, toUiError } from "../api";
 import type { UiError, UsageBucketView, UsageOverviewView } from "../types";
 import { money, tok } from "../usage-format";
@@ -29,6 +29,56 @@ function nameOf(b: UsageBucketView) {
   return b.name ?? (b.key || "всего");
 }
 
+// ── бюджеты дома: объявляет ЧЕЛОВЕК ────────────────────────────────────────
+// Без флагов показываем то, что действует. Правка — с причиной: числа уходят
+// в декларацию дома (её читает движок перед стадией) и в историю с автором.
+const editing = ref(false);
+const bRun = ref("");
+const bTask = ref("");
+const bDay = ref("");
+const bReason = ref("");
+const bBusy = ref(false);
+const bNote = ref<string | null>(null);
+const bError = ref<UiError | null>(null);
+
+watch(snap, (s) => {
+  if (!s) return;
+  bRun.value = s.limits.run === null ? "" : String(s.limits.run);
+  bTask.value = s.limits.task === null ? "" : String(s.limits.task);
+  bDay.value = s.limits.day === null ? "" : String(s.limits.day);
+});
+
+/** Пустое поле — «не трогать уровень», явный ноль — «без лимита». */
+function level(raw: string): number | null {
+  const t = raw.trim();
+  if (t === "") return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
+async function applyBudgets() {
+  bBusy.value = true;
+  bError.value = null;
+  bNote.value = null;
+  try {
+    const next = await api.usageBudgetSet(
+      level(bRun.value), level(bTask.value), level(bDay.value), bReason.value,
+    );
+    bNote.value =
+      "объявлено: прогон " + (next.run ?? "без лимита") +
+      " · задача " + (next.task ?? "без лимита") +
+      " · сутки " + (next.day ?? "без лимита") +
+      " — записано в декларацию дома, следующий прогон уже считает по этим числам";
+    bReason.value = "";
+    editing.value = false;
+    await load();
+  } catch (e) {
+    bError.value = toUiError(e);
+  } finally {
+    bBusy.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -41,8 +91,30 @@ onMounted(load);
         {{ snap.limits.task ?? "без лимита" }} · сутки {{ snap.limits.day ?? "без лимита" }}
       </span>
       <div class="spacer" />
+      <button v-if="snap && !editing" @click="editing = true">править бюджеты</button>
       <button :disabled="busy" @click="load">Обновить</button>
     </div>
+
+    <!-- правка бюджетов: причина обязательна — это акт человека -->
+    <div v-if="editing" class="budget-edit">
+      <label>прогон <input v-model="bRun" inputmode="numeric" placeholder="не трогать" /></label>
+      <label>задача <input v-model="bTask" inputmode="numeric" placeholder="не трогать" /></label>
+      <label>сутки <input v-model="bDay" inputmode="numeric" placeholder="не трогать" /></label>
+      <label class="why">причина
+        <input v-model="bReason" placeholder="почему меняются лимиты — останется в истории" />
+      </label>
+      <button :disabled="bBusy || !bReason.trim()" @click="applyBudgets">
+        {{ bBusy ? "записываю…" : "объявить" }}
+      </button>
+      <button :disabled="bBusy" @click="editing = false">отмена</button>
+      <div class="muted hint">
+        пусто — оставить как есть · 0 — без лимита · токены, не миллионы
+      </div>
+    </div>
+    <div v-if="bError" class="errorbox">
+      <span class="code">{{ bError.code }}</span>{{ bError.message }}
+    </div>
+    <div v-if="bNote" class="notice">{{ bNote }}</div>
 
     <div v-if="error" class="errorbox">
       <span class="code">{{ error.code }}</span>{{ error.message }}
@@ -121,3 +193,15 @@ onMounted(load);
     </template>
   </section>
 </template>
+
+<style scoped>
+.budget-edit{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 0 12px;
+  padding:10px 12px;border:1px solid #2a3542;border-radius:8px;background:#131a22}
+.budget-edit label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#8b97a6}
+.budget-edit label.why{flex:1 1 260px}
+.budget-edit input{font:inherit;font-size:12px;padding:4px 8px;border-radius:6px;
+  border:1px solid #2a3542;background:#0d1319;color:#e9eef4;min-width:110px}
+.budget-edit .hint{flex-basis:100%;font-size:12px}
+.notice{margin:0 0 12px;padding:8px 10px;border-radius:7px;border:1px solid rgba(62,207,142,.4);
+  background:rgba(62,207,142,.07);color:#8fe3ba;font-size:12px}
+</style>

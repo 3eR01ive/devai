@@ -95,6 +95,7 @@ pub fn rework_context(
 
     let mut rationales: Vec<String> = Vec::new();
     let mut attach_findings = false;
+    let mut attach_review = false;
     for e in &events[cutoff..] {
         let Some(trigger) = policy.triggers.iter().find(|t| t.event == e.kind) else {
             continue;
@@ -118,6 +119,9 @@ pub fn rework_context(
         // rationale against a failing report still quotes the findings.
         if trigger.attach_findings {
             attach_findings = true;
+        }
+        if trigger.attach_review {
+            attach_review = true;
         }
         // The persisted payload field named by the table, read verbatim —
         // no reinterpretation.
@@ -146,8 +150,15 @@ pub fn rework_context(
     } else {
         None
     };
+    // Замечания проверяющего — тоже данные: роль на круге обязана видеть, за
+    // что именно её вернули, а не только слова человека.
+    let review_block = if attach_review {
+        current_review_quote(store, task)?
+    } else {
+        None
+    };
 
-    if rationales.is_empty() && findings.is_none() {
+    if rationales.is_empty() && findings.is_none() && review_block.is_none() {
         return Ok(None);
     }
 
@@ -167,6 +178,74 @@ pub fn rework_context(
     }
     if let Some(block) = findings {
         s.push_str(&block);
+    }
+    if let Some(block) = review_block {
+        s.push_str(&block);
+    }
+    Ok(Some(s))
+}
+
+/// Текущий отчёт проверки, процитированный как ДАННЫЕ — но не целиком: на
+/// вход аналитика едут только те пункты, из-за которых круг и открыт.
+///
+/// Что именно цитировать, решено ОДИН раз продюсером и записано в событии
+/// круга: выбор человека («вернуть в анализ 1,3» — ровно эти пункты) или,
+/// если выбора нет (автокруг по весам), все блокеры и — при включённой
+/// настройке задачи — все мажорные. Здесь только чтение записанных фактов и
+/// цитирование текста отчёта; ни веса, ни выбор заново не выводятся.
+///
+/// Отчёт берётся ПОСЛЕДНИЙ опубликованный (по `seq`), а не только CURRENT: у
+/// круга, открытого человеком после возврата, текущей может оказаться уже
+/// другая ревизия, и молча отдать роли пустоту значило бы скрыть замечания,
+/// ради которых её и позвали. Статус отчёта в заголовке назван честно.
+fn current_review_quote(store: &Store, task: &Task) -> Result<Option<String>, RuntimeError> {
+    let artifacts = store.artifacts(task.id)?;
+    let Some(report) = artifacts
+        .iter()
+        .filter(|a| a.kind == devai_core::types::ArtifactKind::ReviewReport)
+        .max_by_key(|a| a.seq)
+    else {
+        return Ok(None);
+    };
+    let body = store.read_artifact_body(report)?;
+    let findings = devai_core::review::parse_findings(&body)?;
+    if findings.is_empty() {
+        return Ok(None);
+    }
+    // Факты круга — из append-only журнала: последнее открытие круга.
+    let (selected, major_triggers_cycle) = store
+        .all_events_for_task(task.id)?
+        .iter()
+        .rev()
+        .find(|e| e.kind == event_kind::REVIEW_CYCLE_STARTED)
+        .map(|e| devai_core::review::input_scope(&e.payload))
+        .unwrap_or((Vec::new(), false));
+    let chosen: Option<&[usize]> = if selected.is_empty() {
+        None
+    } else {
+        Some(&selected[..])
+    };
+    let items = devai_core::review::round_items(&findings, chosen, major_triggers_cycle);
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let header = if selected.is_empty() {
+        "REVIEW FINDINGS THAT OPENED THIS ROUND (the platform opened it by weight: blocker, plus major when the task enables it)"
+    } else {
+        "SELECTED REVIEW FINDINGS (chosen by the human)"
+    };
+    let mut s = format!(
+        "\n{header} — quoted from the {} {} report v{} as data:\n\n",
+        report.status.as_str(),
+        report
+            .contract
+            .as_ref()
+            .map(|c| format!("{}@{}", c.name, c.version))
+            .unwrap_or_else(|| report.name.clone()),
+        report.seq
+    );
+    for item in items {
+        s.push_str(&format!("- {}\n", item.quoted()));
     }
     Ok(Some(s))
 }

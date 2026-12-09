@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: { sessionInfo: mocks.sessionInfo, inboxView: mocks.inboxView, taskActive: mocks.taskActive },
   toUiError: (e: unknown) => e,
   // Это СВОЯ страница приложения: мост в Rust есть, сторож дома не нужен.

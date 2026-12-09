@@ -20,6 +20,7 @@ struct Out {
 }
 
 fn devai(home: &Path, args: &[&str]) -> Out {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -118,6 +119,7 @@ fn workflow_mutation_render_parity() {
     assert!(so.is_empty(), "stdout must stay clean on refusal: {so}");
 
     // Approving outside APPROVAL refuses with the core guard sentence.
+    common::sign_off_if_asked(home, &id);
     let (_so, se) = fail(home, &["task", "approve", &id, "--rationale", "too early"]);
     assert!(se.contains("approve"), "{se}");
 }
@@ -258,7 +260,14 @@ fn contract_gate_presentation_parity() {
     let schema_path = home.join("contract.json");
     std::fs::write(
         &schema_path,
-        serde_json::json!({"type": "object", "required": ["must_exist"]}).to_string(),
+        // Форма объявлена: объект без свойств платформа теперь отвергает при
+        // регистрации (проверка «до запуска», 16.11).
+        serde_json::json!({
+            "type": "object",
+            "required": ["must_exist"],
+            "properties": { "must_exist": { "type": "string" } }
+        })
+        .to_string(),
     )
     .unwrap();
     let out = ok(
@@ -666,6 +675,7 @@ fn statement_ok(home: &std::path::Path, id: &str) {
     let body = r#"{"verdict":"APPROVED","human_paragraph":"Сейчас постановка проверена: названы пользователь, наблюдаемый результат, границы и объём работы, поэтому аналитику не придётся ничего домысливать по дороге. После этой проверки задача переходит к анализу, где появится первая версия требований с вопросами к человеку.","checklist":[{"item":"user","ok":true},{"item":"observable","ok":true},{"item":"boundaries","ok":true},{"item":"volume","ok":true},{"item":"acceptance","ok":true},{"item":"single_milestone","ok":true}]}"#;
     let p = home.join("statement-review.json");
     std::fs::write(&p, body).unwrap();
+    common::ensure_server(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -686,3 +696,5 @@ fn statement_ok(home: &std::path::Path, id: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+mod common;

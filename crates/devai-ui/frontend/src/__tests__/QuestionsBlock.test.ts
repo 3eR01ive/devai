@@ -28,19 +28,50 @@ const ev = (payload: unknown): WorkflowEvent => ({
 });
 
 describe("QuestionsBlock", () => {
-  it("вопрос возврата ревью: два хода, каждый — слово человека", async () => {
+  it("гейт круга: выбор пунктов и две двери — в анализ или на подпись", async () => {
+    const findings = [
+      { sev: "blocker", ref: "REQ-1", text: "противоречие в признаке" },
+      { sev: "major", ref: "REQ-2", text: "не записано правило" },
+      { sev: "blocker", ref: "REQ-3", text: "приёмка не обеспечена" },
+    ];
     const w = mount(QuestionsBlock, {
-      props: { questions: [q()], events: [ev({ question_id: "q1", gate: "review-return" })] },
+      props: {
+        questions: [q({ options: ["вернуть в анализ", "на подпись"], context: "gate=review-cycle blockers=2" })],
+        events: [ev({ question_id: "q1", gate: "review-cycle" })],
+        findings,
+      },
     });
-    expect(w.find(".atext").text()).toContain("продолжаем круг или стоим");
-    const [go, stop] = w.findAll(".a");
-    expect(go.text()).toBe("Продолжить круг");
-    expect(stop.text()).toBe("Остановить");
 
-    await go.trigger("click");
-    expect(w.emitted("answer")![0]).toEqual([expect.objectContaining({ id: "q1" }), "продолжить"]);
-    await stop.trigger("click");
-    expect(w.emitted("answer")![1][1]).toBe("остановить");
+    // Все пункты видны, блокеры отмечены по умолчанию.
+    const boxes = w.findAll(".acycle-item input");
+    expect(boxes.length).toBe(3);
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true);
+    expect((boxes[1].element as HTMLInputElement).checked).toBe(false);
+    expect((boxes[2].element as HTMLInputElement).checked).toBe(true);
+
+    const [toAnalysis, toSign] = w.findAll(".a");
+    expect(toAnalysis.text()).toContain("вернуть в анализ");
+    expect(toSign.text()).toBe("на подпись");
+
+    // Блокеры (1 и 3) отмечены сразу; отмечаем мажорный — в ответ идут 1,2,3.
+    await boxes[1].setValue(true);
+    await toAnalysis.trigger("click");
+    expect(w.emitted("answer")![0][1]).toBe("вернуть в анализ 1,2,3");
+
+    await toSign.trigger("click");
+    expect(w.emitted("answer")![1][1]).toBe("на подпись");
+  });
+
+  it("гейт круга: три пункта не отмечены — в анализ уйдёт весь список", async () => {
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [q({ options: ["вернуть в анализ", "на подпись"] })],
+        events: [],
+        findings: [{ sev: "minor", ref: "REQ-9", text: "формулировка" }],
+      },
+    });
+    await w.findAll(".a")[0].trigger("click");
+    expect(w.emitted("answer")![0][1]).toBe("вернуть в анализ все");
   });
 
   it("обычный вопрос: свободный ответ, пустой не отправляется", async () => {
@@ -142,5 +173,67 @@ describe("QuestionsBlock", () => {
     expect((w.emitted("answer")![0] as [unknown, string])[1]).toBe("продолжить");
     await buttons[1].trigger("click");
     expect((w.emitted("answer")![1] as [unknown, string])[1]).toBe("остановить");
+  });
+
+  it("вопрос гейта не подменяется вопросами постановки", () => {
+    // Прецедент 16.11: прогон упал на форме ответа, платформа задала вопрос
+    // «чинить источник формы», а карточка показала три вопроса ПОСТАНОВКИ —
+    // человек ответил бы не на то.
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [
+          {
+            id: "q-gate", task_id: "t", execution_id: null,
+            text: "роль 3 раза подряд не смогла отдать ответ нужной формы — что делать",
+            context: "gate=response-form-loop role=implementation-agent attempts=3",
+            options: [], blocking: true, status: "OPEN", answer: null,
+            answered_by: null, answered_at: null, created_at: "2026-11-16T15:13:18Z",
+          } as any,
+        ],
+        events: [],
+        busy: null,
+        protocol: {
+          verdict: "APPROVED",
+          human_paragraph: "постановка принята",
+          checklist: [],
+          questions: ["консоль входит в объём вехи?", "что с телефоном?", "терминал отдельно?"],
+        } as any,
+      },
+    });
+    const text = w.text();
+    expect(text).toContain("ответ нужной формы");
+    expect(text).not.toContain("консоль входит в объём вехи?");
+    // и ответ на него — свободный, а не «ответ на каждый вопрос протокола»
+    expect(w.findAll("textarea").length).toBe(0);
+    expect(w.findAll("input").length).toBe(1);
+  });
+
+  it("вопрос с объявленными вариантами отвечается выбором, а не текстом", () => {
+    // Прецедент 16.11 (бюджет): платформа хранит варианты ответа, карточка
+    // давала свободное поле — человек писал своё, получал «выбери из
+    // сохранённых», а сами варианты были видны только в тексте ошибки.
+    const w = mount(QuestionsBlock, {
+      props: {
+        questions: [
+          {
+            id: "q-budget", task_id: "t", execution_id: null,
+            text: "бюджет задачи исчерпан: 61887057 из 90000000",
+            context: "gate=usage-budget role=implementation-agent spent=61887057 limit=90000000",
+            options: ["поднять до 151887057", "остановиться"],
+            blocking: true, status: "OPEN", answer: null,
+            answered_by: null, answered_at: null, created_at: "2026-11-16T16:19:00Z",
+          } as any,
+        ],
+        events: [],
+        busy: null,
+        protocol: null,
+      },
+    });
+    const buttons = w.findAll("button").map((b) => b.text());
+    expect(buttons).toContain("поднять до 151887057");
+    expect(buttons).toContain("остановиться");
+    // свободного поля нет: ответ ровно из словаря платформы
+    expect(w.findAll("input").length).toBe(0);
+    expect(w.findAll("textarea").length).toBe(0);
   });
 });

@@ -25,6 +25,7 @@ use devai_store::Store;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -74,30 +75,48 @@ fn orphaned() -> Orphan {
     let task = t["id"].as_str().unwrap().to_string();
     devai(h, &["task", "start", &task]);
     statement_ok(h, &task);
-    devai(
-        h,
-        &[
-            "exec",
-            "start",
-            &task,
-            "--role",
-            "requirements-analyst",
-            "--agent",
-            "mock",
-        ],
-    );
-    let rows = devai_json(h, &["exec", "list"]);
-    let exec = rows
-        .as_array()
+    // REQ-SRV-01: an execution opened THROUGH THE SERVER is owned by the live
+    // server, and that is the point of the split — the owner does not die with
+    // the caller's terminal. The DEAD-owner triage still has to be proved, so
+    // this row is written straight through the store with the pid of a process
+    // that has provably exited (a reaped child), which is exactly what a
+    // crashed server would leave behind.
+    let mut child = Command::new("true")
+        .spawn()
+        .expect("a short-lived child starts");
+    let dead_pid = child.id();
+    child.wait().expect("the child is reaped");
+    let exec_id = new_id();
+    Store::open(h)
         .unwrap()
-        .iter()
-        .find(|r| {
-            r["task_id"].as_str() == Some(task.as_str()) && r["status"].as_str() == Some("RUNNING")
+        .start_execution(&RoleExecution {
+            id: exec_id,
+            task_id: uuid::Uuid::parse_str(&task).unwrap(),
+            role_slug: "requirements-analyst".into(),
+            role_version: 1,
+            agent_name: Some("mock".into()),
+            status: ExecutionStatus::Running,
+            inputs: vec![],
+            summary: None,
+            error: None,
+            started_at: chrono::Utc::now(),
+            finished_at: None,
+            workspace_revision: None,
+            attempt: 1,
+            parent_execution: None,
+            failure_class: None,
+            owner_pid: Some(dead_pid as i64),
+            owner_host: devai_runtime::liveness::current_host(),
+            owner_process_start: None,
+            bundle: None,
+            run_id: None,
         })
-        .and_then(|r| r["id"].as_str())
-        .unwrap_or_else(|| panic!("no RUNNING row for {task}: {rows}"))
-        .to_string();
-    Orphan { home, task, exec }
+        .unwrap();
+    Orphan {
+        home,
+        task,
+        exec: exec_id.to_string(),
+    }
 }
 
 /// A RUNNING row written straight through the store WITHOUT owner columns (the
@@ -264,6 +283,7 @@ fn statement_ok(home: &std::path::Path, id: &str) {
     let body = r#"{"verdict":"APPROVED","human_paragraph":"Сейчас постановка проверена: названы пользователь, наблюдаемый результат, границы и объём работы, поэтому аналитику не придётся ничего домысливать по дороге. После этой проверки задача переходит к анализу, где появится первая версия требований с вопросами к человеку.","checklist":[{"item":"user","ok":true},{"item":"observable","ok":true},{"item":"boundaries","ok":true},{"item":"volume","ok":true},{"item":"acceptance","ok":true},{"item":"single_milestone","ok":true}]}"#;
     let p = home.join("statement-review.json");
     std::fs::write(&p, body).unwrap();
+    common::ensure_server(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -284,3 +304,5 @@ fn statement_ok(home: &std::path::Path, id: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+mod common;

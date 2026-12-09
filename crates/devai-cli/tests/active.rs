@@ -26,6 +26,7 @@ use devai_store::Store;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -87,6 +88,7 @@ fn task_active_lifecycle_through_the_real_binary() {
         !list_help.contains("--active"),
         "`exec list` keeps no --active flag:\n{list_help}"
     );
+    common::ensure_server(home.path());
     let rejected = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(h)
@@ -132,6 +134,16 @@ fn task_active_lifecycle_through_the_real_binary() {
         ],
     );
     devai(h, &["task", "review", &id_b, "--verdict", "approved"]);
+    // Ревью больше не уводит в подпись само: гейт круга спрашивает человека,
+    // и только его «на подпись» открывает гейт подписи.
+    let q = devai_json(h, &["question", "list", &id_b]);
+    let qid = q
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["status"] == "OPEN"))
+        .and_then(|x| x["id"].as_str())
+        .expect("the review gate asks the human")
+        .to_string();
+    devai(h, &["question", "answer", &qid, "--text", "на подпись"]);
     devai(h, &["task", "approve", &id_b]); // → IMPLEMENTATION
 
     // REQ-ACT-01: one command, RUNNING rows across ALL tasks, no caller
@@ -221,15 +233,17 @@ fn task_active_lifecycle_through_the_real_binary() {
         !v.contains("Alpha active") && !v.contains("Beta active"),
         "no titles in the rows:\n{v}"
     );
-    // REQ-SW-04 / OQ-5 (ratified): both rows were opened by `devai exec
-    // start` CLI processes that have already exited — the owner is provably
-    // DEAD, so the shipped orphan detect marks BOTH rows `stale?` (the
-    // additive rule: terminal task OR dead owner). The terminal-task mark
-    // below must keep working unchanged.
+    // REQ-SRV-01/REQ-SW-04: an execution row opened THROUGH THE SERVER is
+    // owned by the SERVER process, and the server is the thing that keeps
+    // running when the console exits (that is the whole point of the split).
+    // So the rows are NOT orphans here: no `stale?` is printed, because the
+    // recorded owner is alive. The dead-owner triage itself is proved below
+    // with rows written straight through the store (line ~444), which is the
+    // only way to fake a dead owner now.
     assert_eq!(
         v.matches("stale?").count(),
-        2,
-        "dead-owner orphan rows are marked:\n{v}"
+        0,
+        "a row owned by the live server is not an orphan:\n{v}"
     );
     // REQ-ACT-06 AC2: the row's task id is sufficient to drill down.
     let p = devai(h, &["task", "progress", &display_b]);
@@ -277,17 +291,25 @@ fn task_active_lifecycle_through_the_real_binary() {
             row["state"], state,
             "stage comes from the live TaskState: {row}"
         );
-        // OQ-5 (ratified): the two stale signals stay separately named —
-        // the task is live, so `stale` here comes from the NEW cause only.
+        // OQ-5 (ratified): the two stale signals stay separately named. A row
+        // opened THROUGH THE SERVER is owned by the live server (REQ-SRV-01),
+        // so neither signal fires here — the task is live and its owner is
+        // alive. The dead-owner triage is exercised further down with a row
+        // written straight through the store.
         assert_eq!(
             row["stale"],
-            serde_json::Value::Bool(true),
-            "a CLI-opened RUNNING row reads stale by its dead owner: {row}"
+            serde_json::Value::Bool(false),
+            "a server-owned RUNNING row is not stale: {row}"
         );
         assert_eq!(
             row["stale_dead_owner"],
-            serde_json::Value::Bool(true),
-            "the dead-owner signal is named: {row}"
+            serde_json::Value::Bool(false),
+            "the dead-owner signal does not fire for a live owner: {row}"
+        );
+        assert_eq!(
+            row["owner_liveness"].as_str(),
+            Some("alive"),
+            "the row's owner is the live server: {row}"
         );
         assert_eq!(
             row["stale_terminal_task"],
@@ -295,8 +317,12 @@ fn task_active_lifecycle_through_the_real_binary() {
             "the task itself is not terminal: {row}"
         );
         assert_eq!(
-            row["owner_liveness"], "dead",
-            "liveness is the stored snapshot answer: {row}"
+            row["owner_liveness"], "alive",
+            "the owner recorded by the platform is the running server: {row}"
+        );
+        assert_eq!(
+            row["liveness_line"], "процесс жив",
+            "the platform's own sentence for a live owner: {row}"
         );
         assert!(
             row["owner_pid"].is_i64(),
@@ -518,6 +544,18 @@ fn help_snapshots_have_no_drift() {
         "task help snapshot must list `active`"
     );
 
+    let demon_help = devai(h, &["demon", "--help"]);
+    let stored = read_snapshot(demon_snapshot_path());
+    assert_eq!(
+        stored.trim_end(),
+        demon_help.trim_end(),
+        "help_demon snapshot drifted from `devai demon --help`"
+    );
+    assert!(
+        stored.contains("demon.sock"),
+        "the demon help names the local IPC door the platform's clients use"
+    );
+
     let exec_help = devai(h, &["exec", "--help"]);
     let stored = read_snapshot(exec_snapshot_path());
     assert_eq!(
@@ -545,6 +583,11 @@ fn update_help_snapshots() {
         devai(home.path(), &["exec", "--help"]),
     )
     .expect("write exec snapshot");
+    std::fs::write(
+        demon_snapshot_path(),
+        devai(home.path(), &["demon", "--help"]),
+    )
+    .expect("write demon snapshot");
 }
 
 fn read_snapshot(path: std::path::PathBuf) -> String {
@@ -559,6 +602,10 @@ fn exec_snapshot_path() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-snapshot/help_exec.txt")
 }
 
+fn demon_snapshot_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-snapshot/help_demon.txt")
+}
+
 /// Process v4: a fresh task stops on the statement checker. The checker's
 /// verdict is a published artifact — the same command a role's reply takes —
 /// so every CLI fixture walks the real edge instead of a test hook.
@@ -566,6 +613,7 @@ fn statement_ok(home: &std::path::Path, id: &str) {
     let body = r#"{"verdict":"APPROVED","human_paragraph":"Сейчас постановка проверена: названы пользователь, наблюдаемый результат, границы и объём работы, поэтому аналитику не придётся ничего домысливать по дороге. После этой проверки задача переходит к анализу, где появится первая версия требований с вопросами к человеку.","checklist":[{"item":"user","ok":true},{"item":"observable","ok":true},{"item":"boundaries","ok":true},{"item":"volume","ok":true},{"item":"acceptance","ok":true},{"item":"single_milestone","ok":true}]}"#;
     let p = home.join("statement-review.json");
     std::fs::write(&p, body).unwrap();
+    common::ensure_server(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -586,3 +634,5 @@ fn statement_ok(home: &std::path::Path, id: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+mod common;

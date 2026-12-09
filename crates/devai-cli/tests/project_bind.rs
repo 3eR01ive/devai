@@ -16,6 +16,7 @@ use tempfile::TempDir;
 /// input the ratified default mechanism resolves against, so every call
 /// here names it deliberately (`home` stays the store dir, not the cwd).
 fn devai(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -47,6 +48,7 @@ fn devai_json(home: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 fn devai_fail(home: &Path, cwd: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -361,3 +363,5 @@ fn backfill_project_binds_open_history_only_and_is_idempotent() {
     );
     assert!(err.contains("project `no-such` not found"), "{err}");
 }
+
+mod common;

@@ -27,13 +27,15 @@ const mocks = vi.hoisted(() => ({
   taskReturn: vi.fn(async () => ({})),
   taskMerge: vi.fn(async () => ({ branch: "", commit: "", text: "" })),
   execCancel: vi.fn(async () => ({})),
+  execContinue: vi.fn(async () => ({ line: "started" })),
 }));
 
 vi.mock("vue-router", () => ({
   useRoute: () => ({ params: { id: "01a1b851-0000-7000-8000-000000000001" } }),
   useRouter: () => ({ push: vi.fn() }),
 }));
-vi.mock("../api", () => ({ api: mocks, toUiError: (e: any) => ({ message: e?.message ?? String(e) }) }));
+vi.mock("../api", () => ({
+  isRpcTransport: () => false, api: mocks, toUiError: (e: any) => ({ message: e?.message ?? String(e) }) }));
 
 import ProtoTask from "../proto/ProtoTask.vue";
 
@@ -167,6 +169,29 @@ describe("упавший прогон виден", () => {
     expect(w.find(".p-failchip").text()).toBe("остановлен");
   });
 
+  it("у упавшего прогона есть «продолжить»: тот же разговор, а не новый заход", async () => {
+    const w = mount(ProtoTask, { global: { stubs: { RouterLink: { template: "<a><slot /></a>" } } } });
+    await flushPromises();
+    await flushPromises();
+
+    const step = w.findAll(".p-vstep")[4];
+    if (!step.classes().includes("open")) await step.find(".p-vhead").trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const cont = w.find(".p-act.cont");
+    expect(cont.exists()).toBe(true);
+    expect(cont.text()).toContain("продолжить");
+    // «продолжить» и «запустить» — разные действия: на упавшем шаге нет
+    // кнопки нового захода, есть только дверь в тот же разговор.
+    // «запустить» (новый заход) на упавшем шаге нет — только дверь в тот же разговор
+    expect(step.text()).not.toContain("запустить");
+
+    await cont.trigger("click");
+    await flushPromises();
+    expect(mocks.execContinue).toHaveBeenCalledWith(failedExec.id);
+  });
+
   it("стоящее дело помечает СВОЮ стадию, а не все подряд", async () => {
     // Прецедент: задача в BLOCKED, все пройденные узлы зелёные — и не видно,
     // где именно она стоит. Метка «сейчас» должна стоять на стадии возврата.
@@ -182,5 +207,64 @@ describe("упавший прогон виден", () => {
     expect(marked).toHaveLength(1);
     expect(marked[0].text()).toContain("реализация");
     expect(marked[0].find(".p-nowchip").text()).toBe("стоит здесь");
+  });
+
+  it("вкладка «отказ» показывает строку СВОЕГО прогона, а не чужого шага", async () => {
+    // Прецедент 16.11: в отказе реализации был виден вердикт аудитора
+    // («RETURN (evaluation FAIL…)») — строка прогона хранилась одна на карточку.
+    const implExec = { ...failedExec, role_slug: "implementation-agent" };
+    const qaExec = {
+      id: "01a1e500-0000-7000-8000-00000000000a", role_slug: "quality-auditor",
+      role_version: 18, status: "COMPLETED", attempt: 1,
+      started_at: "2026-11-16T17:00:00Z", finished_at: "2026-11-16T17:10:00Z",
+    };
+    mocks.taskProgress.mockResolvedValue({
+      ...progress,
+      graph: {
+        ...progress.graph,
+        nodes: [
+          { ...progress.graph.nodes[0], executions: [implExec] },
+          { state: "QA", kind: "role", role_slug: "quality-auditor", role_version: 18,
+            executions: [qaExec], artifacts: [] },
+        ],
+      },
+    });
+    mocks.execGet.mockImplementation(async (execId: string) =>
+      execId === implExec.id
+        ? {
+            ...row,
+            role_slug: "implementation-agent",
+            error: "$.requirement_coverage[0]: expected object, got string",
+          }
+        : {
+            id: qaExec.id, task_id: task.id, role_slug: "quality-auditor", role_version: 18,
+            status: "COMPLETED", summary: null, failure_class: null, attempt: 1,
+            error: null, started_at: qaExec.started_at, finished_at: qaExec.finished_at,
+          });
+
+    const w = mount(ProtoTask, { global: { stubs: { RouterLink: { template: "<a><slot /></a>" } } } });
+    await flushPromises();
+    await flushPromises();
+
+    // открываем ОБА шага, чтобы строки обоих прогонов успели прочитаться
+    const steps = w.findAll(".p-vstep");
+    for (const idx of [4, 5]) {
+      const st = steps[idx];
+      if (!st.classes().includes("open")) await st.find(".p-vhead").trigger("click");
+      await flushPromises();
+    }
+    const st = w.findAll(".p-vstep")[4];
+    if (!st.classes().includes("open")) await st.find(".p-vhead").trigger("click");
+    await flushPromises();
+
+    const failTab = w.findAll(".p-tab").find((b) => b.text() === "отказ");
+    if (failTab) await failTab.trigger("click");
+    await flushPromises();
+
+    const rf = w.find(".rf-t");
+    expect(rf.exists()).toBe(true);
+    expect(rf.text()).toContain("requirement_coverage");
+    expect(rf.text()).not.toContain("RETURN");
+    expect(w.find(".rf-h b").text()).toBe("implementation-agent");
   });
 });

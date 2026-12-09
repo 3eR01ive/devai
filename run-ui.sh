@@ -86,9 +86,10 @@ else
     fi
 fi
 
-# 5) UI. WEBKIT_DISABLE_COMPOSITING_MODE=1 — известный обход на webkit>=2.46
-#    (без него окно мигает/пустое на части конфигураций).
+# 5) UI. БЕЗ WEBKIT_DISABLE_COMPOSITING_MODE: на этом webkit он даёт не «обход»,
+#    а ПУСТОЕ белое окно (проверено: с ним — белое полотно, без него — страница
+#    рисуется). Переменную можно вернуть через окружение, если понадобится.
 echo "run-ui.sh: запускаю UI (дом $HOME_DIR, $PROFILE)"
 # НЕ exec: оболочка должна дожить до закрытия окна, чтобы trap погасил vite
 # (иначе фронт-сервер остаётся сиротой до следующего запуска).
-env WEBKIT_DISABLE_COMPOSITING_MODE=1 DEVAI_HOME="$HOME_DIR" "$BIN"
+env DEVAI_HOME="$HOME_DIR" "$BIN"

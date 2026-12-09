@@ -60,6 +60,21 @@ fn require_state(
     }
 }
 
+/// The states a token-budget stop may park the task FROM: every state except
+/// the hold that is ALREADY WAITING FOR AN ANSWER (a second question would
+/// stack on the first) and the finished ones. A stop REMEMBERS its stage, so a
+/// task a human stopped (BLOCKED/PAUSED) can be stopped again by an exhausted
+/// capacity and the «поднять до N» answer still returns it to that very hold.
+/// Built from the closed state list, so a state added to the workflow is
+/// covered without touching the caller.
+fn parkable_states() -> Vec<TaskState> {
+    TaskState::ALL
+        .iter()
+        .copied()
+        .filter(|state| *state != TaskState::WaitingForInput && !state.is_terminal())
+        .collect()
+}
+
 /// The edges the platform CODE can walk — `(from, condition)` pairs, WITHOUT
 /// targets: the target is the declaration's business (REQ-AR-09). This table
 /// is the code's half of the contract, and `Process::validate` refuses a
@@ -74,7 +89,6 @@ pub fn emitted_edges() -> &'static [(TaskState, &'static str)] {
         (TaskState::Implementation, process_condition::SPEC_PUBLISHED),
         (TaskState::Qa, process_condition::SPEC_PUBLISHED),
         (TaskState::Rework, process_condition::SPEC_PUBLISHED),
-        (TaskState::Review, process_condition::REVIEW_FINISHED),
         (TaskState::Review, process_condition::REVIEW_REJECTED),
         (TaskState::Approval, process_condition::HUMAN_APPROVED),
         (TaskState::Approval, process_condition::HUMAN_REJECTED),
@@ -89,6 +103,16 @@ pub fn emitted_edges() -> &'static [(TaskState, &'static str)] {
         (TaskState::Qa, process_condition::HUMAN_ACCEPTED),
         (TaskState::Qa, process_condition::HUMAN_RETURNED),
         (TaskState::WaitingForInput, process_condition::HUMAN_RESUMED),
+        // Дверь ответа человека на гейт круга «анализ ↔ проверка»: ответ
+        // «вернуть в анализ …» идёт в АНАЛИЗ, «на подпись» — в ПОДПИСЬ.
+        (
+            TaskState::WaitingForInput,
+            process_condition::REWIND_TO_ANALYSIS,
+        ),
+        (
+            TaskState::WaitingForInput,
+            process_condition::REWIND_TO_APPROVAL,
+        ),
         (TaskState::Paused, process_condition::HUMAN_RESUMED),
         (TaskState::Blocked, process_condition::HUMAN_RESUMED),
         (TaskState::Failed, process_condition::HUMAN_RESUMED),
@@ -514,6 +538,200 @@ pub fn requirements_published(
     Ok(m)
 }
 
+/// Гейт круга «анализ ↔ проверка» — имя в событиях и в вопросах. Строка
+/// машинная: по ней (и по двум объявленным вариантам ответа) окно узнаёт этот
+/// вопрос, а путь ответа выбирает СВОЮ команду, а не читает текст.
+pub const GATE_REVIEW_CYCLE: &str = "review-cycle";
+
+/// Актор ПЛАТФОРМЕННЫХ перемещений: круг по весу замечаний двигает платформа —
+/// ни роль (она лишь пишет замечания), ни человек (его очередь наступает,
+/// только когда блокеров нет).
+pub const PLATFORM_ACTOR: &str = "platform";
+
+/// Проверка закончилась: вердикт записывается фактом, а дальнейшее решает
+/// ВЕС замечаний, не вердикт.
+///
+/// — есть блокер (или мажор при включённой настройке): платформа САМА
+///   открывает следующий круг — задача уходит в ANALYSIS, аналитик
+///   запускается тем же ходом движка; человек не спрашивается;
+/// — блокеров нет: задача ждёт человека и получает РОВНО ОДИН блокирующий
+///   вопрос с двумя вариантами («вернуть в анализ …» / «на подпись»).
+///
+/// В APPROVAL не ведёт ни один вердикт: туда попадают только ответом
+/// человека. Вопрос и парковка (или переход и его событие) лежат в ОДНОЙ
+/// мутации — припаркованное дело всегда отвечаемо.
+#[allow(clippy::too_many_arguments)]
+pub fn review_finished(
+    process: &Process,
+    task: &Task,
+    verdict: Verdict,
+    summary: Option<&str>,
+    findings: &[crate::review::Finding],
+    major_triggers_cycle: bool,
+    round: u32,
+    question_id: Id,
+    actor: &str,
+    now: Timestamp,
+) -> CoreResult<Mutation> {
+    require_state(
+        task,
+        &[TaskState::Review],
+        "record-review",
+        CoreError::hint("an independent review applies only in REVIEW"),
+    )?;
+    let counts = crate::review::Counts::of(findings);
+    let recorded = EventDraft {
+        kind: event_kind::REVIEW_RECORDED,
+        actor: actor.to_string(),
+        payload: json!({ (json_field::VERDICT): verdict.as_str(), (json_field::SUMMARY): summary }),
+    };
+    let mut m = match crate::review::decide(findings, major_triggers_cycle) {
+        crate::review::RoundDecision::StartRound => {
+            // Причина круга — машинная строка с двумя числами: «круг N ·
+            // блокеров K». Её же читает человек в журнале.
+            let reason = format!(
+                "круг {round} · блокеров {blockers}",
+                blockers = counts.blockers
+            );
+            let facts = crate::review::RoundFacts::new(round, counts, major_triggers_cycle);
+            let mut payload = facts.payload();
+            payload[json_field::REASON] = json!(reason);
+            // Круг открывает ПЛАТФОРМА: роль только записала замечания.
+            transition(
+                process,
+                task,
+                process_condition::REVIEW_REJECTED,
+                event_kind::REVIEW_CYCLE_STARTED,
+                PLATFORM_ACTOR,
+                now,
+                payload,
+            )?
+        }
+        crate::review::RoundDecision::AskHuman => {
+            let facts = crate::review::RoundFacts::new(round, counts, major_triggers_cycle);
+            let mut m = hold(
+                process,
+                task,
+                HoldKind::Question,
+                event_kind::QUESTION_RAISED,
+                actor,
+                now,
+                {
+                    let mut p = facts.payload();
+                    p[json_field::QUESTION_ID] = json!(question_id.to_string());
+                    p[json_field::GATE] = json!(GATE_REVIEW_CYCLE);
+                    p["blocking"] = json!(true);
+                    p
+                },
+            )?;
+            // Запомненная стадия — REVIEW: ответ снимает удержание, но адрес
+            // каждого ответа свой (анализ или подпись).
+            m.task.return_state = Some(TaskState::Review);
+            m.questions.push(QuestionDraft {
+                id: question_id,
+                text: format!(
+                    "Что случилось: проверка закончила круг — в отчёте замечаний {findings}, \
+                     блокирующих {blockers}.\n\
+                     Почему спрашиваю: вердикт проверки сам задачу дальше не двигает; что делать \
+                     с замечаниями — решаете вы.\n\
+                     Что сделать: ответьте `{back} 1,3` — аналитик возьмёт в работу ТОЛЬКО эти \
+                     пункты (номера — из отчёта, с 1); `{back} {all}` — все замечания отчёта; \
+                     `{sign}` — требования уходят на подпись, реализация начнётся после неё.",
+                    findings = counts.findings,
+                    blockers = counts.blockers,
+                    back = review_cycle_answer::BACK_TO_ANALYSIS,
+                    all = review_cycle_answer::ALL_ITEMS,
+                    sign = review_cycle_answer::SIGN_OFF,
+                ),
+                context: Some(format!(
+                    "gate={GATE_REVIEW_CYCLE} round={round} findings={} blockers={} majors={}",
+                    counts.findings, counts.blockers, counts.majors
+                )),
+                options: review_cycle_answer::ALL
+                    .iter()
+                    .map(|option| (*option).to_string())
+                    .collect(),
+                blocking: true,
+            });
+            m
+        }
+    };
+    m.events.insert(0, recorded);
+    Ok(m)
+}
+
+/// Ответ человека на гейт круга: «вернуть в анализ …» (номера пунктов отчёта)
+/// или «на подпись». Обе двери — человеческий акт; вердикт проверки ни одну
+/// из них не открывает.
+///
+/// «Вернуть в анализ» уводит задачу в ANALYSIS вместе с выбором: выбранные
+/// номера едут в событии круга, и следующий прогон аналитика получает ровно
+/// их. «На подпись» ведёт в APPROVAL — тот самый человеческий акт.
+pub fn answer_review_cycle(
+    process: &Process,
+    task: &Task,
+    question_id: Id,
+    facts: &crate::review::RoundFacts,
+    answer: &review_cycle_answer::Answer,
+    actor: &str,
+    now: Timestamp,
+) -> CoreResult<Mutation> {
+    require_state(
+        task,
+        &[TaskState::WaitingForInput],
+        "answer-review-cycle",
+        CoreError::hint("the task is not waiting for the review-cycle answer"),
+    )?;
+    if task.return_state != Some(TaskState::Review) {
+        return Err(CoreError::guard(format!(
+            "this question did not come from a finished review (remembered stage: {}) — it is not the review-cycle gate",
+            task.return_state
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "none".into())
+        )));
+    }
+    match answer {
+        review_cycle_answer::Answer::SignOff => transition(
+            process,
+            task,
+            process_condition::REWIND_TO_APPROVAL,
+            event_kind::REVIEW_SIGNED_OFF,
+            actor,
+            now,
+            json!({
+                (json_field::QUESTION_ID): question_id.to_string(),
+                (json_field::ROUND): facts.round,
+            }),
+        ),
+        review_cycle_answer::Answer::BackToAnalysis(numbers) => {
+            let facts = facts.clone().with_selection(numbers.clone());
+            let mut payload = facts.payload();
+            payload[json_field::REASON] = json!(format!(
+                "{word} {list}",
+                word = review_cycle_answer::BACK_TO_ANALYSIS,
+                list = numbers
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            payload[json_field::QUESTION_ID] = json!(question_id.to_string());
+            transition(
+                process,
+                task,
+                process_condition::REWIND_TO_ANALYSIS,
+                event_kind::REVIEW_CYCLE_STARTED,
+                actor,
+                now,
+                payload,
+            )
+        }
+    }
+}
+
+/// Запись вердикта проверки как ФАКТА перехода. Движок её больше не зовёт для
+/// решения «куда дальше» (в подпись ведёт только человек), но примитив остаётся
+/// объявленным путём: тесты и внешние двери записывают вердикт через него.
 pub fn review_recorded(
     process: &Process,
     task: &Task,
@@ -528,12 +746,10 @@ pub fn review_recorded(
         "record-review",
         CoreError::hint("an independent review applies only in REVIEW"),
     )?;
-    // The verdict names the declared edge: a go verdict finishes the review,
-    // anything else is a rejection — «куда» is the declaration's answer.
-    let condition = match verdict {
-        Verdict::Approved => process_condition::REVIEW_FINISHED,
-        _ => process_condition::REVIEW_REJECTED,
-    };
+    // Вердикт — ФАКТ проверки, а не дверь в подпись: любое слово проверяющего
+    // оставляет дело в цикле (условие `review_rejected`). В подпись ведёт
+    // только акт человека, поэтому `review_finished` объявляется отдельно.
+    let condition = process_condition::REVIEW_REJECTED;
     transition(
         process,
         task,
@@ -542,6 +758,32 @@ pub fn review_recorded(
         actor,
         now,
         json!({ (json_field::VERDICT): verdict.as_str(), (json_field::SUMMARY): summary }),
+    )
+}
+
+/// Человек отправил проверенную спеку на подпись — АКТ, а не вердикт.
+/// Вердикт проверки сам никуда не ведёт (он факт журнала), поэтому дверь в
+/// APPROVAL объявлена отдельным человеческим условием `rewind_to_approval`.
+pub fn review_signed_off(
+    process: &Process,
+    task: &Task,
+    actor: &str,
+    now: Timestamp,
+) -> CoreResult<Mutation> {
+    require_state(
+        task,
+        &[TaskState::Review],
+        "sign-off-review",
+        CoreError::hint("only a finished review can be sent to the signature gate"),
+    )?;
+    transition(
+        process,
+        task,
+        process_condition::REWIND_TO_APPROVAL,
+        event_kind::REVIEW_SIGNED_OFF,
+        actor,
+        now,
+        json!({}),
     )
 }
 
@@ -971,6 +1213,63 @@ fn require_current_quality_report(artifacts: &[Artifact]) -> CoreResult<()> {
     ))
 }
 
+/// Взять назад СВОЙ возврат на доработку (человек). Возврат вернул дело в
+/// REWORK и потушил отчёт приёмки — вернуть его было нечем: принять можно
+/// только в QA, а QA без нового прогона недостижимо. Здесь отчёт, потушенный
+/// ИМЕННО возвратом, снова становится CURRENT: он не был отменён по существу,
+/// человек передумал. Новый отчёт, опубликованный после возврата, двери не
+/// даёт — тогда возврат уже не последнее слово.
+pub fn undo_return(
+    process: &Process,
+    task: &Task,
+    artifacts: &[Artifact],
+    rationale: Option<&str>,
+    actor: &str,
+    now: Timestamp,
+) -> CoreResult<Mutation> {
+    require_state(
+        task,
+        &[TaskState::Rework],
+        "unreturn",
+        CoreError::hint("вернуть возврат можно только пока дело в REWORK"),
+    )?;
+    // Воскрешаем РОВНО ОДИН отчёт — ПОСЛЕДНИЙ опубликованный. Множество
+    // потушенных отчётов у дела обычно не одно, а хранилище держит единственный
+    // CURRENT на (задача, вид): оживить все разом — UNIQUE constraint failed
+    // (живой прецедент 16.11), оживить не тот — переписать историю.
+    let staled_one: Option<Id> = artifacts
+        .iter()
+        .filter(|a| a.kind == ArtifactKind::QualityReport && a.status == ArtifactStatus::Stale)
+        .max_by_key(|a| a.seq)
+        .map(|a| a.id);
+    let Some(newest) = staled_one else {
+        return Err(CoreError::guard(
+            "нет потушенного отчёта приёмки: возвращать нечего — дело уже ушло дальше",
+        ));
+    };
+    // Отчёт, опубликованный ПОСЛЕ возврата, значит, что работа всё же шла:
+    // воскрешать старый отчёт поверх нового — переписывать историю.
+    if artifacts
+        .iter()
+        .any(|a| a.kind == ArtifactKind::QualityReport && a.status == ArtifactStatus::Current)
+    {
+        return Err(CoreError::guard(
+            "у дела есть CURRENT-отчёт приёмки: старый возврат уже не последнее слово",
+        ));
+    }
+    let mut m = transition(
+        process,
+        task,
+        process_condition::HUMAN_UNRETURNED,
+        event_kind::TASK_UNRETURNED,
+        actor,
+        now,
+        json!({ (json_field::RATIONALE): rationale }),
+    )?;
+    m.artifact_status.push((newest, ArtifactStatus::Current));
+    Ok(m)
+}
+
 pub fn return_to_rework(
     process: &Process,
     task: &Task,
@@ -1082,13 +1381,72 @@ pub fn raise_question(
     )
 }
 
-/// The numbers of ONE token-budget stop (task 01a1b851, REQ-USG-05/06): what
-/// the task spent, the limit it hit, what the refused run would have cost and
-/// the absolute budget the human is offered. ONE value, so the question text,
-/// the refusal event, the stored decision and the operator's card cannot drift
-/// apart — and no surface re-derives a number from another.
+/// WHICH budget of the platform a token stop belongs to (REQ-USG-05/06): the
+/// run that was refused, the task's own budget, or the calendar day's. The
+/// level travels WITH the stop, so the question's words, the refusal event,
+/// the stored decision and the answer path all name the same capacity — a
+/// stop is never silently read as a task-level one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageLevel {
+    /// One run cannot pay for itself.
+    Run,
+    /// The task's own budget cannot pay for one more run.
+    Task,
+    /// The calendar day cannot pay for one more run.
+    Day,
+}
+
+impl UsageLevel {
+    /// The stored token of the level (`run`/`task`/`day`) — ONE vocabulary for
+    /// the event payload, the question context and the decision row.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => budget_level::RUN,
+            Self::Task => budget_level::TASK,
+            Self::Day => budget_level::DAY,
+        }
+    }
+
+    /// The level as the human reads it: the capacity's own name, in the
+    /// product's language («прогон» / «задача» / «сутки»).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Run => "прогон",
+            Self::Task => "задача",
+            Self::Day => "сутки",
+        }
+    }
+
+    /// The budget the level names, in the question's own wording.
+    pub fn subject(self) -> &'static str {
+        match self {
+            Self::Run => "бюджет прогона",
+            Self::Task => "бюджет задачи",
+            Self::Day => "суточный бюджет",
+        }
+    }
+
+    /// The stored token, parsed — `None` for a token the platform never wrote.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            budget_level::RUN => Some(Self::Run),
+            budget_level::TASK => Some(Self::Task),
+            budget_level::DAY => Some(Self::Day),
+            _ => None,
+        }
+    }
+}
+
+/// The numbers of ONE token-budget stop (task 01a1b851, REQ-USG-05/06): which
+/// LEVEL ran out, what was spent, the limit it hit, what the refused run would
+/// have cost and the absolute budget the human is offered. ONE value, so the
+/// question text, the refusal event, the stored decision and the operator's
+/// card cannot drift apart — and no surface re-derives a number from another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageStop {
+    /// The capacity that ran out — the raise the human answers applies to THIS
+    /// level, never to another one.
+    pub level: UsageLevel,
     pub role_slug: String,
     pub spent: u64,
     pub limit: u64,
@@ -1097,8 +1455,32 @@ pub struct UsageStop {
 }
 
 impl UsageStop {
+    /// A TASK-level stop — the level every earlier stop was. Kept as its own
+    /// constructor so existing callers state nothing they do not know; a stop
+    /// of another level uses [`UsageStop::for_level`].
     pub fn new(role_slug: &str, spent: u64, limit: u64, expected: u64, raise_to: u64) -> Self {
+        Self::for_level(
+            UsageLevel::Task,
+            role_slug,
+            spent,
+            limit,
+            expected,
+            raise_to,
+        )
+    }
+
+    /// A stop of a NAMED level: the question, the event and the decision all
+    /// carry it, so «поднять до N» raises exactly the capacity that refused.
+    pub fn for_level(
+        level: UsageLevel,
+        role_slug: &str,
+        spent: u64,
+        limit: u64,
+        expected: u64,
+        raise_to: u64,
+    ) -> Self {
         Self {
+            level,
             role_slug: role_slug.to_string(),
             spent,
             limit,
@@ -1112,7 +1494,7 @@ impl UsageStop {
     fn payload(&self) -> serde_json::Value {
         json!({
             (json_field::ROLE): self.role_slug,
-            (json_field::LEVEL): budget_level::TASK,
+            (json_field::LEVEL): self.level.as_str(),
             (json_field::SPENT): self.spent,
             (json_field::LIMIT): self.limit,
             (json_field::EXPECTED): self.expected,
@@ -1132,25 +1514,51 @@ impl UsageStop {
     }
 
     /// The ONE question the human answers: «поднять до N» or «остановиться»,
-    /// with the numbers the refusal used and what each answer will do.
+    /// with the numbers the refusal used and what each answer will do. The
+    /// capacity is NAMED by the level that ran out («прогон» / «задача» /
+    /// «сутки»), and the raise offered is the absolute limit of that very
+    /// capacity — one question per exhausted capacity, never a bare «нет
+    /// денег».
     fn question(&self, question_id: Id) -> QuestionDraft {
         let stop = &self;
-        QuestionDraft {
-            id: question_id,
-            text: format!(
-                "Что случилось: бюджет задачи по токенам исчерпан — израсходовано {spent} из \
-                 {limit}, следующий прогон роли `{role}` стоит ~{expected}. Прогон НЕ начат: \
-                 платформа остановилась до вызова модели, деньги не списаны.\n\
-                 Почему важно: продолжать вслепую — это снова узнать предел из отказа \
-                 провайдера. Платформа не поднимает бюджет сама и не меняет модель.\n\
-                 Что сделать: ответьте `{raise}` — бюджет задачи поднимется до {raise_to} \
-                 токенов (решение будет записано: кто, на сколько, почему), и задача \
-                 продолжится; или `{stop_word}` — задача останется у человека, новых прогонов \
-                 не будет.",
+        let what = match self.level {
+            UsageLevel::Run => format!(
+                "бюджет прогона по токенам исчерпан — лимит прогона {limit}, а сам прогон роли \
+                 `{role}` стоит ~{expected} токенов",
+                limit = stop.limit,
+                role = stop.role_slug,
+                expected = stop.expected,
+            ),
+            UsageLevel::Task => format!(
+                "бюджет задачи по токенам исчерпан — израсходовано {spent} из {limit}, \
+                 следующий прогон роли `{role}` стоит ~{expected}",
                 spent = stop.spent,
                 limit = stop.limit,
                 role = stop.role_slug,
                 expected = stop.expected,
+            ),
+            UsageLevel::Day => format!(
+                "суточный бюджет по токенам исчерпан — за сутки израсходовано {spent} из \
+                 {limit}, прогон роли `{role}` стоит ~{expected}",
+                spent = stop.spent,
+                limit = stop.limit,
+                role = stop.role_slug,
+                expected = stop.expected,
+            ),
+        };
+        QuestionDraft {
+            id: question_id,
+            text: format!(
+                "Что случилось: {what}. Прогон НЕ начат: платформа остановилась до вызова \
+                 модели, деньги не списаны.\n\
+                 Почему важно: продолжать вслепую — это снова узнать предел из отказа \
+                 провайдера. Платформа не поднимает ни один из бюджетов сама и не меняет \
+                 модель.\n\
+                 Что сделать: ответьте `{raise}` — {subject} поднимется до {raise_to} \
+                 токенов (решение будет записано: кто, на сколько, почему), и задача \
+                 продолжится; или `{stop_word}` — задача останется у человека, новых \
+                 прогонов не будет.",
+                subject = stop.level.subject(),
                 raise = usage_budget_answer::raise_option(stop.raise_to),
                 raise_to = stop.raise_to,
                 stop_word = usage_budget_answer::STOP,
@@ -1162,11 +1570,17 @@ impl UsageStop {
     }
 
     /// The `gate=…` line the answer path reads back — one spelling for the
-    /// producer and the reader.
+    /// producer and the reader. The LEVEL rides here too: the answer raises
+    /// the capacity the question named, not whichever one is easiest to read.
     pub fn context(&self) -> String {
         format!(
-            "gate={USAGE_BUDGET_GATE} role={} spent={} limit={} expected={} raise_to={}",
-            self.role_slug, self.spent, self.limit, self.expected, self.raise_to
+            "gate={USAGE_BUDGET_GATE} level={} role={} spent={} limit={} expected={} raise_to={}",
+            self.level.as_str(),
+            self.role_slug,
+            self.spent,
+            self.limit,
+            self.expected,
+            self.raise_to
         )
     }
 }
@@ -1182,12 +1596,18 @@ pub mod budget_level {
     pub const DAY: &str = "day";
 }
 
-/// The TOKEN BUDGET of a task is exhausted (task 01a1b851, REQ-USG-06): the
-/// platform refuses to start the next run and asks ONE human question —
-/// «поднять бюджет до N» or «остановиться». The question row rides in the
-/// SAME mutation as the parked state (the attempt-limit discipline: a held
-/// task is always answerable), and the platform never raises a budget by
-/// itself — only the stored answer can.
+/// The TOKEN BUDGET — of the run, of the task or of the day — is exhausted
+/// (task 01a1b851, REQ-USG-06): the platform refuses to start the next run and
+/// asks ONE human question — «поднять бюджет до N» or «остановиться». The
+/// question row rides in the SAME mutation as the parked state (the
+/// attempt-limit discipline: a held task is always answerable), and the
+/// platform never raises a budget by itself — only the stored answer can.
+///
+/// The stop may park a task from ANY state a run could be refused from: the
+/// working stage it stands on, a stage it returned to as rework, and even the
+/// custody hold a human left it in (the platform remembers that hold and
+/// returns to it). Only a task ALREADY waiting for an answer, or a finished
+/// one, is refused — one question per exhausted capacity, never a stack.
 pub fn park_usage_budget(
     process: &Process,
     task: &Task,
@@ -1198,9 +1618,9 @@ pub fn park_usage_budget(
 ) -> CoreResult<Mutation> {
     require_state(
         task,
-        &ACTIVE_STATES,
+        &parkable_states(),
         "park-usage-budget",
-        CoreError::hint("only an active stage can be stopped by a token budget"),
+        CoreError::hint("a token budget stops a working stage, not a task already in a hold"),
     )?;
     let mut payload = stop.payload();
     payload[json_field::QUESTION_ID] = json!(question_id.to_string());
@@ -1287,6 +1707,7 @@ fn stop_recorded_event(
         payload: json!({
             (json_field::QUESTION_ID): question_id.to_string(),
             (json_field::ROLE): stop.role_slug,
+            (json_field::LEVEL): stop.level.as_str(),
             (json_field::SPENT): stop.spent,
             (json_field::LIMIT): stop.limit,
             (json_field::EXPECTED): stop.expected,
@@ -1396,137 +1817,6 @@ pub fn park_attempt_limit(
         blocking: true,
     });
     Ok(m)
-}
-
-/// Имя гейта в событиях/вопросах: ревью не устроило спеку, и управление уходит
-/// человеку, а не в следующий молчаливый круг.
-pub const GATE_REVIEW_RETURN: &str = "review-return";
-
-/// Ревьюер вернул спеку — спрашиваем ЧЕЛОВЕКА, а не запускаем следующий круг
-/// сами (решение оператора 12.11: каждый новый круг проходит через него).
-///
-/// Задача паркуется в объявленном состоянии вопроса, запомненная стадия —
-/// ANALYSIS: ответ «продолжить» вернёт спеку аналитику на новый круг,
-/// «остановить» оставит дело у человека. Вопрос и парковка — в одной мутации,
-/// чтобы припаркованное дело всегда было отвечаемым.
-pub fn park_review_rejection(
-    process: &Process,
-    task: &Task,
-    question_id: Id,
-    verdict: Verdict,
-    summary: Option<&str>,
-    actor: &str,
-    now: Timestamp,
-) -> CoreResult<Mutation> {
-    require_state(
-        task,
-        &[TaskState::Review],
-        "park-review-rejection",
-        CoreError::hint("only a finished review can hand control back to the human"),
-    )?;
-    let to = process.hold_target(HoldKind::Question)?;
-    let from = task.state;
-    let mut next = task.clone();
-    next.state = to;
-    next.updated_at = now;
-    next.lock_version += 1;
-    // Возврат после ответа — в АНАЛИЗ, а не в РЕВЬЮ: проверять заново нечего,
-    // пока аналитик не выпустил новую версию спеки.
-    next.return_state = Some(TaskState::Analysis);
-    let payload = json!({
-        (json_field::VERDICT): verdict.as_str(),
-        (json_field::SUMMARY): summary,
-        (json_field::QUESTION_ID): question_id.to_string(),
-        (json_field::GATE): GATE_REVIEW_RETURN,
-        (json_field::FROM): from.as_str(),
-        (json_field::TO): to.as_str(),
-    });
-    Ok(Mutation {
-        task: next,
-        events: vec![
-            EventDraft {
-                kind: event_kind::REVIEW_RECORDED,
-                actor: actor.to_string(),
-                payload: payload.clone(),
-            },
-            EventDraft {
-                kind: event_kind::QUESTION_RAISED,
-                actor: actor.to_string(),
-                payload: json!({
-                    (json_field::QUESTION_ID): question_id.to_string(),
-                    (json_field::GATE): GATE_REVIEW_RETURN,
-                    "blocking": true,
-                    (json_field::FROM): from.as_str(),
-                    (json_field::TO): to.as_str(),
-                }),
-            },
-        ],
-        artifact_status: Vec::new(),
-        questions: vec![QuestionDraft {
-            id: question_id,
-            text: format!(
-                "Что случилось: независимая проверка не приняла текущую версию требований \
-                 (вердикт `{verdict}`).\n\
-                 Почему спрашиваю: платформа больше не запускает следующий круг аналитика \
-                 сама — каждый круг начинается с вашего слова.\n\
-                 Что сделать: ответьте `{proceed}` — аналитик получит спеку на новый круг; \
-                 или `{halt}` — задача останется у вас (это не отмена и не провал).",
-                verdict = verdict.as_str(),
-                proceed = attempt_limit_answer::CONTINUE,
-                halt = attempt_limit_answer::STOP,
-            ),
-            context: Some(format!(
-                "gate={GATE_REVIEW_RETURN} verdict={}",
-                verdict.as_str()
-            )),
-            options: attempt_limit_answer::ALL
-                .iter()
-                .map(|option| (*option).to_string())
-                .collect(),
-            blocking: true,
-        }],
-    })
-}
-
-/// Человек ответил «остановить» на вопрос о новом круге: дело уходит в
-/// объявленное удержание у человека, запомненная стадия (ANALYSIS) остаётся.
-pub fn answer_review_return_stop(
-    process: &Process,
-    task: &Task,
-    question_id: Id,
-    actor: &str,
-    now: Timestamp,
-) -> CoreResult<Mutation> {
-    require_state(
-        task,
-        &[TaskState::WaitingForInput],
-        "stop-on-review-return",
-        CoreError::hint("the task is not waiting for the review-return answer"),
-    )?;
-    let to = process.hold_target(HoldKind::Block)?;
-    let from = task.state;
-    let mut next = task.clone();
-    next.state = to;
-    next.updated_at = now;
-    next.lock_version += 1;
-    let stage = task.return_state;
-    next.return_state = stage.or(Some(TaskState::Analysis));
-    Ok(Mutation {
-        task: next,
-        events: vec![EventDraft {
-            kind: event_kind::QUESTION_ANSWERED,
-            actor: actor.to_string(),
-            payload: json!({
-                (json_field::QUESTION_ID): question_id.to_string(),
-                (json_field::ANSWER): attempt_limit_answer::STOP,
-                (json_field::GATE): GATE_REVIEW_RETURN,
-                (json_field::FROM): from.as_str(),
-                (json_field::TO): to.as_str(),
-            }),
-        }],
-        artifact_status: Vec::new(),
-        questions: Vec::new(),
-    })
 }
 
 /// The human answered «остановить» to the attempt-limit question (REQ-AL-06):
@@ -1947,9 +2237,16 @@ pub fn resume(
             TaskState::Failed,
             // Отмена не приговор: человек вправе вернуть дело в работу.
             TaskState::Cancelled,
+            // «Ждём ответа» БЕЗ вопроса — это не ожидание, а тупик: выйти из
+            // него человек обязан уметь (декларация даёт WAITING_FOR_INPUT →
+            // RETURN_STATE на human_resumed). Когда вопрос открыт, выйти нельзя
+            // — это проверяет дверь API, а не ядро.
+            TaskState::WaitingForInput,
         ],
         "resume",
-        CoreError::hint("nothing to resume: task is not PAUSED/BLOCKED/FAILED/CANCELLED"),
+        CoreError::hint(
+            "nothing to resume: task is not PAUSED/BLOCKED/FAILED/CANCELLED/WAITING_FOR_INPUT",
+        ),
     )?;
     let blockers = effective_blockers(task, deps, decisions);
     if !blockers.is_empty() {
@@ -2481,6 +2778,9 @@ pub fn allowed_ops(process: &Process, task: &Task) -> Vec<String> {
             v.extend(run(TaskState::Rework));
             v.push("revise".into());
             v.push("raise-question".into());
+            // Возврат — не билет в один конец: человек может взять его назад,
+            // пока ничего нового не сделано (см. workflow::undo_return).
+            v.push("unreturn".into());
             v
         }
         TaskState::WaitingForInput => vec!["answer".into()],

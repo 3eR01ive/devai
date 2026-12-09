@@ -14,6 +14,7 @@ use devai_store::Store;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -177,3 +178,5 @@ fn task_progress_shows_a_below_threshold_failure_line() {
     assert_eq!(f["parked"], false);
     assert_eq!(v["task"]["state"], "DRAFT");
 }
+
+mod common;

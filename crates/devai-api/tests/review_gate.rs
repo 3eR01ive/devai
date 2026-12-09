@@ -109,7 +109,7 @@ fn rejection() -> Value {
 }
 
 #[test]
-fn rejection_hands_control_to_the_human_and_names_the_reviewed_spec() {
+fn a_rejection_without_blockers_asks_the_human_to_choose() {
     let (_d, api, store) = home();
     let id = to_review(&api, "отказ ревью зовёт человека");
     let spec = store
@@ -127,23 +127,29 @@ fn rejection_hands_control_to_the_human_and_names_the_reviewed_spec() {
         Some("needs_revision"),
     );
 
-    // 1. Задача паркуется у человека, а не уезжает в следующий круг сама.
+    // 1. Блокеров нет (только major) — платформа НЕ крутит круг сама и НЕ уводит
+    //    в подпись: дело стоит на шаге ревью и ждёт решения человека.
     let task = api.task_get(&id).unwrap();
     assert_eq!(task.state, TaskState::WaitingForInput);
-    assert_eq!(task.return_state, Some(TaskState::Analysis));
+    assert_eq!(task.return_state, Some(TaskState::Review));
 
-    // 2. Вопрос один, блокирующий, с двумя stored-вариантами.
+    // 2. Вопрос один, блокирующий, с ДВУМЯ дверями: «вернуть в анализ» и
+    //    «на подпись». Третьего варианта нет.
     let qs = store.list_questions(task.id).unwrap();
     assert_eq!(qs.len(), 1, "one question row per hold");
     assert!(qs[0].blocking);
     assert_eq!(
         qs[0].options,
         vec![
-            attempt_limit_answer::CONTINUE.to_string(),
-            attempt_limit_answer::STOP.to_string()
+            review_cycle_answer::BACK_TO_ANALYSIS.to_string(),
+            review_cycle_answer::SIGN_OFF.to_string()
         ]
     );
-    assert!(qs[0].text.contains("не приняла"), "{}", qs[0].text);
+    assert!(
+        (qs[0].context.clone().unwrap_or_default()).contains("gate=review-cycle"),
+        "the gate is named in machine words: {:?}",
+        qs[0].context
+    );
 
     // 3. Отчёт называет проверенную версию спеки — по stored body.
     let review = store.get_artifact(&review_id).unwrap();
@@ -153,9 +159,38 @@ fn rejection_hands_control_to_the_human_and_names_the_reviewed_spec() {
 }
 
 #[test]
-fn continue_opens_a_new_round_and_stop_keeps_the_task_with_the_human() {
+fn a_blocker_loops_the_round_without_asking() {
     let (_d, api, store) = home();
-    let id = to_review(&api, "ответ на вопрос о новом круге");
+    let id = to_review(&api, "блокер крутит круг сам");
+    let mut body = rejection();
+    body["findings"] = json!([
+        {"severity": "blocker", "description": "признак дома противоречит сам себе", "requirement_ref": "R-1"}
+    ]);
+    publish(
+        &api,
+        &id,
+        ArtifactKind::ReviewReport,
+        body,
+        Some("needs_revision"),
+    );
+
+    // Блокер — круг открывается САМ: задача снова в анализе, вопросов человеку нет.
+    let task = api.task_get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Analysis, "blocker loops the round");
+    assert!(
+        store
+            .list_questions(task.id)
+            .unwrap()
+            .iter()
+            .all(|q| q.status != QuestionStatus::Open),
+        "no question while the platform keeps the round going"
+    );
+}
+
+#[test]
+fn back_to_analysis_opens_the_round_and_sign_off_reaches_the_gate() {
+    let (_d, api, store) = home();
+    let id = to_review(&api, "ответ на вопрос о круге");
     publish(
         &api,
         &id,
@@ -169,16 +204,23 @@ fn continue_opens_a_new_round_and_stop_keeps_the_task_with_the_human() {
         .remove(0);
 
     let out = api
-        .question_answer(&q.id.to_string(), attempt_limit_answer::CONTINUE)
+        .question_answer(
+            &q.id.to_string(),
+            &format!(
+                "{} {}",
+                review_cycle_answer::BACK_TO_ANALYSIS,
+                review_cycle_answer::ALL_ITEMS
+            ),
+        )
         .unwrap();
     assert_eq!(
         out.to_state,
         TaskState::Analysis,
-        "«продолжить» opens the round"
+        "«вернуть в анализ» opens the round"
     );
     assert_eq!(api.task_get(&id).unwrap().return_state, None);
 
-    // Второй круг: новая спека → снова отказ → «остановить».
+    // Второй круг: новая спека → снова проверка без блокеров → «на подпись».
     publish(
         &api,
         &id,
@@ -201,16 +243,13 @@ fn continue_opens_a_new_round_and_stop_keeps_the_task_with_the_human() {
         .unwrap()
         .into_iter()
         .find(|q| q.status == QuestionStatus::Open)
-        .expect("second rejection asks again");
+        .expect("second review asks again");
     let out = api
-        .question_answer(&q2.id.to_string(), attempt_limit_answer::STOP)
+        .question_answer(&q2.id.to_string(), review_cycle_answer::SIGN_OFF)
         .unwrap();
     assert_eq!(
         out.to_state,
-        TaskState::Blocked,
-        "«остановить» keeps it with the human"
+        TaskState::Approval,
+        "«на подпись» — единственная дверь в подпись"
     );
-    let task = api.task_get(&id).unwrap();
-    assert_eq!(task.state, TaskState::Blocked);
-    assert_eq!(task.return_state, Some(TaskState::Analysis));
 }

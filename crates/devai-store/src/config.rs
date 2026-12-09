@@ -18,6 +18,7 @@
 //!   roles/<slug>.yaml          # role definitions
 //! ```
 
+use schemars::JsonSchema;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -114,6 +115,10 @@ const DEFAULT_FILES: &[(&str, &str)] = &[
         "workflow/usage.yaml",
         include_str!("../../../config/workflow/usage.yaml"),
     ),
+    (
+        "workflow/merge-templates.yaml",
+        include_str!("../../../config/workflow/merge-templates.yaml"),
+    ),
     ("models.yaml", include_str!("../../../config/models.yaml")),
 ];
 
@@ -121,7 +126,7 @@ fn cfg_err(msg: impl Into<String>) -> StoreError {
     StoreError::Config(msg.into())
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Check {
     pub id: String,
     pub text: String,
@@ -133,7 +138,7 @@ fn default_severity() -> String {
     "major".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Criteria {
     pub title: String,
     /// Role slug these checks are compiled into.
@@ -157,14 +162,14 @@ fn either() -> String {
 /// PASS (empty == only 0). Shell-level errors (126/127: not runnable/missing
 /// binary) are BLOCKED, not FAIL — an unperformed check never pretends to
 /// pass. Any other code is FAIL.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Probe {
     pub cmd: String,
     #[serde(default)]
     pub pass_exit: Vec<i64>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct GateDef {
     pub id: String,
     #[serde(default)]
@@ -172,7 +177,7 @@ pub struct GateDef {
     pub probes: Vec<Probe>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ErrorTypeDef {
     pub desc: String,
     pub severity: String,
@@ -180,7 +185,7 @@ pub struct ErrorTypeDef {
     pub default_fix_hint: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct CheckDef {
     pub id: String,
     pub statement: String,
@@ -200,13 +205,13 @@ pub struct CheckDef {
     pub suppression: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AppliesTo {
     #[serde(default)]
     pub paths: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct EvaluationDef {
     pub id: String,
     pub title: String,
@@ -215,12 +220,12 @@ pub struct EvaluationDef {
     pub checks: Vec<CheckDef>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct BlockedPolicy {
     pub max_blocked_weight: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Scoring {
     #[serde(default = "per_check")]
     pub aggregation: String,
@@ -236,7 +241,7 @@ fn per_check() -> String {
     "per-check".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Profile {
     pub version: u32,
     pub project: String,
@@ -414,7 +419,7 @@ impl Profile {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleFile {
     pub slug: String,
     pub name: String,
@@ -435,7 +440,7 @@ fn default_version() -> u32 {
     1
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Common {
     #[serde(default)]
     pub title: String,
@@ -644,7 +649,7 @@ pub fn load_profiles(dir: &Path) -> StoreResult<Vec<Profile>> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut profiles = Vec::new();
     for p in &paths {
         let mut profile: Profile = parse_yaml(p)?;
@@ -709,7 +714,7 @@ type OverlayResult<T> = Result<T, OverlayError>;
 /// One item of the delta file: `add` contributes a new project check with
 /// a declared weight. `ratified_by` is the data-field link to the human
 /// decision that gives the item force (REQ-SP-106, A-5).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct OverlayAddPayload {
     pub statement: String,
     #[serde(default)]
@@ -745,13 +750,13 @@ pub struct OverlayAddPayload {
 /// `rename_all = "lowercase"` keeps the stored dictionary exactly `add`;
 /// the overlay can only ADD rules — a retired `bind` value is an unknown
 /// variant and fails at parse time.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayKind {
     Add,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct OverlayItem {
     pub kind: OverlayKind,
     /// add: a NEW id (never an existing base id).
@@ -772,7 +777,7 @@ pub struct OverlayItem {
 /// The delta file: NOT a Profile — parsing it as one must fail, and the
 /// composition loader reads it with THIS type only (REQ-SP-106, closing RV2:
 /// `evaluation/*.yaml` keeps its "full Profile" semantics untouched).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct ProfileOverlay {
     /// projects.id the overlay is keyed by (stable PK, not display name).
     pub project_id: String,
@@ -1587,7 +1592,7 @@ pub fn resolve_effective_profile(
 /// on a blocking question (OQ-FG-01/08, ratified). Lives in
 /// `config/workflow/response-form-loop.yaml` — protocol of the platform, not
 /// a role property; `0` turns the loop off (= pre-feature behavior).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ResponseFormPolicy {
     #[serde(default = "default_max_repair_attempts")]
     pub max_repair_attempts: u32,
@@ -1623,7 +1628,7 @@ pub fn load_response_form_policy(dir: &Path) -> StoreResult<ResponseFormPolicy> 
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -1654,7 +1659,7 @@ pub fn load_response_form_policy(dir: &Path) -> StoreResult<ResponseFormPolicy> 
 /// factory `Default` is that file's meaning verbatim, so a home without the
 /// file behaves like one that has it at defaults (the `ResponseFormPolicy`
 /// idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct AgentFailurePolicy {
     /// N consecutive failures of one agent on one task park the task
@@ -1694,7 +1699,7 @@ pub fn load_agent_failure_policy(dir: &Path) -> StoreResult<AgentFailurePolicy> 
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -1740,7 +1745,7 @@ pub fn load_agent_failure_policy(dir: &Path) -> StoreResult<AgentFailurePolicy> 
 /// or none at all (a question hold and every manual stop). Declared PER KIND,
 /// so the reader never matches on kind names to find the numbers — a new kind
 /// is a declaration row, not an extra match arm.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CounterSource {
     /// The `counter`/`limit` pair a `process.parked` event recorded.
@@ -1758,7 +1763,7 @@ pub enum CounterSource {
 /// empty phrase would print a blank instruction where the operator expects the
 /// way out); `counter` is REQUIRED by the parse, so a row that forgets it is a
 /// loud declaration error, never a silent «no counter».
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkWords {
     pub why: String,
@@ -1773,7 +1778,7 @@ pub struct ParkWords {
 /// One declared failure-class pair: WHY it failed and WHAT to do next. A class
 /// has no counter of its own, so it is not a [`ParkWords`] — the absence
 /// sentences and the pair source belong to kinds only.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassWords {
     pub why: String,
@@ -1785,7 +1790,7 @@ pub struct ClassWords {
 /// recorded no reason. Every one is required and non-empty, so the operator
 /// can reword the absence sentence without touching code — and a blank one is
 /// a loud declaration error instead of an empty line in the report.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkAbsence {
     pub counter: String,
@@ -1797,7 +1802,7 @@ pub struct ParkAbsence {
 /// (REQ-PK-02 AC3). The underlying facts (`parked` / `continues` / `finished`)
 /// stay separate fields of the answer — only their wording is data, so a held
 /// or finished task is never described as running by a hard-coded phrase.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchAftermathWords {
     /// This failure parked the task; it stands.
@@ -1818,7 +1823,7 @@ pub struct LaunchAftermathWords {
 /// writing on its own (`automatic`). The reader must not mistake the
 /// platform's own stops for a human's act — and WHICH token means «the
 /// platform» is declaration data, never a literal in code.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActorWords {
     pub word: String,
@@ -1835,7 +1840,7 @@ pub struct ActorWords {
 /// `task status` without a rebuild. The status read resolves every token
 /// through these accessors, and a token missing from the declaration is a
 /// loud config error naming it, never a machine name printed in its place.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParkReasons {
     /// The words of an absent fact (no counter, no reason).
@@ -2135,7 +2140,7 @@ pub fn load_park_reasons(dir: &Path) -> StoreResult<ParkReasons> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2157,7 +2162,7 @@ pub fn load_park_reasons(dir: &Path) -> StoreResult<ParkReasons> {
 /// paragraph is not «empty chatter» only when every slot is filled — a slot
 /// is filled when ANY of its marker phrases appears in the paragraph,
 /// case-insensitive substring, deterministic).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HumanizeSlot {
     pub name: String,
@@ -2172,7 +2177,7 @@ pub struct HumanizeSlot {
 /// every publication path; the factory `Default` is the embedded file's
 /// meaning verbatim, so a home without the file behaves exactly like one
 /// that has it at defaults (the `ResponseFormPolicy` idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct HumanizePolicy {
     /// Ratified OQ-HP-6: the field name fixed by the spec — declared as a
@@ -2345,7 +2350,7 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2366,6 +2371,159 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
 }
 
 // ---------------------------------------------------------------------------
+// Declared merge templates (REQ-MM-05) — project data of the merge-master.
+// ---------------------------------------------------------------------------
+
+/// One declared readiness check of the prepared set: a name a human reads and
+/// the command that must exit zero in the prepared tree.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeCheckDef {
+    pub name: String,
+    pub command: String,
+}
+
+/// One declared mechanical collision (REQ-MM-04/05): name, the marker it
+/// recognises, the file scope it may touch, the transform it applies and the
+/// proof its result must carry, plus the transform's own parameters.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeTemplateDef {
+    pub name: String,
+    pub marker: String,
+    pub scope: Vec<String>,
+    pub transform: String,
+    pub proof: String,
+    pub parameters: BTreeMap<String, String>,
+}
+
+/// The whole declared list plus the readiness checks
+/// (`config/workflow/merge-templates.yaml`, the `merge_templates:` section).
+/// An absent file/section is an EMPTY declaration, not a silent default: with
+/// no templates every collision is semantic by definition (never guessed), and
+/// with no checks the «влить» signature refuses naming the missing gate.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct MergeTemplates {
+    pub checks: Vec<MergeCheckDef>,
+    pub templates: Vec<MergeTemplateDef>,
+}
+
+impl MergeTemplates {
+    /// The SHAPE both declarations obey: names non-empty and unique, a proof,
+    /// a non-empty scope, a command that runs. The vocabulary itself (which
+    /// markers/transforms exist and what parameters each needs) lives with the
+    /// executor in ONE dispatch table (`devai_runtime::merge_master`), so a new
+    /// kind is one edit site, not two copies that can drift
+    /// (mt/change-isolation). Every message NAMES the key it is about.
+    pub fn validate(&self, where_: &str) -> StoreResult<()> {
+        let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
+        for (i, c) in self.checks.iter().enumerate() {
+            if c.name.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: checks[{i}]: `name` is empty — a check a human reads must be named"
+                )));
+            }
+            if c.command.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: check `{}`: `command` is empty — a check that runs nothing is not a check",
+                    c.name
+                )));
+            }
+        }
+        for (i, t) in self.templates.iter().enumerate() {
+            if t.name.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: templates[{i}]: `name` is empty — the trace names the template"
+                )));
+            }
+            if seen.insert(t.name.as_str(), ()).is_some() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: duplicate `name`",
+                    t.name
+                )));
+            }
+            if t.proof.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `proof` is empty — a template that cannot prove its result is a guess",
+                    t.name
+                )));
+            }
+            if t.scope.is_empty() {
+                return Err(cfg_err(format!(
+                    "{where_}: template `{}`: `scope` is empty — a transform with no bounded area would touch anything",
+                    t.name
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read the declared templates. The section is found by a `workflow/*.yaml`
+/// merge-scan for the `merge_templates:` key (the `load_humanize_policy`
+/// idiom, same loud errors); a home without the section gets an EMPTY list,
+/// which is an honest declaration of "nothing is mechanical here".
+pub fn load_merge_templates(dir: &Path) -> StoreResult<MergeTemplates> {
+    let mut declared = MergeTemplates::default();
+    if !dir.is_dir() {
+        return Ok(declared);
+    }
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .collect();
+    sort_local_last(&mut paths);
+    for p in &paths {
+        let text =
+            fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
+        let doc: serde_yaml::Value = serde_yaml::from_str(&text)
+            .map_err(|e| cfg_err(format!("parse {}: {e}", p.display())))?;
+        if let Some(section) = doc.get("merge_templates") {
+            declared = serde_yaml::from_value::<MergeTemplates>(section.clone()).map_err(|e| {
+                cfg_err(format!(
+                    "{}: merge_templates section is invalid (keys: checks, templates): {e}",
+                    p.display()
+                ))
+            })?;
+            declared.validate(&p.display().to_string())?;
+        }
+    }
+    Ok(declared)
+}
+
+/// `glob_match` supports exactly the two wildcards the declaration needs:
+/// `**` (any run of characters, `/` included) and `*` (any run without `/`).
+/// It is a data matcher, not a shell: no braces, classes or escaping.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(b'*'), _) if p.get(1) == Some(&b'*') => {
+                let rest = &p[2..];
+                // `**/` also matches zero directories.
+                if rest.first() == Some(&b'/') && go(&rest[1..], s) {
+                    return true;
+                }
+                (0..=s.len()).any(|i| go(rest, &s[i..]))
+            }
+            (Some(b'*'), _) => {
+                let rest = &p[1..];
+                (0..=s.len())
+                    .take_while(|i| *i == 0 || s[i - 1] != b'/')
+                    .any(|i| go(rest, &s[i..]))
+            }
+            (Some(b'?'), Some(c)) if *c != b'/' => go(&p[1..], &s[1..]),
+            (Some(a), Some(b)) if a == b => go(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    go(pattern.as_bytes(), path.as_bytes())
+}
+
+// ---------------------------------------------------------------------------
 // Human task name template (task 01a1ad1d, REQ-TN-05) — platform protocol
 // data.
 // ---------------------------------------------------------------------------
@@ -2379,7 +2537,7 @@ pub fn load_humanize_policy(dir: &Path) -> StoreResult<HumanizePolicy> {
 /// applies the SAME window; the factory `Default` is the embedded file's
 /// meaning verbatim, so a home without the file behaves exactly like one
 /// that has it at defaults (the `HumanizePolicy` idiom).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TaskNamePolicy {
     /// The field of the spec artifact that carries the name — fixed by the
@@ -2506,7 +2664,7 @@ pub fn load_artifact_labels(dir: &Path) -> StoreResult<ArtifactLabels> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut found = false;
     for p in &paths {
         let text =
@@ -2619,7 +2777,7 @@ pub fn load_task_name_policy(dir: &Path) -> StoreResult<TaskNamePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2648,7 +2806,7 @@ pub fn load_task_name_policy(dir: &Path) -> StoreResult<TaskNamePolicy> {
 /// price lives in the platform CONFIG, not in code and not in the report, so
 /// changing it needs no rebuild. `input_per_million` / `output_per_million`
 /// are USD per one million tokens.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ModelPrice {
     pub model: String,
@@ -2669,7 +2827,7 @@ impl Default for ModelPrice {
 /// The three DECLARATIVE token budgets (REQ-USG-04): per run, per task, per
 /// calendar day. `None` = «без лимита» — the config's zero or an empty value
 /// means exactly that (REQ-USG-04 AC3), never «stop at once».
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct TokenBudgets {
     /// Tokens one run may spend.
@@ -2701,7 +2859,7 @@ fn budget_or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>,
 /// malformed one is a LOUD error naming the file and the key, and a home
 /// without the file behaves exactly like the factory bytes
 /// (`UsagePolicy::default()`).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct UsagePolicy {
     pub budgets: TokenBudgets,
@@ -2811,7 +2969,7 @@ pub fn load_usage_policy(dir: &Path) -> StoreResult<UsagePolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -2878,7 +3036,7 @@ pub fn load_process_policy(dir: &Path) -> StoreResult<Process> {
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
             .collect();
-        paths.sort();
+        sort_local_last(&mut paths);
         for p in &paths {
             let text =
                 fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -3050,7 +3208,7 @@ pub fn load_inbox_wait_policy(dir: &Path) -> StoreResult<InboxWaitPolicy> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     for p in &paths {
         let text =
             fs::read_to_string(p).map_err(|e| cfg_err(format!("read {}: {e}", p.display())))?;
@@ -3074,7 +3232,7 @@ fn default_verdict_field() -> String {
 /// `json_field::ALL`, the `Verdict` vocabulary): a typo is an explicit config
 /// error naming the file and field — never a delivery that silently matches
 /// nothing or reads nothing (2026-11-02 QA return, block 2).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ReworkTrigger {
     /// The `workflow_events.kind` that feeds delivery for this role.
     pub event: String,
@@ -3092,10 +3250,16 @@ pub struct ReworkTrigger {
     /// quality report as data (the QA→REWORK flow only).
     #[serde(default)]
     pub attach_findings: bool,
+    /// Приложить ТЕКСТ текущего отчёта проверки (замечания ревьюера) как
+    /// данные. Без этого роль на круге видит только слова человека, а
+    /// замечания, ради которых круг и начат, остаются на другом экране
+    /// (жалоба 19.11).
+    #[serde(default)]
+    pub attach_review: bool,
 }
 
 /// One row of the delivery table: which triggers feed which role.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ReworkPolicy {
     pub role: String,
     pub triggers: Vec<ReworkTrigger>,
@@ -3181,7 +3345,7 @@ pub fn load_rework_policies(dir: &Path) -> StoreResult<Vec<ReworkPolicy>> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut by_role: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut policies = Vec::new();
     for p in &paths {
@@ -3253,7 +3417,7 @@ pub fn load(dir: &Path) -> StoreResult<Config> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
-    paths.sort();
+    sort_local_last(&mut paths);
     let mut roles = Vec::new();
     for p in &paths {
         roles.push(parse_yaml::<RoleFile>(p)?);
@@ -4506,5 +4670,420 @@ mod process_declaration_tests {
             e.contains("REQUIREMENTS_SPEC") || e.contains("REQUIREMENT_SPEC"),
             "{e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod merge_template_tests {
+    use super::*;
+
+    fn dir_with(body: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("merge-templates.yaml"), body).unwrap();
+        d
+    }
+
+    const GOOD: &str = "merge_templates:\n  checks:\n    - name: гейт\n      command: \"sh check.sh\"\n  templates:\n    - name: renumber-step\n      marker: colliding_rank\n      scope:\n        - \"migrations/*.sql\"\n      transform: renumber_manifest_step\n      proof: непрерывность\n      parameters:\n        manifest: migrations/manifest.json\n        script_dir: migrations\n";
+
+    /// REQ-MM-05 AC1/AC3: the declaration is data read at every run, and a
+    /// COMPLETE one loads — no rebuild, no second copy in code.
+    #[test]
+    fn a_complete_declaration_loads_as_data() {
+        let d = dir_with(GOOD);
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert_eq!(loaded.templates.len(), 1);
+        assert_eq!(loaded.templates[0].transform, "renumber_manifest_step");
+        assert_eq!(loaded.checks[0].name, "гейт");
+        // Read again: an edited file is what the NEXT run sees.
+        fs::write(
+            d.path().join("merge-templates.yaml"),
+            GOOD.replace("непрерывность", "номера подряд"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_merge_templates(d.path()).unwrap().templates[0].proof,
+            "номера подряд"
+        );
+    }
+
+    /// REQ-MM-05 AC2: a typo'd key, an empty name, a missing proof, an empty
+    /// scope and a duplicate name all FAIL LOUDLY and name the key. The
+    /// vocabulary (an unknown marker/transform, a missing transform parameter)
+    /// is validated by the EXECUTOR's one table at run start — its tests live
+    /// beside it, so the two lists cannot drift apart.
+    #[test]
+    fn an_incomplete_declaration_fails_loudly_naming_the_key() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "unknown_field",
+                "merge_templates:\n  templats: []\n",
+                "templats",
+            ),
+            (
+                "empty_name",
+                "merge_templates:\n  templates:\n    - name: \"\"\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n",
+                "name",
+            ),
+            (
+                "missing_proof",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      parameters: {manifest: m, script_dir: s}\n",
+                "proof",
+            ),
+            (
+                "empty_scope",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: []\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n",
+                "scope",
+            ),
+            (
+                "duplicate_name",
+                "merge_templates:\n  templates:\n    - name: t\n      marker: colliding_rank\n      scope: [\"a.sql\"]\n      transform: renumber_manifest_step\n      proof: p\n      parameters: {manifest: m, script_dir: s}\n    - name: t\n      marker: snapshot_drift\n      scope: [\"s.json\"]\n      transform: regenerate_declared\n      proof: p\n      parameters: {command: sh gen.sh}\n",
+                "duplicate",
+            ),
+        ];
+        for (label, body, key) in cases {
+            let d = dir_with(body);
+            let err = load_merge_templates(d.path()).unwrap_err().to_string();
+            assert!(
+                err.contains(key),
+                "{label}: the refusal must name `{key}`: {err}"
+            );
+        }
+    }
+
+    /// A changed gate is data too: the same file with no `checks` loads with an
+    /// EMPTY list — the sign path then refuses loudly instead of calling an
+    /// undeclared gate green.
+    #[test]
+    fn an_absent_check_declaration_is_honestly_empty() {
+        let d = dir_with("merge_templates:\n  templates: []\n");
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert!(loaded.checks.is_empty());
+        assert!(loaded.templates.is_empty());
+    }
+
+    /// corr/spec-fidelity: the SHIPPED project data (the file `devai init`
+    /// seeds) declares a real gate and all three templates. With `checks: []`
+    /// the signature and the «влить» button would be unreachable on a fresh
+    /// home, so the promised end of the merge would never arrive without
+    /// hand-editing project data.
+    #[test]
+    fn the_shipped_declaration_declares_a_gate_and_three_templates() {
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/workflow/merge-templates.yaml");
+        let d = tempfile::tempdir().unwrap();
+        fs::copy(&shipped, d.path().join("merge-templates.yaml")).unwrap();
+        let loaded = load_merge_templates(d.path()).unwrap();
+        assert!(
+            !loaded.checks.is_empty(),
+            "the shipped gate must be declared, not empty"
+        );
+        for name in [
+            "renumber-step",
+            "union-additive-entries",
+            "regenerate-snapshot",
+        ] {
+            assert!(
+                loaded.templates.iter().any(|t| t.name == name),
+                "the shipped declaration names `{name}`"
+            );
+        }
+    }
+}
+
+// ── Платформенные файлы конфигурации: обновление дома ──────────────────────
+//
+// Софт обновился — дом не должен падать. Часть дерева принадлежит ПЛАТФОРМЕ
+// (объявленный процесс и его компаньоны: их версия обязана совпадать со
+// сборкой), часть — ЧЕЛОВЕКУ (бюджеты, профили оценки, роли, модели).
+// Платформенные файлы обновляются при `init`/`upgrade`; человечьи не
+// перетираются никогда — рядом кладётся `.platform-new` для сравнения.
+
+/// Кому принадлежит файл в дереве дома.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformFileOwner {
+    /// Версионированная декларация платформы: без её обновления сборка
+    /// откажется работать. Обновляется молча.
+    Platform,
+    /// Настройка человека: не трогаем, предлагаем сравнить.
+    Human,
+}
+
+/// Один файл, который сборка несёт с собой.
+#[derive(Clone, Copy, Debug)]
+pub struct PlatformFile {
+    pub rel: &'static str,
+    pub bytes: &'static str,
+    pub owner: PlatformFileOwner,
+}
+
+/// Что обновилось и что осталось решить человеку.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Записано (добавлено или обновлено платформенное).
+    pub written: Vec<String>,
+    /// Без изменений (байт в байт).
+    pub unchanged: Vec<String>,
+    /// Человечьи файлы, отличающиеся от сборки: рядом лежит `.platform-new`.
+    pub pending: Vec<String>,
+}
+
+/// Порядок чтения файлов каталога: `*.local.yaml` — ПОСЛЕДНИМИ.
+///
+/// Разделение слоёв: базовый файл принадлежит платформе (его заменяет
+/// обновление), `<имя>.local.yaml` — настройка человека (его обновление не
+/// трогает). Кто читает каталог по принципу «последнее объявление побеждает»,
+/// обязан положить пользовательский слой последним — иначе слой молчит.
+pub fn sort_local_last(paths: &mut [std::path::PathBuf]) {
+    paths.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (
+            name.ends_with(".local.yaml") || name.ends_with(".local.yml"),
+            name,
+        )
+    });
+}
+
+/// Полный перечень файлов, которые сборка несёт в дом.
+pub fn platform_files() -> &'static [PlatformFile] {
+    use PlatformFileOwner::{Human, Platform};
+    const FILES: &[PlatformFile] = &[
+        PlatformFile {
+            rel: "workflow/process.yaml",
+            bytes: include_str!("../../../config/workflow/process.yaml"),
+            owner: Platform,
+        },
+        PlatformFile {
+            rel: "workflow/artifact-kinds.yaml",
+            bytes: include_str!("../../../config/workflow/artifact-kinds.yaml"),
+            owner: Platform,
+        },
+        PlatformFile {
+            rel: "workflow/inbox-waits.yaml",
+            bytes: include_str!("../../../config/workflow/inbox-waits.yaml"),
+            owner: Platform,
+        },
+        // `workflow/usage.yaml` намеренно НЕ в списке: его пишет акт человека
+        // (`devai usage budget`) — это настройка дома, а не файл сборки.
+        PlatformFile {
+            rel: "workflow/humanize.yaml",
+            bytes: include_str!("../../../config/workflow/humanize.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/task-name.yaml",
+            bytes: include_str!("../../../config/workflow/task-name.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/rework-context.yaml",
+            bytes: include_str!("../../../config/workflow/rework-context.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/response-form-loop.yaml",
+            bytes: include_str!("../../../config/workflow/response-form-loop.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/agent-failure.yaml",
+            bytes: include_str!("../../../config/workflow/agent-failure.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/park-reasons.yaml",
+            bytes: include_str!("../../../config/workflow/park-reasons.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "workflow/merge-templates.yaml",
+            bytes: include_str!("../../../config/workflow/merge-templates.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "evaluation/base.yaml",
+            bytes: include_str!("../../../config/evaluation/base.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "evaluation/quality.yaml",
+            bytes: include_str!("../../../config/evaluation/quality.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "prompts/common.yaml",
+            bytes: include_str!("../../../config/prompts/common.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "criteria/review.yaml",
+            bytes: include_str!("../../../config/criteria/review.yaml"),
+            owner: Human,
+        },
+        PlatformFile {
+            rel: "models.yaml",
+            bytes: include_str!("../../../config/models.yaml"),
+            owner: Human,
+        },
+    ];
+    FILES
+}
+
+/// Свести дерево дома с тем, что несёт сборка.
+///
+/// `apply = false` — только посчитать (dry-run): ничего не пишется, отчёт
+/// показывает, что было бы сделано.
+pub fn sync_platform_config(home: &std::path::Path, apply: bool) -> std::io::Result<SyncReport> {
+    let dir = home.join("config");
+    let mut report = SyncReport::default();
+    for f in platform_files() {
+        let path = dir.join(f.rel);
+        let current = std::fs::read(&path).ok();
+        match current {
+            None => match f.owner {
+                // Недостающая платформенная декларация — без неё сборка не
+                // стартует: добавляем.
+                PlatformFileOwner::Platform => {
+                    report.written.push(f.rel.to_string());
+                    if apply {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::write(&path, f.bytes.as_bytes())?;
+                    }
+                }
+                // Отсутствие настройки человека — это «она не задана», а не
+                // повод навязать ей дефолт сборки (решает `devai init`/seed).
+                PlatformFileOwner::Human => report.unchanged.push(f.rel.to_string()),
+            },
+            Some(bytes) if bytes == f.bytes.as_bytes() => {
+                report.unchanged.push(f.rel.to_string());
+            }
+            Some(_) => match f.owner {
+                PlatformFileOwner::Platform => {
+                    // Версия объявленного процесса — не предпочтение человека:
+                    // без неё сборка откажется стартовать. Обновляем.
+                    report.written.push(f.rel.to_string());
+                    if apply {
+                        std::fs::write(&path, f.bytes.as_bytes())?;
+                    }
+                }
+                PlatformFileOwner::Human => {
+                    // Настройку человека не перетираем: кладём вариант рядом.
+                    report.pending.push(f.rel.to_string());
+                    if apply {
+                        let side = path.with_extension("yaml.platform-new");
+                        std::fs::write(side, f.bytes.as_bytes())?;
+                    }
+                }
+            },
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod platform_sync_tests {
+    use super::*;
+
+    /// Дом от прошлой сборки: старая декларация процесса + своя настройка
+    /// бюджета. После свода — процесс догнан, бюджет человека цел, а рядом
+    /// лежит вариант сборки для сравнения.
+    #[test]
+    fn a_platform_declaration_is_updated_and_a_human_setting_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let wf = home.join("config/workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("process.yaml"), "process:\n  version: 8\n").unwrap();
+        // Настройка человека: профиль оценки, поправленный вручную.
+        let ev = home.join("config/evaluation");
+        std::fs::create_dir_all(&ev).unwrap();
+        std::fs::write(ev.join("base.yaml"), "name: base\nmy: tuning\n").unwrap();
+
+        let r = sync_platform_config(home, true).unwrap();
+
+        let process = std::fs::read_to_string(wf.join("process.yaml")).unwrap();
+        assert!(
+            !process.contains("version: 8"),
+            "платформенная декларация догоняется до версии сборки"
+        );
+        let mine = std::fs::read_to_string(ev.join("base.yaml")).unwrap();
+        assert!(
+            mine.contains("my: tuning"),
+            "настройка человека не перетёрта: {mine}"
+        );
+        assert!(
+            ev.join("base.yaml.platform-new").exists(),
+            "рядом лежит вариант сборки для сравнения"
+        );
+        assert!(
+            wf.join("artifact-kinds.yaml").exists(),
+            "недостающие платформенные файлы добавлены"
+        );
+        assert!(r.pending.iter().any(|p| p == "evaluation/base.yaml"));
+        assert!(r.written.iter().any(|p| p == "workflow/process.yaml"));
+    }
+
+    /// Просмотр ничего не пишет.
+    #[test]
+    fn a_dry_run_touches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join("config/workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(wf.join("process.yaml"), "old").unwrap();
+
+        let r = sync_platform_config(dir.path(), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wf.join("process.yaml")).unwrap(),
+            "old"
+        );
+        assert!(!wf.join("artifact-kinds.yaml").exists());
+        assert!(r.written.iter().any(|p| p == "workflow/process.yaml"));
+    }
+}
+
+#[cfg(test)]
+mod config_layers_tests {
+    use super::*;
+
+    /// Слои: `usage.yaml` — база платформы, `usage.local.yaml` — настройка
+    /// человека. Лоадер обязан положить пользовательский слой ПОСЛЕДНИМ,
+    /// иначе «последнее объявление побеждает» выберет базу и настройка молчит.
+    #[test]
+    fn a_local_file_overrides_the_platform_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = dir.path().join("workflow");
+        std::fs::create_dir_all(&wf).unwrap();
+        std::fs::write(
+            wf.join("usage.yaml"),
+            "usage:\n  budgets:\n    run: 1000\n    task: 2000\n    day: 3000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            wf.join("usage.local.yaml"),
+            "usage:\n  budgets:\n    run: 9999\n",
+        )
+        .unwrap();
+
+        let policy = load_usage_policy(&wf).unwrap();
+        assert_eq!(
+            policy.budgets.run,
+            Some(9999),
+            "local wins over the platform base"
+        );
+    }
+
+    /// Порядок: файл человека идёт последним независимо от алфавита.
+    #[test]
+    fn local_files_are_sorted_last() {
+        let mut paths = vec![
+            std::path::PathBuf::from("workflow/usage.local.yaml"),
+            std::path::PathBuf::from("workflow/usage.yaml"),
+        ];
+        sort_local_last(&mut paths);
+        assert!(paths[1].to_string_lossy().contains(".local."));
     }
 }

@@ -11,7 +11,7 @@
 // приложение: шапка читает общий стор секции (inbox.ts),
 // собственного таймера и второго вызова `inbox_view` здесь нет.
 import { computed, onErrorCaptured, onMounted, onUnmounted, ref } from "vue";
-import { pairingShell, toUiError } from "./api";
+import { isPhoneClient, isRpcTransport, pairingShell, toUiError } from "./api";
 import { degradedBanner } from "./homes-view";
 import { subscribeWait, waitError, waitSnapshot } from "./inbox";
 import { activeSnapshot, subscribeActive } from "./active";
@@ -20,6 +20,7 @@ import { windowBridge } from "./pairingNative";
 import type { PairTask } from "./pairingNative";
 import { pairingRunner, setPairingRunner, watchScans } from "./pairingWatch";
 import { pairNotice } from "./pairState";
+import { closeStream, openStream, streamBreak } from "./stream";
 import { sessionStore } from "./session";
 import { fmtTime } from "./settings";
 import type { SessionInfo, UiError } from "./types";
@@ -34,6 +35,9 @@ const shownError = computed(() => error.value ?? waitError.value);
 const runningCount = computed(() => activeSnapshot.value?.rows?.length ?? 0);
 const waitingCount = computed(() => waitSnapshot.value?.waiting?.length ?? 0);
 const degraded = computed(() => degradedBanner(session.value));
+// Экран «Телефон» управляет ДОСТУПОМ этой машины: на самом телефоне его нет —
+// там нечего включать, и машинная команда честно не зовётся (REQ-SRV-05 AC4).
+const machineSurface = !isRpcTransport();
 // Ошибка отрисовки экрана не должна оставлять пустое окно: белый (тёмный) экран
 // без единого слова — худший вид поломки, человек не знает даже, что случилось.
 const renderError = ref<string | null>(null);
@@ -60,13 +64,28 @@ onMounted(async () => {
   try {
     await sessionStore.refresh();
   } catch (e) {
-    error.value = toUiError(e);
+    const refusal = toUiError(e);
+    // Телефон своего дома не имеет: «сервер не запущен» здесь значит «ещё не
+    // подключён к машине». Показываем экран, где вводят код, а не пустые
+    // экраны с ошибкой (живой прецедент 24.11: ни поля, ни кнопки не было).
+    // Телефон своего дома не имеет: любой отказ открыть сессию здесь значит
+    // «ещё не подключён к машине». Показываем экран, где вводят код, а не
+    // пустые экраны с ошибкой (живой прецедент 24.11: ни поля, ни кнопки не было).
+    if (isPhoneClient() && !window.location.hash.startsWith("#/pair")) {
+      window.location.hash = "#/pair?step=enter";
+      return;
+    }
+    error.value = refusal;
   }
   unsubscribe = subscribeWait();
   unsubscribeActive = subscribeActive();
+  // Поток сервера — ОДИН на приложение (REQ-SRV-06): без задачи он несёт
+  // активные работы; карточка задачи переоткрывает его с её идентификатором.
+  void openStream(null);
   // Отзыв доступа замечает сама страница, которую отдала машина — и в
   // браузере, и в окне приложения это один и тот же опрос `/pair`
-  // (REQ-QRAPP-05; сеть в Rust запрещена гейтом `no-network`).
+  // (REQ-QRAPP-05; собственных сетевых вызовов в Rust нет — платформенные
+  // клиенты ходят по местной двери сервера, гейт `no-network` соблюдён).
   stopPairing = subscribePairing();
   pairingNotice.value = readNotice(window.location.search);
   // Приглашение проводит СВОЯ страница приложения: у неё есть мост в Rust.
@@ -99,6 +118,7 @@ onUnmounted(() => {
   window.removeEventListener("hashchange", clearRenderError);
   unsubscribe?.();
   unsubscribeActive?.();
+  closeStream();
   stopPairing?.();
   stopScans?.();
   setPairingRunner(null);
@@ -120,8 +140,9 @@ onUnmounted(() => {
         </RouterLink>
         <RouterLink to="/homes">Дома</RouterLink>
         <RouterLink to="/models">Связка модели</RouterLink>
-        <RouterLink to="/lan">Телефон</RouterLink>
+        <RouterLink v-if="machineSurface" to="/lan">Телефон</RouterLink>
         <RouterLink to="/usage">Расход</RouterLink>
+        <RouterLink to="/merge">Вливание</RouterLink>
         <RouterLink to="/ops">Операции API</RouterLink>
       </nav>
       <div class="statusbar" v-if="session">
@@ -141,6 +162,12 @@ onUnmounted(() => {
       </div>
       <div v-if="degraded" class="errorbox">
         <span class="code">{{ session?.degraded_from?.code }}</span>{{ degraded }}
+      </div>
+      <!-- Поток состояния оборвался (REQ-SRV-06 AC3): экран прямо говорит,
+           что живые данные больше не идут, и не выдаёт последний снимок за
+           текущий. Восстановится — пометка уйдёт сама. -->
+      <div v-if="streamBreak" class="errorbox" data-testid="stream-break">
+        <span class="code">{{ streamBreak.code }}</span>{{ streamBreak.message }}
       </div>
       <!-- Доступ отозван (или машина замолчала): экран честно говорит, что
            случилось, и не стирает уже показанные данные молча — они остаются,

@@ -26,6 +26,7 @@
 //! Code and probe output live in the per-item `evidence` layer (REQ-QH-04),
 //! never inside the visible one-line summary.
 
+use schemars::JsonSchema;
 pub mod first_layer;
 pub mod present;
 
@@ -99,7 +100,7 @@ pub const LEAD_ANCHORS: &str =
 /// Summary lines never carry code: this is the hard cap of the visible line.
 const SUMMARY_MAX: usize = 160;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct HumanReportView {
     /// The stored shape version (`HUMAN_VIEW_VERSION` at assembly time).
     pub version: u32,
@@ -117,7 +118,7 @@ pub struct HumanReportView {
     pub max_blocked_weight: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct HumanHeadline {
     /// Human verdict word: ПРОШЁЛ / НЕ ПРОШЁЛ / ВЕРДИКТ НЕ ГОТОВ.
     pub verdict: String,
@@ -134,7 +135,7 @@ pub struct HumanHeadline {
     pub counts: HumanCounts,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default, JsonSchema)]
 pub struct HumanCounts {
     pub blocks: usize,
     pub nuances: usize,
@@ -170,7 +171,7 @@ impl HumanCounts {
 /// producer, this parser and the stored schema all read the same constants
 /// (rework R3/R5). An unknown token is `None`, never a default.
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct HumanGroup {
     /// blocks | nuances | anchors | unchecked
     pub key: String,
@@ -181,7 +182,7 @@ pub struct HumanGroup {
     pub items: Vec<HumanItem>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct HumanItem {
     /// Check id or gate id — the identity the operator cites back.
     pub id: String,

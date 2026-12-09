@@ -18,13 +18,14 @@ use chrono::{Local, Utc};
 use devai_core::types::Task;
 use devai_store::config::UsagePolicy;
 use devai_store::{Store, UsageGroup, UsageQuery};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{Api, ApiResult};
 
 /// The declared budgets of the home, as a read reports them. `None` is «без
 /// лимита» — the surfaces spell that out (REQ-USG-04 AC3).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BudgetLimits {
     pub run: Option<u64>,
     pub task: Option<u64>,
@@ -119,7 +120,7 @@ fn day_bounds(now: chrono::DateTime<Utc>) -> (chrono::DateTime<Utc>, chrono::Dat
 }
 
 /// One run of a task with its spend — the card's run table.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RunUsageView {
     pub execution: String,
     pub role: String,
@@ -141,7 +142,7 @@ pub struct RunUsageView {
 /// model and the number of runs, the number of runs with an UNKNOWN spend,
 /// and the ONE sentence the card prints. With no limit the text is «без
 /// лимита» — never «0 из 0».
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskUsageView {
     pub task: String,
     pub task_name: String,
@@ -168,7 +169,7 @@ pub struct TaskUsageView {
 }
 
 /// One aggregation row of `usage.summary` (REQ-USG-03).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageBucketView {
     /// The group's key: the task id, the role slug or the model name. Empty
     /// for the totals row.
@@ -189,7 +190,7 @@ pub struct UsageBucketView {
 /// `usage.summary` — the ONE read operation of the spend (REQ-USG-03): sums
 /// and run counts by task / role / model over a day / week / month window.
 /// Read-only by construction: it touches no state and writes no row.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryView {
     /// `day` | `week` | `month` | `all`.
     pub period: String,
@@ -208,7 +209,7 @@ pub struct UsageSummaryView {
 /// The «на сколько хватит» forecast (REQ-USG-08 AC3/AC4): an ESTIMATE from
 /// the current pace, shown only when the period holds enough runs with a
 /// known spend. `available = false` carries the honest reason instead.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageForecastView {
     pub available: bool,
     /// The ONE sentence: the estimate with its marker, or «данных мало» with
@@ -221,7 +222,7 @@ pub struct UsageForecastView {
 /// The overall spend screen's single read (REQ-USG-08): today, this month,
 /// the top tasks by spend, the forecast and the day-gate note when the day
 /// budget stands exhausted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageOverviewView {
     pub day: UsageSummaryView,
     pub month: UsageSummaryView,
@@ -407,6 +408,20 @@ impl Api {
 
     /// `usage.overview` (REQ-USG-08): ONE read for the whole spend screen —
     /// today, this month, the top tasks, the forecast and the day gate.
+    /// The declared budgets of THIS home, read from the same loader the engine
+    /// uses. A pure read: no runs, no writes, no side effects — the answer the
+    /// «Расход» screen and `devai budget` print.
+    pub fn usage_limits(&self) -> ApiResult<BudgetLimits> {
+        let policy =
+            devai_store::config::load_usage_policy(&self.home.join("config").join("workflow"))?;
+        Ok(BudgetLimits {
+            run: policy.budgets.run,
+            task: policy.budgets.task,
+            day: policy.budgets.day,
+            raised_to: None,
+        })
+    }
+
     pub fn usage_overview(&self) -> ApiResult<UsageOverviewView> {
         let policy = self.usage_policy()?;
         let now = Utc::now();
@@ -603,5 +618,186 @@ impl Api {
             Utc::now(),
         )?;
         Ok(Some(refusal.line))
+    }
+}
+
+/// The budgets as the human set them, written into the home's DECLARED data
+/// (`config/workflow/usage.yaml`). The platform's loader merge-scans that
+/// directory, so this one section is the whole act — nothing is cached and no
+/// restart is needed: the next launch reads the file again.
+///
+/// The document is edited IN PLACE, line by line, so the operator's comments
+/// and any prices already declared survive. A home without the file gets a
+/// minimal one: absence already means the factory values, and writing the
+/// human's numbers as data is exactly what «где это менять» answers.
+pub fn write_home_budgets(
+    config_dir: &std::path::Path,
+    budgets: &devai_store::config::TokenBudgets,
+) -> Result<std::path::PathBuf, std::io::Error> {
+    let dir = config_dir.join("workflow");
+    std::fs::create_dir_all(&dir)?;
+    // Бюджеты — настройка ЧЕЛОВЕКА, а не файл сборки: пишем в
+    // `usage.local.yaml`, который лоадер читает ПОСЛЕ базового `usage.yaml`.
+    // Обновление софта трогает только базовый файл, и настройки не теряются.
+    let path = dir.join("usage.local.yaml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            "# Token budgets of THIS home — written by `devai usage budget`.\n\
+             # run: tokens one run may spend; task: one task; day: all runs of a\n\
+             # calendar day. 0 or an empty value means «без лимита».\n\
+             usage:\n  budgets:\n    run: 0\n    task: 0\n    day: 0\n"
+                .to_string()
+        }
+        Err(e) => return Err(e),
+    };
+    let next = set_budgets_in_document(&text, budgets);
+    let tmp = path.with_extension("yaml.tmp");
+    std::fs::write(&tmp, next)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// Pure line edit of the `usage.budgets` block: keeps every other line byte for
+/// byte, replaces the three numbers, and creates the block when the file has a
+/// `usage:` section but no `budgets:` one. A zero is written as `0` — the same
+/// spelling the loader reads as «без лимита».
+pub fn set_budgets_in_document(text: &str, budgets: &devai_store::config::TokenBudgets) -> String {
+    let value = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "0".into());
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let key = |k: &str, v: &str| format!("    {k}: {v}");
+
+    // Locate `usage:` and, inside it, `budgets:`.
+    let usage_at = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("usage:") && !l.starts_with(' '));
+    let Some(usage_at) = usage_at else {
+        // No section at all: append the whole block, the file keeps its text.
+        let mut out = text.to_string();
+        if !out.ends_with('\n') && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "usage:\n  budgets:\n    run: {}\n    task: {}\n    day: {}\n",
+            value(budgets.run),
+            value(budgets.task),
+            value(budgets.day)
+        ));
+        return out;
+    };
+    let block_end = lines[usage_at + 1..]
+        .iter()
+        .position(|l| !l.starts_with(' ') && !l.trim().is_empty())
+        .map(|i| usage_at + 1 + i)
+        .unwrap_or(lines.len());
+    let budgets_at =
+        (usage_at + 1..block_end).find(|&i| lines[i].trim_start().starts_with("budgets:"));
+    let Some(budgets_at) = budgets_at else {
+        // `usage:` exists, `budgets:` does not: put it right under the section.
+        lines.insert(usage_at + 1, "  budgets:".to_string());
+        for (k, v) in [
+            ("run", value(budgets.run)),
+            ("task", value(budgets.task)),
+            ("day", value(budgets.day)),
+        ] {
+            lines.insert(usage_at + 2, key(k, &v));
+        }
+        return lines.join("\n") + "\n";
+    };
+    // Replace the three values inside the block (creating a missing key).
+    let mut i = budgets_at + 1;
+    let mut end = block_end;
+    while i < end {
+        let trimmed = lines[i].trim_start().to_string();
+        let indent = lines[i].len() - trimmed.len();
+        if !lines[i].trim().is_empty() && indent <= 2 {
+            break;
+        }
+        for (k, v) in [
+            ("run", value(budgets.run)),
+            ("task", value(budgets.task)),
+            ("day", value(budgets.day)),
+        ] {
+            if trimmed.starts_with(&format!("{k}:")) {
+                lines[i] = key(k, &v);
+            }
+        }
+        i += 1;
+    }
+    end = end.min(lines.len());
+    // A block that named only some keys gets the rest.
+    for (k, v) in [
+        ("run", value(budgets.run)),
+        ("task", value(budgets.task)),
+        ("day", value(budgets.day)),
+    ] {
+        let present = lines[budgets_at + 1..end]
+            .iter()
+            .any(|l| l.trim_start().starts_with(&format!("{k}:")));
+        if !present {
+            lines.insert(budgets_at + 1, key(k, &v));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use devai_store::config::TokenBudgets;
+
+    fn b(run: u64, task: u64, day: u64) -> TokenBudgets {
+        TokenBudgets {
+            run: Some(run),
+            task: Some(task),
+            day: Some(day),
+        }
+    }
+
+    #[test]
+    fn the_act_rewrites_the_three_numbers_and_keeps_every_other_line() {
+        // Комментарии оператора и объявленные цены — ДАННЫЕ, а не украшение:
+        // правка бюджетов не имеет права их потерять.
+        let doc = "# наши лимиты\nusage:\n  budgets:\n    run: 8000000\n    \n\
+                   task: 50000000\n    day: 200000000\n  prices:\n    - model: m\n\
+                   \x20     input_per_million: 0.27\n";
+        let next = set_budgets_in_document(doc, &b(30_000_000, 90_000_000, 300_000_000));
+        assert!(next.contains("run: 30000000"), "{next}");
+        assert!(next.contains("task: 90000000"), "{next}");
+        assert!(next.contains("day: 300000000"), "{next}");
+        assert!(next.contains("# наши лимиты"), "комментарий выжил: {next}");
+        assert!(
+            next.contains("input_per_million: 0.27"),
+            "цены выжили: {next}"
+        );
+    }
+
+    #[test]
+    fn a_zero_is_written_as_zero_because_the_loader_reads_it_as_no_limit() {
+        let next = set_budgets_in_document("usage:\n  budgets:\n    run: 5\n", &b(0, 0, 0));
+        assert!(next.contains("run: 0"), "{next}");
+        assert!(next.contains("task: 0"), "недостающий ключ дописан: {next}");
+        assert!(next.contains("day: 0"), "{next}");
+    }
+
+    #[test]
+    fn a_document_without_the_section_gains_one_and_keeps_its_own_text() {
+        let next = set_budgets_in_document("# только цены\nprices: []\n", &b(1, 2, 3));
+        assert!(next.starts_with("# только цены"), "{next}");
+        assert!(next.contains("usage:\n  budgets:\n    run: 1"), "{next}");
+    }
+
+    #[test]
+    fn the_written_document_is_accepted_by_the_platform_loader() {
+        // Сквозная проверка: то, что записал акт, читается ТЕМ ЖЕ загрузчиком,
+        // которым пользуется движок перед стадией — иначе «объявлено» и
+        // «действует» разошлись бы.
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = dir.path();
+        write_home_budgets(cfg, &b(30_000_000, 90_000_000, 300_000_000)).unwrap();
+        let policy = devai_store::config::load_usage_policy(&cfg.join("workflow")).unwrap();
+        assert_eq!(policy.budgets.run, Some(30_000_000));
+        assert_eq!(policy.budgets.task, Some(90_000_000));
+        assert_eq!(policy.budgets.day, Some(300_000_000));
     }
 }

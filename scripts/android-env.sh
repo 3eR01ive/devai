@@ -28,6 +28,15 @@ else
   rm -f "$_shim/cargo"
 fi
 
+# C-крейты (ring — TLS двери телефона) собираются NDK-компилятором под arm64:
+# без явных CC/AR сборка падает «failed to run custom build command for ring».
+if [ -n "${NDK_HOME:-}" ] && [ -d "$NDK_HOME" ]; then
+    _ndk_bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    export CC_aarch64_linux_android="$_ndk_bin/aarch64-linux-android24-clang"
+    export AR_aarch64_linux_android="$_ndk_bin/llvm-ar"
+    export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$_ndk_bin/aarch64-linux-android24-clang"
+fi
+
 missing=()
 [ -x "$JAVA_HOME/bin/java" ] || missing+=("JDK 21 ($JAVA_HOME)")
 [ -d "$ANDROID_HOME/platforms" ] || missing+=("Android SDK ($ANDROID_HOME)")

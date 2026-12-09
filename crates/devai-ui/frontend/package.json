@@ -7,6 +7,7 @@
     "dev": "vite",
     "gen:codes": "node scripts/gen-home-codes.mjs && node scripts/gen-pair-vocabulary.mjs",
     "build": "npm run gen:codes && vite build",
+    "postbuild": "python3 ../scripts/inline-frontend.py",
     "typecheck": "npm run gen:codes && vue-tsc --noEmit",
     "preview": "vite preview",
     "test": "node scripts/gen-pair-vocabulary.mjs --check && vitest run && node --import ./tests/support/register-ts.mjs --test tests/*.test.ts",

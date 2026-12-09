@@ -15,6 +15,7 @@ use devai_store::Store;
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -45,6 +46,7 @@ fn devai_json(home: &Path, args: &[&str]) -> serde_json::Value {
 
 /// A refusal: the command must exit nonzero; returns its stderr.
 fn devai_refused(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -115,6 +117,45 @@ fn running_exec_id(home: &Path, task_id: &str) -> String {
         .to_string()
 }
 
+/// A RUNNING row whose owner is PROVABLY gone — the shape a crashed server
+/// leaves behind. The row cannot be produced through `exec start` any more:
+/// an execution opened that way belongs to the LIVE server (REQ-SRV-01), and
+/// that is the point of the split. The test writes the row straight through
+/// the store with the pid of a reaped child, which is exactly what the guard
+/// has to triage as an ORPHAN.
+fn dead_owner_exec(home: &Path, task_id: &str) -> String {
+    let mut child = Command::new("true").spawn().expect("a short-lived child");
+    let dead_pid = child.id();
+    child.wait().expect("the child is reaped");
+    let id = devai_core::types::new_id();
+    Store::open(home)
+        .unwrap()
+        .start_execution(&devai_core::types::RoleExecution {
+            id,
+            task_id: uuid::Uuid::parse_str(task_id).unwrap(),
+            role_slug: "requirements-analyst".into(),
+            role_version: 1,
+            agent_name: Some("mock".into()),
+            status: devai_core::types::ExecutionStatus::Running,
+            inputs: vec![],
+            summary: None,
+            error: None,
+            started_at: chrono::Utc::now(),
+            finished_at: None,
+            workspace_revision: None,
+            attempt: 1,
+            parent_execution: None,
+            failure_class: None,
+            owner_pid: Some(dead_pid as i64),
+            owner_host: devai_runtime::liveness::current_host(),
+            owner_process_start: None,
+            bundle: None,
+            run_id: None,
+        })
+        .unwrap();
+    id.to_string()
+}
+
 /// A live-enough task to host executions: DRAFT → ANALYSIS.
 fn analysis_task(home: &Path, title: &str) -> String {
     let t = devai_json(home, &["task", "new", title, "--description", ""]);
@@ -131,19 +172,7 @@ fn second_start_is_refused_by_name_and_a_dead_owner_is_reclaimed() {
     devai(h, &["init"]);
     let id = analysis_task(h, "guard double start");
 
-    devai(
-        h,
-        &[
-            "exec",
-            "start",
-            &id,
-            "--role",
-            "requirements-analyst",
-            "--agent",
-            "mock",
-        ],
-    );
-    let exec_a = running_exec_id(h, &id);
+    let exec_a = dead_owner_exec(h, &id);
 
     // REQ-SW-02 CLI path: the refusal is LOUD, names BOTH ids and the only
     // human exits. The opening CLI child is gone, so the blocker is labeled
@@ -196,10 +225,13 @@ fn second_start_is_refused_by_name_and_a_dead_owner_is_reclaimed() {
             "--wait",
         ],
     );
+    // Прогон дошёл до КОНЦА цепочки; гейт круга спрашивает человека, и только
+    // его «на подпись» открывает гейт подписи.
     assert_eq!(
-        r["gate"], "WAITING_APPROVAL",
-        "a provably dead owner no longer blocks the run: {r}"
+        r["gate"]["HOLD"], "WAITING_FOR_INPUT",
+        "the chain ends on the review gate, not on the signature gate: {r}"
     );
+    common::sign_off_if_asked(home.path(), &id);
     let closed = devai_json(h, &["exec", "get", &exec_a]);
     assert_eq!(
         closed["status"], "FAILED",
@@ -296,19 +328,7 @@ fn publication_into_a_closed_row_is_refused() {
     std::fs::write(&spec, "{\"requirements\": []}").unwrap();
     let spec_str = spec.to_str().unwrap();
 
-    devai(
-        h,
-        &[
-            "exec",
-            "start",
-            &id,
-            "--role",
-            "requirements-analyst",
-            "--agent",
-            "mock",
-        ],
-    );
-    let exec_a = running_exec_id(h, &id);
+    let exec_a = dead_owner_exec(h, &id);
     // Still RUNNING: publication passes the gate regardless of liveness.
     devai(
         h,
@@ -529,6 +549,7 @@ fn statement_ok(home: &std::path::Path, id: &str) {
     let body = r#"{"verdict":"APPROVED","human_paragraph":"Сейчас постановка проверена: названы пользователь, наблюдаемый результат, границы и объём работы, поэтому аналитику не придётся ничего домысливать по дороге. После этой проверки задача переходит к анализу, где появится первая версия требований с вопросами к человеку.","checklist":[{"item":"user","ok":true},{"item":"observable","ok":true},{"item":"boundaries","ok":true},{"item":"volume","ok":true},{"item":"acceptance","ok":true},{"item":"single_milestone","ok":true}]}"#;
     let p = home.join("statement-review.json");
     std::fs::write(&p, body).unwrap();
+    common::ensure_server(home);
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -549,3 +570,5 @@ fn statement_ok(home: &std::path::Path, id: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+mod common;

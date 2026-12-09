@@ -21,6 +21,7 @@ use devai_store::{ArtifactDraft, Store};
 use tempfile::TempDir;
 
 fn devai(home: &Path, args: &[&str]) -> String {
+    common::ensure_server(home);
     let out = Command::new(env!("CARGO_BIN_EXE_devai"))
         .arg("--home")
         .arg(home)
@@ -179,3 +180,5 @@ fn report_channel_marks_a_returned_report_stale_and_names_the_running_reaudit() 
 fn proc() -> &'static devai_core::process::Process {
     devai_core::process::Process::factory()
 }
+
+mod common;

@@ -86,11 +86,11 @@ function wireHomes() {
   installInvoke((cmd, raw) => {
     const args = (raw ?? {}) as Args;
     switch (cmd) {
-      case "homes_list":
+      case "home.list":
         listCalls += 1;
         if (listFailure) throw listFailure;
         return [...rows];
-      case "homes_add": {
+      case "home.add": {
         const path = args.path as string;
         addCalls.push(path);
         if (addFailure) throw addFailure;
@@ -318,7 +318,7 @@ test("HomesView: кнопка «Обновить» перечитывает ре
 test("ProjectsView: смена фильтра-дома перечитывает projects_all и меняет строки", async () => {
   const calls: (string | null)[] = [];
   installInvoke((cmd, raw) => {
-    if (cmd !== "projects_all") {
+    if (cmd !== "home.projects_all") {
       throw new Error(`unexpected command in the filter test: ${cmd}`);
     }
     const filter = ((raw ?? {}) as Args).home as string | null;

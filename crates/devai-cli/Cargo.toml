@@ -13,9 +13,12 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 devai-api.workspace = true
+devai-client.workspace = true
 devai-core.workspace = true
+devai-server.workspace = true
 devai-runtime.workspace = true
 dirs.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 
@@ -26,3 +29,6 @@ rusqlite.workspace = true
 # moved from [dependencies] to dev-only, where tests inspect stored rows.
 devai-store.workspace = true
 chrono.workspace = true
+# The test harness gives the server a parent-death signal (no stray platform
+# process outlives a test run).
+libc = "0.2"

@@ -4,25 +4,23 @@
 //! нужен lib-таргет с `mobile_entry_point` (без него `cargo tauri android build`
 //! падает «no library targets found»). Бинарь `main.rs` — тонкая обёртка.
 //!
-//! Architecture (per the approved spec and the operator's ratified answers):
-//!   * Rust process: opens the ACTIVE store-home as an OBSERVATION
-//!     (`Api::open_observed`; the migrating bootstrap is used only for a
-//!     home that does not exist yet — REQ-HOME-09) and holds the homes
-//!     registry of the control home (REQ-HOME-01); publishes read-only
-//!     Tauri commands, one per published registry operation (`commands.rs`).
-//!     The webview has no other door to data — REQ-API-08 dogfood: no
-//!     store access.
+//! Architecture (REQ-SRV-05, the server split of task 01a1e0d0):
+//!   * The PLATFORM is `devai demon`: it opens the home, owns the store and
+//!     is the single writer. The window does not open a home at all — not
+//!     even read-only. It reads the homes registry (machine state, which home
+//!     the operator watches) and names operations (`commands::platform_call`)
+//!     that the server answers.
+//!   * Rust process: the MACHINE half — the folder picker, the tray, the LAN
+//!     access switch, the stream address — plus the one platform door
+//!     (`commands.rs`). With no server the door answers the typed `no_server`
+//!     refusal naming `devai demon`, and the window shows that instead of
+//!     working around it (REQ-SRV-02 AC1).
 //!   * Frontend: Vue + TypeScript (OQ-UI-2, operator's override), served
-//!     from `frontend/dist` (built by Vite before `cargo build`).
-//!   * The API is an in-process library (OQ-1 ratified); no daemon exists
-//!     in v1, so the commands call `devai-api` directly.
-//!   * Read-only for domain data (OQ-UI-6): answering questions, approvals
-//!     and every other gate action stay in the CLI. Homes-registry
-//!     management (add/enable/activate) is the allowed platform plane
-//!     whose single write target is the registry file of the control home
-//!     (REQ-HOME-06); a broken home is no longer a startup death — the
-//!     window opens, the home renders unavailable with its path (REQ-HOME-07
-//!     replaces the old exit-2-on-bad-home behavior for observed homes).
+//!     from `frontend/dist` (built by Vite before `cargo build`). It calls
+//!     OPERATION NAMES (`api.ts` → `platform_call`); the phone page posts the
+//!     same `{op, args}` and the machine forwards it to the server.
+//!   * A broken home is not a startup death: the session watches the control
+//!     home and reports the failed home with its path (REQ-HOME-07).
 
 mod commands;
 mod lan;
@@ -33,15 +31,14 @@ use tauri::Manager;
 
 /// REQ-UI-01 + REQ-HOME-02: resolve the launch home through the unchanged
 /// ratified chain (DEVAI_HOME, else ~/.devai) and auto-register it in the
-/// homes registry. The session then opens the STORED ACTIVE home as an
-/// OBSERVATION (`Api::open_observed` — read-only, no migration ladder, no
-/// `user_version` bump); the migrating `Api::open` is used for exactly one
-/// case, a home that carries no store yet (first launch, REQ-HOME-09).
+/// homes registry. The session then names the STORED ACTIVE home — it does
+/// NOT open it: the store belongs to `devai demon` (REQ-SRV-05), and the
+/// window's startup is a registry read plus a disk check.
 fn bootstrap() -> session::Session {
-    // A stored active home that cannot be opened degrades the session to
-    // control-home observation with a typed cause in the status bar
-    // (REQ-HOME-07), never a silent re-assignment; only an unopenable
-    // CONTROL home is a startup error.
+    // A stored active home that cannot be shown degrades the session to the
+    // control home with a typed cause in the status bar (REQ-HOME-07), never
+    // a silent re-assignment; only an unusable CONTROL home (its registry
+    // cannot be read) is a startup error.
     // R3 quality return: the bootstrap refusal is typed (code + home +
     // message), so the process exit prints the machine code first — an
     // operator/consumer reads the KIND without parsing the sentence.
@@ -51,91 +48,65 @@ fn bootstrap() -> session::Session {
     })
 }
 
-/// The read-only command surface: one handler per published registry
-/// operation plus the homes-registry plane (REQ-HOME-05).
+/// Сканер QR — только там, где есть камера (телефон). На десктопе плагин
+/// отсутствует, поэтому возвращаем пустой плагин-заглушку: список плагинов
+/// собирается одним выражением, и ветвление живёт здесь, а не в `run()`.
+#[cfg(mobile)]
+fn camera_scanner<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri_plugin_barcode_scanner::init()
+}
+
+#[cfg(not(mobile))]
+fn camera_scanner<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("barcode-scanner-missing").build()
+}
+
+/// The window's command surface: ONE platform door (`platform_call`), the
+/// machine half, and the two places the window composes a display from a
+/// single published read. There is no handler per operation — a new operation
+/// on the server needs no build of this crate (REQ-SRV-04 AC4).
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        // The ONE platform door: an operation by name, its declared args, the
+        // server's answer. There is no command-per-operation list any more —
+        // the phone's `POST /rpc` forwards the same `{op, args}` to the same
+        // server, so neither surface can hold a second catalogue.
+        commands::platform_call,
+        // Machine half (REQ-SRV-05 AC4): facts about THIS process and THIS
+        // machine, not platform data.
         commands::session_info,
+        commands::stream_url,
         commands::registry_operations,
-        commands::homes_list,
-        commands::homes_add,
         commands::homes_set_enabled,
         commands::homes_activate,
-        commands::projects_all,
-        commands::tasks_all,
-        commands::projects_list,
-        commands::projects_get,
-        commands::tasks_list,
-        commands::task_get,
-        commands::task_status,
-        commands::task_signature,
-        commands::task_approve,
-        commands::task_reject,
-        commands::task_accept,
-        commands::task_return,
-        commands::task_run,
-        commands::task_progress,
-        commands::task_dependencies,
-        commands::task_report,
-        commands::task_events,
-        commands::task_decisions,
-        commands::task_active,
-        commands::task_workspace_changes,
-        commands::task_workspace_diff,
-        commands::task_workspace_diff_full,
-        commands::artifacts_list,
+        // Display composition over one published read.
         commands::artifact_content,
-        commands::questions_list,
-        commands::question_answer,
-        commands::task_cancel,
-        commands::task_resume,
-        commands::task_new,
-        commands::task_start,
-        commands::task_rewind,
-        commands::task_restate,
-        commands::agent_statuses,
-        commands::executions_list,
-        commands::execution_cancel,
-        commands::evaluation_rules,
-        commands::task_usage,
-        commands::usage_summary,
-        commands::usage_overview,
-        commands::exec_transcript,
-        commands::execution_get,
-        commands::workspace_live,
-        commands::workspace_live_diff,
-        commands::task_merge,
-        commands::source_slice,
-        commands::execution_liveness,
         commands::inbox_view,
-        commands::model_snapshot,
-        commands::model_probe,
-        commands::model_switch,
-        // LAN access from the phone (task 01a1be98): the same window-facing
-        // state machine the HTTP surface reads. The controls live with the
-        // phone plane (`lan::commands`), which owns their registration and
-        // their dispatch in ONE catalogue.
+        // LAN access from the phone (task 01a1be98): the door of the machine
+        // that shares itself, not platform data.
         lan::commands::lan_status,
         lan::commands::lan_enable,
         lan::commands::lan_disable,
         lan::commands::lan_new_invite,
+        lan::commands::lan_grant_invite,
         lan::commands::lan_disconnect,
-        commands::model_bundle_handle,
-        commands::model_bundle_check,
-        commands::model_bundle_create,
-        commands::model_bundle_update,
-        commands::model_bundle_delete,
         // The pairing handshake (task 01a1bf78): the app's OWN page asks what
         // to do with a scanned link and reports what the machine answered.
         // Window-local on purpose — the phone's `/rpc` door does not route
         // them, so a machine page can never repoint the app.
         lan::deeplink::pair_boot,
+        commands::debug_note,
+        lan::deeplink::pair_accept,
         lan::deeplink::pair_report,
     ]
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Провайдер подписей rustls выбираем ЯВНО и один раз: с выключенным
+    // aws-lc (он не собирается под Android) rustls не умеет угадать провайдера
+    // и паникует на первом TLS — так умирал LAN-сервер двери телефона.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     // The access state lives OUTSIDE the Tauri state object so the window
     // close hook and the HTTP server can share it (task 01a1be98).
     let control_home = session::resolve_control_home(&|k| std::env::var(k).ok());
@@ -185,8 +156,6 @@ pub fn run() {
             #[cfg(not(mobile))]
             let session = bootstrap();
             app.manage(commands::AppState {
-                api: Mutex::new(session.api),
-                homes: Mutex::new(session.homes),
                 session: Mutex::new(session.info),
                 lan: lan.clone(),
             });
@@ -228,6 +197,9 @@ pub fn run() {
         // JS API, never a data command (the api.ts door stays the only
         // path to platform data).
         .plugin(tauri_plugin_dialog::init())
+        // Камера-сканер существует только на телефоне: у десктопной сборки
+        // этой зависимости нет вовсе (crate `#![cfg(mobile)]`).
+        .plugin(camera_scanner())
         // The `devai://pair` scheme (task 01a1bf78): Android hands the scanned
         // link to THIS app, and the plugin forwards it to Rust — no hand-edited
         // manifest and no second app in the middle (REQ-QRAPP-02).

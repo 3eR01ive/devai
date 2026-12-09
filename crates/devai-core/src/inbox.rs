@@ -18,13 +18,14 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::types::TaskState;
 
 /// Which group of the wait section a stored state belongs to — the three
 /// tokens the section renders, declared in the table per state.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitGroup {
     /// The platform itself stands on the human (APPROVAL / WAITING_FOR_INPUT
@@ -48,7 +49,7 @@ impl Default for WaitGroup {
 /// variant whose `when` predicate the STORED data satisfies (today the
 /// parked-question / no-question split of WAITING_FOR_INPUT), never a code
 /// branch per case.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WaitVariant {
     /// Machine predicate token, one of [`WHEN_ALL`].
@@ -61,7 +62,7 @@ pub struct WaitVariant {
 }
 
 /// One stored state's row in the table.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct WaitStatePolicy {
     pub group: WaitGroup,
@@ -73,7 +74,7 @@ pub struct WaitStatePolicy {
 }
 
 /// The whole table: one entry per stored `TaskState` token.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct InboxWaitPolicy {
     pub states: BTreeMap<String, WaitStatePolicy>,

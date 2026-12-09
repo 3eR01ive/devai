@@ -14,6 +14,7 @@
 //! declared edges against [`crate::workflow::emitted_edges`] and refuses
 //! loudly. Nothing here reads or writes IO beyond the embedded factory bytes.
 
+use schemars::JsonSchema;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -34,7 +35,12 @@ use crate::types::TaskState;
 /// туда — отменённое дело можно продолжить, а не только начать заново.
 /// 7: человек может пройти путь заново с названной стадии (`rewind`); правка
 /// постановки — частный случай (rewind в STATEMENT).
-pub const SUPPORTED_PROCESS_VERSION: u32 = 7;
+/// 9: вердикт проверки больше не ведёт в подпись. Отказ проверки
+/// (`review_rejected`) уводит требования в АНАЛИЗ и означает круг, который
+/// платформа открывает сама по весу замечаний; подпись (`APPROVAL`) — только
+/// человеческий акт. Условие `review_finished` снято: вердикт стал фактом
+/// журнала, а не адресом перехода.
+pub const SUPPORTED_PROCESS_VERSION: u32 = 9;
 
 /// The special transition address: «the remembered working stage» of a hold
 /// (`return_state`), not a fixed state name. Spelled once.
@@ -68,9 +74,9 @@ pub mod process_condition {
     pub const STATEMENT_APPROVED: &str = "statement_approved";
     /// A requirements version was published (role publication or `revise`).
     pub const SPEC_PUBLISHED: &str = "spec_published";
-    /// The reviewer finished its report with a go verdict.
-    pub const REVIEW_FINISHED: &str = "review_finished";
-    /// The reviewer sent the requirements back for rework.
+    /// Проверка вернула требования в доработку: следующий круг «анализ →
+    /// проверка». Адрес — АНАЛИЗ; кто открывает круг (платформа по весу
+    /// замечаний или человек своим ответом) решает команда, имя ребра одно.
     pub const REVIEW_REJECTED: &str = "review_rejected";
     /// The operator signed the requirements gate.
     pub const HUMAN_APPROVED: &str = "human_approved";
@@ -84,6 +90,11 @@ pub mod process_condition {
     pub const HUMAN_RETURNED: &str = "human_returned";
     /// The operator released a hold.
     pub const HUMAN_RESUMED: &str = "human_resumed";
+    /// Человек взял назад СВОЙ возврат на доработку: отчёт, потушенный этим
+    /// возвратом, снова в силе, дело возвращается на приёмку. Без этой двери
+    /// возврат был билетом в один конец: принять можно только в QA, а отчёт
+    /// уже STALE — оставалось лишь сжечь ещё один прогон (16.11).
+    pub const HUMAN_UNRETURNED: &str = "human_unreturned";
     /// The role's launch failed (spawn/platform failure — never «the role
     /// worked», REQ-AR-13).
     pub const LAUNCH_FAILED: &str = "launch_failed";
@@ -115,7 +126,6 @@ pub mod process_condition {
         HUMAN_START,
         STATEMENT_APPROVED,
         SPEC_PUBLISHED,
-        REVIEW_FINISHED,
         REVIEW_REJECTED,
         HUMAN_APPROVED,
         HUMAN_REJECTED,
@@ -123,6 +133,7 @@ pub mod process_condition {
         HUMAN_ACCEPTED,
         HUMAN_RETURNED,
         HUMAN_RESUMED,
+        HUMAN_UNRETURNED,
         LAUNCH_FAILED,
         OUTCOME_MISSING,
         REWIND_TO_STATEMENT,
@@ -135,12 +146,8 @@ pub mod process_condition {
 
     /// The names that END a role's work normally. A role state must cover at
     /// least one of them, otherwise it can never leave on success.
-    pub const ROLE_FINISHES: &[&str] = &[
-        STATEMENT_APPROVED,
-        SPEC_PUBLISHED,
-        REVIEW_FINISHED,
-        IMPLEMENTATION_REPORTED,
-    ];
+    pub const ROLE_FINISHES: &[&str] =
+        &[STATEMENT_APPROVED, SPEC_PUBLISHED, IMPLEMENTATION_REPORTED];
     /// Names a role state MUST cover (REQ-AR-14): a role can always fail to
     /// launch or vanish, and a state that cannot express those strands.
     pub const ROLE_REQUIRED: &[&str] = &[LAUNCH_FAILED, OUTCOME_MISSING];
@@ -181,7 +188,7 @@ impl HoldKind {
 }
 
 /// One state of the declared process.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessState {
     /// The `TaskState` wire name (e.g. `IMPLEMENTATION`).
@@ -198,7 +205,7 @@ pub struct ProcessState {
 }
 
 /// One declared transition: `from` + condition name `on` → `to`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessTransition {
     pub from: String,
@@ -209,7 +216,7 @@ pub struct ProcessTransition {
 /// The declared brakes (REQ-AR-09/13). A tripped brake parks the task in
 /// `park_state` with the reason and the counter; nothing auto-continues from
 /// a park.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessBrakes {
     /// The attempt limit: how many COMPLETED executions of ONE role may pass
@@ -239,7 +246,7 @@ pub struct ProcessBrakes {
 /// work that series compares. A third series is a declaration edit, not a code
 /// catalog; a state judged by two series is refused at init, so the reading is
 /// unambiguous.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessSeries {
     /// The stage token the convergence slice publishes (`spec_review`, ...).
@@ -249,7 +256,7 @@ pub struct ProcessSeries {
 }
 
 /// The declared address of every custody hold.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessHolds {
     pub pause: String,
@@ -333,7 +340,7 @@ pub enum Target {
 }
 
 /// The whole process declaration.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
     pub version: u32,

@@ -85,4 +85,16 @@ for b in devai devai-ui; do
         fi
     fi
 done
+# Стабильная копия для ЖИВОГО сервера: `devai demon`, запущенный из ./bin/devai
+# или target/, держит inode, который пересборка заменяет, — и тогда запускать
+# роли нечем («no platform runner binary»: так задача парковалась по тормозу).
+# build.sh обновляет и ~/.local/bin/devai, чтобы раннер было где найти.
+if mkdir -p "$HOME/.local/bin" 2>/dev/null; then
+    tmp="$HOME/.local/bin/.devai.new.$$"
+    if cp "bin/devai" "$tmp" && mv -f "$tmp" "$HOME/.local/bin/devai"; then
+        echo "~/.local/bin/devai <- bin/devai (стабильный путь для devai demon)"
+    else
+        rm -f "$tmp"
+    fi
+fi
 echo "built ($PROFILE). launch: ./bin/devai-ui  (with vite on 127.0.0.1:1420 for debug)"

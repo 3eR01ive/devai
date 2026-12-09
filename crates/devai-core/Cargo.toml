@@ -7,6 +7,7 @@ description = "Devai domain: entities, workflow state machine, sovereignty rules
 
 [dependencies]
 chrono.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

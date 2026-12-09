@@ -77,10 +77,11 @@ fn to_implementation(store: &Store) -> (Task, Artifact, Artifact) {
     );
     t = store.get_task(&t.id.to_string()).unwrap();
 
+    // Ревью больше не ведёт в подпись само: дверь открывает человеческий акт.
     commit(
         store,
         &t,
-        workflow::review_recorded(&proc(), &t, Verdict::Approved, None, "reviewer", now()).unwrap(),
+        workflow::review_signed_off(&proc(), &t, "reviewer", now()).unwrap(),
     );
     t = store.get_task(&t.id.to_string()).unwrap();
     commit(

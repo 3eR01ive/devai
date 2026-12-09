@@ -967,6 +967,334 @@ fn contracts_raw() -> Vec<(&'static str, u32, &'static str)> {
   }
 }"#,
         ),
+        // v4 (16.11): `requirement_coverage` and `test_results` declare their shape — a bare
+        // «array of objects» gave the role nothing to fill and burned runs in the form loop
+        (
+            "implementation-report",
+            4,
+            r#"{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Implementation Report v4 — requirement_coverage has a declared shape",
+  "description": "Same required set as @2 plus the ratified OQ-HP-1/6 obligation: `human_paragraph` is a REQUIRED top-level string — the plain-words explanation the operator reads FIRST at the acceptance gate: what was actually done in this run and what changed in the code (REQ-HP-05 presentation; volume window, explanation slots and overlap limits live in config/workflow/humanize.yaml and are enforced by the deterministic detector, never restated here). @2's stamping is unchanged: after a writing execution the engine STAMPS `branch`, `worktree` and `commit` with ground-truth repository state and re-validates the published body — the paragraph written by the role must pass that re-validation untouched (no read-time rewriting, REQ-HP-07).",
+  "type": "object",
+  "required": [
+    "branch",
+    "patch",
+    "test_results",
+    "human_paragraph"
+  ],
+  "properties": {
+    "branch": {
+      "type": "string",
+      "description": "the platform-created `rework/<task-id>` branch (stamped)"
+    },
+    "worktree": {
+      "type": "string",
+      "description": "the isolation worktree directory under DEVAI_HOME the execution ran in (stamped)"
+    },
+    "commit": {
+      "type": "string",
+      "description": "full SHA of the resulting platform commit on that branch (stamped)"
+    },
+    "patch": {
+      "type": "string",
+      "description": "artifact id or reference to diff"
+    },
+    "human_paragraph": {
+      "type": "string",
+      "description": "the human explanation of the implementation in plain words: what happens now and what changed"
+    },
+    "test_results": {
+      "type": "object",
+      "description": "real outcomes of build/tests",
+      "properties": {
+        "build": {
+          "type": "string",
+          "description": "the build command and its outcome"
+        },
+        "tests": {
+          "type": "string",
+          "description": "the test command(s) and their outcome"
+        },
+        "notes": {
+          "type": "string",
+          "description": "anything the two lines above cannot carry"
+        }
+      },
+      "additionalProperties": true
+    },
+    "requirement_coverage": {
+      "type": "array",
+      "description": "one entry per requirement of the spec: what was done for it and how it is proven",
+      "items": {
+        "type": "object",
+        "required": [
+          "requirement",
+          "state",
+          "evidence"
+        ],
+        "properties": {
+          "requirement": {
+            "type": "string",
+            "description": "requirement id exactly as written in the spec (e.g. REQ-SRV-01)"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "done",
+              "partial",
+              "not_done"
+            ],
+            "description": "how far this requirement is met by this run"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "where it is proven: test name, command output, or path:line"
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}"#,
+        ),
+        // v2 (16.11): `scores` is a DECLARED map (check-id -> number), not an anonymous object
+        (
+            "evaluation-assessment",
+            2,
+            r#"{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Evaluation Assessment v2 — scores is a declared map",
+  "description": "What the quality-auditor agent emits. Scores only for checks it is allowed to score; no verdict (the platform computes it). Every score below 1.0 must carry evidence or appear in gaps.",
+  "type": "object",
+  "required": [
+    "scores",
+    "findings",
+    "gaps"
+  ],
+  "properties": {
+    "scores": {
+      "type": "object",
+      "description": "check-id -> anchor score in [0,1]",
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "text",
+          "evidence"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "what + file:line + what it leads to"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "reason"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}"#,
+        ),
+        // v5 (16.11): `change_history` items declare their shape instead of a bare object
+        (
+            "requirements-specification",
+            5,
+            r#"{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Requirements Specification v5 — change_history has a declared shape",
+  "description": "Same shape as @3 (every required key declared in properties; WRITE: omit optional fields you cannot fill, never null; READ: an explicit null on an optional field reads as absence) plus the REQ-TN-02 obligation: `task_name` is a REQUIRED top-level string — the short human signboard of the TASK ITSELF, worded from the meaning of this specification (one current name on the task, replaced whole by every new CURRENT version; the formal title of the creator is never rewritten). The volume window, the single-line rule and the field-name discipline live in config/workflow/task-name.yaml and are enforced by the deterministic mechanical detector (REQ-TN-05), never restated as literals in this schema. `human_paragraph` keeps its @3 obligation. `task_id` is stamped by the platform from stored data; `business_description` is completed from the stored task description when skipped; `version` is role-owned (rework bumps it).",
+  "type": "object",
+  "required": [
+    "version",
+    "requirements",
+    "unknowns",
+    "assumptions",
+    "human_paragraph",
+    "task_name"
+  ],
+  "properties": {
+    "task_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "optional in the reply — the platform stamps the stored task id before publishing"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "source": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "initial description or reference"
+    },
+    "business_description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "optional in the reply — the platform completes it from the stored task description when absent"
+    },
+    "human_paragraph": {
+      "type": "string",
+      "description": "the human explanation of the artifact, in plain words: what happens now and what will change (required slots, volume window and overlap limits come from config/workflow/humanize.yaml — never restated here)"
+    },
+    "task_name": {
+      "type": "string",
+      "description": "the short human signboard of the task, in the language of the business description; the name the queues, the graph and the UI sign the task with (volume window and the single-line rule come from config/workflow/task-name.yaml — never restated here)"
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "statement"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "statement": {
+            "type": "string"
+          },
+          "acceptance_criteria": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "constraints": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "depends_on": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "source": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "commit_sha": {
+                "type": "string"
+              },
+              "checked_at": {
+                "type": "string"
+              }
+            }
+          },
+          "unverified": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "open_questions": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "change_history": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "the spec version this change produced"
+          },
+          "change": {
+            "type": "string",
+            "description": "what changed against the previous version"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}"#,
+        ),
     ]
 }
 

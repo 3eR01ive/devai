@@ -42,6 +42,14 @@ export interface Project {
   updated_at: string;
 }
 
+/** Ответ `task.create`: сама задача И зарегистрированные связи (REQ-DEP-07).
+ *  Различать их обязан клиент: id живёт в `task`, а не в ответе верхним уровнем
+ *  (иначе окно уходит на `task/undefined`). */
+export interface TaskCreated {
+  task: Task;
+  linked: TaskDependency[];
+}
+
 export interface Task {
   id: string;
   project_id: string | null;
@@ -166,6 +174,10 @@ export interface ExecTranscriptView {
   finished_at: string | null;
   stdout: string;
   stderr: string;
+  /** ВХОД прогона: промпт роли, включая раздел REWORK CONTEXT с замечаниями
+   *  предыдущего круга. Пусто — прогон шёл до того, как вход начали писать. */
+  prompt: string;
+  prompt_bytes: number;
   stdout_bytes: number;
   stderr_bytes: number;
   truncated: boolean;
@@ -1349,6 +1361,16 @@ export interface LanDevice {
 // off | awaiting (сервер поднят, телефон ещё не подключён) | connected.
 // Токены объявлены один раз в ./lanState (LAN_STATES) и сверяются
 // cargo-тестом с Rust-перечислением.
+/** Телефон просит новое приглашение: просьба видна человеку на машине. */
+export interface InviteRequestView {
+  id: string;
+  device: string;
+  addr: string;
+  asked_at: string;
+  /** pending | granted | expired */
+  state: string;
+}
+
 export interface LanStatus {
   state: LanState;
   address: string | null;
@@ -1370,7 +1392,178 @@ export interface LanStatus {
   /// коснётся, и окно обязано сказать об этом.
   persist_error: string | null;
   devices: LanDevice[];
+  /** Просьбы телефонов о новом коде (человек выдаёт одним нажатием). */
+  invite_requests: InviteRequestView[];
   started_at: string | null;
+}
+
+
+// --- очередь вливания (task 01a1a40a, REQ-MM-01…10) ---
+// Зеркало merge.* моделей devai-api. Окно НИЧЕГО не пересчитывает: класс,
+// объяснение, диффы и доступность кнопки приходят из операций чтения.
+
+export interface MergeQueueRow {
+  task_id: string;
+  name: string;
+  branch: string;
+  start_point: string | null;
+  status: string;
+  /** `status` словами оператора — считает сервер (`merge_status_word`),
+   * окно печатает как есть и своей копии словаря не держит (mt/dry). */
+  status_word: string;
+  wait_on: string[];
+  reason: string | null;
+}
+
+export interface MergeQueueView {
+  repo: string;
+  base_ref: string;
+  base_head: string;
+  rows: MergeQueueRow[];
+  unavailable: MergeQueueRow[];
+  cycle: string | null;
+  note: string;
+}
+
+export interface MergeCheckOutcome {
+  name: string;
+  command: string;
+  ok: boolean;
+  exit_code: number | null;
+  tail: string;
+}
+
+export interface MergeButtonView {
+  label: string;
+  available: boolean;
+  reason: string | null;
+}
+
+export interface MergeTotals {
+  prepared: number;
+  merged: number;
+  stopped: number;
+  waiting: number;
+  unavailable: number;
+  total: number;
+}
+
+export interface MergeRunQuestion {
+  id: string;
+  run_id: string;
+  task_id: string | null;
+  text: string;
+  context: string | null;
+  options: string[];
+  status: string;
+  answer: string | null;
+  answered_by: string | null;
+  answered_at: string | null;
+  created_at: string;
+}
+
+export interface MergeRun {
+  id: string;
+  repo: string;
+  base_ref: string;
+  base_head: string;
+  preview_branch: string;
+  preview_dir: string;
+  status: string;
+  checks: MergeCheckOutcome[];
+  report: unknown;
+  signature_actor: string | null;
+  signature_rationale: string | null;
+  signed_base_head: string | null;
+  signed_preview_head: string | null;
+  signed_cases: unknown[];
+  created_at: string;
+  prepared_at: string | null;
+  signed_at: string | null;
+  applied_at: string | null;
+}
+
+export interface MergeRunItem {
+  run_id: string;
+  task_id: string;
+  ord: number;
+  name: string;
+  branch: string;
+  start_point: string | null;
+  status: string;
+  class: string | null;
+  template: string | null;
+  explanation: string;
+  diagnosis: unknown;
+  into_before: string | null;
+  into_after: string | null;
+  commit: string | null;
+}
+
+export interface MergePrepareView {
+  run: MergeRun;
+  /** Статус набора словами оператора — поле сервера, не пересчёт окна. */
+  run_status_word: string;
+  /** Почему набор нельзя подписать прямо сейчас, словами; null — можно.
+   * Это же правило называет и отказ самой подписи (mt/dry). */
+  sign_block: string | null;
+  items: MergeRunItem[];
+  questions: MergeRunQuestion[];
+  unavailable: MergeQueueRow[];
+  button: MergeButtonView;
+  totals: MergeTotals;
+  reused: boolean;
+  note: string;
+}
+
+export interface MergeCaseFile {
+  path: string;
+  status: string;
+  diff: string;
+  diff_error: string | null;
+}
+
+export interface MergeCaseView {
+  task_id: string;
+  name: string;
+  branch: string;
+  status: string;
+  /** Статус и класс словами — приходят с сервера; окно их только печатает. */
+  status_word: string;
+  class_word: string;
+  class: string | null;
+  template: string | null;
+  explanation: string;
+  diagnosis: unknown;
+  probed_against: string | null;
+  files: MergeCaseFile[];
+  commit: string | null;
+  question: MergeRunQuestion | null;
+}
+
+export interface MergePreviewView {
+  run: MergeRun;
+  /** Статус набора словами оператора — поле сервера, не пересчёт окна. */
+  run_status_word: string;
+  /** Почему набор нельзя подписать прямо сейчас, словами; null — можно.
+   * Это же правило называет и отказ самой подписи (mt/dry). */
+  sign_block: string | null;
+  base_ref: string;
+  base_head: string;
+  preview_head: string | null;
+  /** Причина, по которой точка подготовленного дерева не прочитана: пустая
+   * строка `preview_head` не значит «изменений нет» (rel/error-context). */
+  preview_head_error: string | null;
+  preview_dir: string;
+  items: MergeCaseView[];
+  unavailable: MergeQueueRow[];
+  waiting: unknown[];
+  questions: MergeRunQuestion[];
+  checks: MergeCheckOutcome[];
+  button: MergeButtonView;
+  totals: MergeTotals;
+  report: unknown;
+  note: string;
 }
 
 // --- HTTP/JSON-поверхность телефона (task 01a1be98, quality return R9) ---
@@ -1378,9 +1571,11 @@ export interface LanStatus {
 // Паритет с Rust-константами RPC_ENVELOPE_FIELDS закреплён cargo-тестом
 // `the_rpc_envelope_is_registered_and_mirrored`.
 
+/// Тело `POST /rpc`: операция по ИМЕНИ и её объявленные аргументы. Перечня
+/// команд у телефона нет — имя уходит серверу, он и решает (REQ-SRV-05 AC3).
 export interface RpcRequest {
-  command: string;
-  params: Record<string, unknown>;
+  op: string;
+  args: Record<string, unknown>;
 }
 
 export interface RpcResponse<T> {

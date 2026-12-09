@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -34,7 +35,9 @@ pub const QUALITY_REPORT_CONTRACT: (&str, u32) = ("quality-report", 5);
 
 /// The shape the QA agent actually answers in; the platform assembles the
 /// quality report from it afterwards.
-pub const ASSESSMENT_CONTRACT: (&str, u32) = ("evaluation-assessment", 1);
+/// v2 (16.11): `scores` is a declared map — v1 left it an anonymous object and
+/// the auditor's reply had no declared shape to fill.
+pub const ASSESSMENT_CONTRACT: (&str, u32) = ("evaluation-assessment", 2);
 
 /// Typed accessor for the canonical short display of an id. Taking `&Uuid`
 /// (not a `&str`) guarantees the canonical 36-char `to_string` form, so the
@@ -99,7 +102,7 @@ macro_rules! str_enum {
 // Workflow state machine
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskState {
     Draft,
@@ -155,7 +158,7 @@ impl TaskState {
 // Entities
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Project {
     pub id: Id,
     pub name: String,
@@ -237,6 +240,84 @@ impl Serialize for Task {
         st.serialize_field("updated_at", &self.updated_at)?;
         st.serialize_field("display", &self.display_sign())?;
         st.end()
+    }
+}
+
+impl schemars::JsonSchema for Task {
+    /// The schema of the WIRE shape, not of the struct fields: serde emits the
+    /// producer-computed `display` signboard beside the stored columns, so a
+    /// consumer reading the published schema must see it too. Written out by
+    /// hand because the serializer above is hand-written — a derive would
+    /// describe 11 fields while the server sends 12 (REQ-SRV-03 AC2: the
+    /// published form must be the form that answers).
+    fn schema_name() -> String {
+        "Task".to_string()
+    }
+
+    // fn_size: data — the 12 wire fields declared once, in order.
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::schema::Schema {
+        use schemars::schema::{ObjectValidation, Schema, SchemaObject};
+        let mut object = ObjectValidation::default();
+        object
+            .properties
+            .insert("id".into(), Id::json_schema(generator));
+        object
+            .properties
+            .insert("project_id".into(), Option::<Id>::json_schema(generator));
+        object
+            .properties
+            .insert("title".into(), String::json_schema(generator));
+        object.properties.insert(
+            "business_description".into(),
+            String::json_schema(generator),
+        );
+        object.properties.insert(
+            "human_name".into(),
+            Option::<String>::json_schema(generator),
+        );
+        object
+            .properties
+            .insert("state".into(), TaskState::json_schema(generator));
+        object.properties.insert(
+            "return_state".into(),
+            Option::<TaskState>::json_schema(generator),
+        );
+        object
+            .properties
+            .insert("requirements_seq".into(), u32::json_schema(generator));
+        object
+            .properties
+            .insert("lock_version".into(), u64::json_schema(generator));
+        object
+            .properties
+            .insert("created_at".into(), Timestamp::json_schema(generator));
+        object
+            .properties
+            .insert("updated_at".into(), Timestamp::json_schema(generator));
+        object
+            .properties
+            .insert("display".into(), String::json_schema(generator));
+        object.required = [
+            "id",
+            "project_id",
+            "title",
+            "business_description",
+            "human_name",
+            "state",
+            "return_state",
+            "requirements_seq",
+            "lock_version",
+            "created_at",
+            "updated_at",
+            "display",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        Schema::Object(SchemaObject {
+            object: Some(Box::new(object)),
+            ..Default::default()
+        })
     }
 }
 
@@ -357,7 +438,7 @@ pub fn first_sentence(text: &str) -> String {
 /// rejected at link time per kind); a MIXED cycle — child `blocks` its
 /// parent while the parent `parent`-links the child, the standard
 /// backfill/gate case — is legal and must stay expressible.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DependencyKind {
     Parent,
@@ -378,7 +459,7 @@ str_enum!(DependencyKind,
 /// removal marks the row SUPERSEDED and the row then leaves every ACTIVE
 /// read, so instances of this type always carry a still-active relation;
 /// the superseded history stays in the table and in the event log.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct TaskDependency {
     pub id: Id,
     /// The dependent task — the one that "exists because of" / "cannot
@@ -415,7 +496,7 @@ pub struct TaskDependency {
 /// epic is a task VERTEX IN THE SAME GRAPH — no outgoing ACTIVE `parent`
 /// edge and at least one incoming one (a root of a derivation tree) — named
 /// by the dependency store read `Store::epic_heads`, no new table (REQ-06).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct DependencyNode {
     pub task: Task,
     pub dependencies: Vec<TaskDependency>,
@@ -427,7 +508,7 @@ pub struct DependencyNode {
 /// ACTIVE `parent` edge and AT LEAST ONE incoming one; the store derives
 /// this view with one query over `task_dependencies` + `tasks`, the very
 /// same relation any other dependency read uses (REQ-06 AC2).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct EpicVertex {
     pub task: Task,
     /// Direct derived children — tasks carrying an ACTIVE `parent` edge
@@ -439,7 +520,7 @@ pub struct EpicVertex {
 // Artifacts
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ArtifactKind {
     StatementReview,
@@ -503,7 +584,7 @@ impl ArtifactKind {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ArtifactStatus {
     Current,
@@ -518,7 +599,7 @@ str_enum!(ArtifactStatus,
 );
 
 /// Data categories from the ТЗ: formal results vs recoverable vs caches.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DataCategory {
     Artifact,
@@ -532,7 +613,7 @@ str_enum!(DataCategory,
     Cache => "CACHE",
 );
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Artifact {
     pub id: Id,
     pub task_id: Id,
@@ -553,7 +634,7 @@ pub struct Artifact {
     pub created_at: Timestamp,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ContractRef {
     pub name: String,
     pub version: u32,
@@ -584,7 +665,7 @@ impl std::fmt::Display for ContractRef {
 // Roles, agents, executions
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleDefinition {
     pub id: Id,
     pub slug: String,
@@ -615,7 +696,7 @@ impl RoleDefinition {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentInstance {
     pub id: Id,
     pub name: String,
@@ -641,7 +722,7 @@ pub struct AgentInstance {
     pub active: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionStatus {
     Running,
@@ -664,7 +745,7 @@ str_enum!(ExecutionStatus,
 /// are NULL where the workspace cannot answer (no git repo / no commits →
 /// head+digest NULL; no profile loaded → profile NULL) — such a revision is
 /// NOT comparable, and freshness must not be claimed from it.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct WorkspaceRevision {
     /// `git rev-parse HEAD` of the probe workspace; NULL outside a git repo
     /// or in a repo without commits.
@@ -696,7 +777,7 @@ impl WorkspaceRevision {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct RoleExecution {
     pub id: Id,
     pub task_id: Id,
@@ -782,7 +863,7 @@ fn default_attempt() -> u32 {
 /// success resets the series (REQ-AF-05 AC2/AC6). `parked_at` records that
 /// the threshold already parked the task, so one series never parks twice in
 /// the same failure.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AgentFailureSeries {
     pub task_id: Id,
     pub agent_name: String,
@@ -799,7 +880,7 @@ pub struct AgentFailureSeries {
 /// threshold. Words and the action come from the ONE class dictionary, never
 /// from a local copy; the tail is the bounded tail, the full text stays in
 /// the execution row and the `agent.failed` event (REQ-AF-09 AC3).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentFailureView {
     pub agent: String,
     pub class: String,
@@ -828,7 +909,7 @@ pub struct AgentFailureView {
 /// One stored `agent.failed` counter window (task 01a1b60c, REQ-AF-01/06):
 /// the full evidence of the failure that OPENED the window, plus the live
 /// counter. Repeats inside the window update this row, never append events.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct AgentFailureRow {
     pub id: Id,
     pub task_id: Id,
@@ -903,7 +984,7 @@ pub struct AgentFailureRecorded {
 /// store column `agent_instances.provider` holds the DRIVER, its `runtime`
 /// column holds the LLM-provider; the config vocabulary is
 /// `driver`/`llm_provider`/`model`/`reasoning`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default, JsonSchema)]
 pub struct ExecutionBundle {
     pub driver: String,
     #[serde(default)]
@@ -938,7 +1019,7 @@ impl ExecutionBundle {
 /// The closed probe-verdict vocabulary (REQ-MS-03). `timeout` and `unknown`
 /// are «не доказано» — a dead `no_credits` is never invented from them.
 /// `not_probeable` is what `mock` is: no process is started for it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 pub enum ProbeVerdict {
     Ok,
     NoCredits,
@@ -1007,7 +1088,7 @@ impl ProbeVerdict {
 
 /// The closed refusal reasons of a switch (REQ-MS-05): the platform never
 /// derives one — the human picks it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 pub enum SwitchReason {
     Manual,
     Limits,
@@ -1242,6 +1323,11 @@ pub mod failure_class {
     /// Never replayed to the role (REQ-FG-03 AC2) — the role is not guilty
     /// of a shape the platform assembled.
     pub const PLATFORM: &str = "platform";
+    /// The role's process was KILLED by a signal (exit without a code): an
+    /// external stop — a cancellation, a supervisor restart, the system. Not a
+    /// provider refusal and not the role's answer: naming it `provider` made the
+    /// card claim «провайдер» while the console showed the role mid-work (16.11).
+    pub const KILLED: &str = "killed";
     /// The role's owner PROCESS vanished on this host (REQ-AR-05 AC1): OOM,
     /// `kill -9`, a crashed supervisor. The platform recorded the absence
     /// itself — no human had to guess from `pgrep`.
@@ -1356,7 +1442,7 @@ pub mod stale_cause {
 // Decisions, questions, events
 // ---------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Verdict {
     Approved,
@@ -1401,7 +1487,7 @@ impl Verdict {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Decision {
     pub id: Id,
     pub task_id: Id,
@@ -1426,7 +1512,7 @@ pub struct Decision {
 /// RV1/RV2/RV6): WHAT was ratified — one project, one file edition
 /// fingerprint, the covered item ids — and, for a revocation row, which
 /// APPROVED ratification it took out of force.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct ProfileRatification {
     /// `projects.id` the ratification belongs to (never inferred from the
     /// carrier task — ASM-2).
@@ -1444,7 +1530,7 @@ pub struct ProfileRatification {
     pub revokes: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum QuestionStatus {
     Open,
@@ -1456,7 +1542,7 @@ str_enum!(QuestionStatus,
     Answered => "ANSWERED",
 );
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct Question {
     pub id: Id,
     pub task_id: Id,
@@ -1472,8 +1558,190 @@ pub struct Question {
     pub created_at: Timestamp,
 }
 
+/// The status tokens of a merge run (REQ-MM-07/09). A run is PREPARED while the
+/// prepared tree waits for the operator, SIGNED once the human ratified THAT
+/// tree, APPLIED once the baseline advanced to it. NEEDS_REBUILD is the honest
+/// outcome of a baseline that moved after preparation (ratified Q4: refusal
+/// and a fresh preview, never a silent re-apply); ANSWERED means a stopped
+/// case got the human's answer and the run must be prepared again.
+pub mod merge_run_status {
+    pub const PREPARED: &str = "PREPARED";
+    pub const SIGNED: &str = "SIGNED";
+    pub const APPLIED: &str = "APPLIED";
+    pub const NEEDS_REBUILD: &str = "NEEDS_REBUILD";
+    pub const ANSWERED: &str = "ANSWERED";
+}
+
+/// The class of one queue row (REQ-MM-02): exactly one of the three, placed
+/// before any edit. There is no "unknown" class — anything no declared
+/// template recognises is SEMANTIC.
+pub mod merge_class {
+    pub const CLEAN: &str = "clean";
+    pub const MECHANICAL: &str = "mechanical";
+    pub const SEMANTIC: &str = "semantic";
+}
+
+/// The row statuses a human reads in the queue (REQ-MM-01 AC3).
+pub mod merge_row_status {
+    pub const WAITING: &str = "WAITING";
+    pub const READY: &str = "READY";
+    pub const PREPARED: &str = "PREPARED";
+    pub const MERGED: &str = "MERGED";
+    pub const STOPPED: &str = "STOPPED";
+}
+
+/// The row/run status in the operator's words — ONE dictionary beside the
+/// tokens themselves (`status_word` above is its task-state sibling), read by
+/// the protocol plane and CARRIED in the views, so the console and the window
+/// print it instead of keeping a copy each. A token this dictionary does not
+/// know reads as «неизвестно»: an unknown value is not an absent one.
+pub fn merge_status_word(status: &str) -> &'static str {
+    match status {
+        merge_row_status::WAITING => "ждёт",
+        merge_row_status::READY => "готовится",
+        merge_row_status::PREPARED => "подготовлено",
+        merge_row_status::MERGED => "влито",
+        merge_row_status::STOPPED => "остановлено",
+        merge_run_status::SIGNED => "подписано",
+        merge_run_status::APPLIED => "влито",
+        merge_run_status::ANSWERED => "ответ получен",
+        merge_run_status::NEEDS_REBUILD => "нужна пересборка",
+        _ => "неизвестно",
+    }
+}
+
+/// The class of a case in the operator's words; `None` is «класс не ставился»,
+/// and an unknown class never reads as an absence (log/completeness).
+pub fn merge_class_word(class: Option<&str>) -> &'static str {
+    match class {
+        None => "не ставился",
+        Some(merge_class::CLEAN) => "без столкновений",
+        Some(merge_class::MECHANICAL) => "механическое",
+        Some(merge_class::SEMANTIC) => "смысловое",
+        Some(_) => "неизвестный класс",
+    }
+}
+
+/// The status tokens of a run question: a stop leaves it OPEN; the operator's
+/// answer closes it (and a second answer is refused). Named, never a bare
+/// literal at the SQL and the reader (arch/no-magic).
+pub mod merge_question_status {
+    pub const OPEN: &str = "OPEN";
+    pub const ANSWERED: &str = "ANSWERED";
+}
+
+/// The answer vocabulary of a SEMANTIC stop (REQ-MM-06/09): the options a
+/// question carries and the answers the execution accepts are ONE dictionary —
+/// the `attempt_limit_answer` discipline. Both options name a SIDE, because a
+/// stop exists exactly where a side must be chosen; free phrasing is refused
+/// with this list instead of being silently read as one of them.
+pub mod merge_choice {
+    pub const PREPARED: &str = "оставить прочтение подготовленного набора";
+    pub const BRANCH: &str = "оставить прочтение ветки";
+    pub const ALL: [&str; 2] = [PREPARED, BRANCH];
+
+    /// The declared option `text` names, or `None`. Matching is on the stored
+    /// words only (trim + lowercase) — never on free phrasing.
+    pub fn parse(text: &str) -> Option<&'static str> {
+        let asked = text.trim().to_lowercase();
+        ALL.into_iter().find(|option| *option == asked)
+    }
+}
+
+/// One case of a prepared merge set (REQ-MM-02/04/06): the class, the template
+/// that resolved it (or nothing), the human explanation of what happened, the
+/// diagnosis of a stop, and the exact points the case moved the prepared tree
+/// between. `into_before`/`into_after` are the points a reader diffs.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRunItem {
+    pub run_id: Id,
+    pub task_id: Id,
+    pub ord: u32,
+    pub name: String,
+    pub branch: String,
+    pub start_point: Option<String>,
+    pub status: String,
+    /// `Some(clean | mechanical | semantic)` once the case was classified;
+    /// `None` for a row that was never attempted (its dependency is not merged
+    /// yet or the branch is unavailable) — the absence of a class is honest
+    /// data, not a fourth class.
+    pub class: Option<String>,
+    pub template: Option<String>,
+    pub explanation: String,
+    pub diagnosis: serde_json::Value,
+    pub into_before: Option<String>,
+    pub into_after: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// One declared readiness check's outcome, stored with the run (REQ-MM-08 AC5:
+/// the button is unavailable while checks are not green, and the reason is
+/// named in words).
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeCheckOutcome {
+    pub name: String,
+    pub command: String,
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub tail: String,
+}
+
+/// The human's signature over ONE prepared set (REQ-MM-09): the actor, the
+/// reason, and the exact points and cases it binds. Not eternal, not reusable.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct MergeCaseSignature {
+    pub task_id: Id,
+    pub class: String,
+    pub template: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// A platform-level merge run: the prepared tree and the signature facts. No
+/// field references another task's work — `items` carry the queue, the tasks
+/// themselves never carry a back-reference to the run (REQ-MM-11).
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRun {
+    pub id: Id,
+    pub repo: String,
+    pub base_ref: String,
+    pub base_head: String,
+    pub preview_branch: String,
+    pub preview_dir: String,
+    pub status: String,
+    pub checks: Vec<MergeCheckOutcome>,
+    pub report: serde_json::Value,
+    pub signature_actor: Option<String>,
+    pub signature_rationale: Option<String>,
+    pub signed_base_head: Option<String>,
+    pub signed_preview_head: Option<String>,
+    pub signed_cases: Vec<MergeCaseSignature>,
+    pub created_at: Timestamp,
+    pub prepared_at: Option<Timestamp>,
+    pub signed_at: Option<Timestamp>,
+    pub applied_at: Option<Timestamp>,
+}
+
+/// A question addressed to the RUN (REQ-MM-06 AC4), never to a task: a
+/// semantic stop asks the operator about the merge, the task stays untouched.
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
+pub struct MergeRunQuestion {
+    pub id: Id,
+    pub run_id: Id,
+    /// The case the question is about — a pointer FROM the run TO the task,
+    /// never the other way round.
+    pub task_id: Option<Id>,
+    pub text: String,
+    pub context: Option<String>,
+    pub options: Vec<String>,
+    pub status: String,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub answered_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+}
+
 /// An immutable record of a significant task event (append-only history).
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct WorkflowEvent {
     pub id: Id,
     pub task_id: Option<Id>,
@@ -1574,6 +1842,24 @@ pub mod decision_kind {
     /// question id and the run that was refused. `rationale` keeps the
     /// human's words verbatim; `actor`/`created_at` are the who and when.
     pub const USAGE_BUDGET: &str = "usage_budget";
+    /// The operator's choice among incompatible readings of a semantic merge
+    /// collision (REQ-MM-06/09): the human answered the RUN's question, and the
+    /// platform executed that answer in the prepared tree. `refs` cite the run,
+    /// the question and the branch; `payload` carries the choice, the answer
+    /// verbatim and the class it resolved. It is NOT a rework_merge: the work
+    /// was already accepted, only its placement was decided.
+    pub const MERGE_CASE_RESOLVED: &str = "merge_case_resolved";
+    /// Ответ человека на ГЕЙТ КРУГА «анализ ↔ проверка»: «вернуть в анализ …»
+    /// (с номерами выбранных пунктов отчёта) или «на подпись». `payload`
+    /// называет выбор, номера пунктов, номер круга и числа отчёта; `rationale`
+    /// хранит ответ дословно. Именно `payload.selected` — то, что уезжает на
+    /// вход аналитика следующим кругом (доставка контекста читает факт один
+    /// раз у продюсера, а не выводит его заново).
+    pub const REVIEW_CYCLE_SELECTION: &str = "review_cycle_selection";
+    /// Настройка задачи «мажорные тоже крутят круг»: решение с булевым флагом
+    /// в `payload` (по умолчанию её нет, и мажорные круг не открывают).
+    /// Хранится данными, чтобы политика читалась из журнала, а не из кода.
+    pub const REVIEW_CYCLE_POLICY: &str = "review_cycle_policy";
     /// Полный перечень видов решений — та же дисциплина, что у `event_kind::ALL`:
     /// читатель, который перечисляет виды (например отбор подписи), сверяется с
     /// ним, а не с собственной памятью.
@@ -1587,6 +1873,9 @@ pub mod decision_kind {
         QUALITY_RETURN,
         ATTEMPT_LIMIT_ANSWER,
         USAGE_BUDGET,
+        MERGE_CASE_RESOLVED,
+        REVIEW_CYCLE_SELECTION,
+        REVIEW_CYCLE_POLICY,
     ];
 }
 
@@ -1608,6 +1897,99 @@ pub mod attempt_limit_answer {
     pub fn parse(text: &str) -> Option<&'static str> {
         let asked = text.trim().to_lowercase();
         ALL.into_iter().find(|option| *option == asked)
+    }
+}
+
+/// The answer vocabulary of the REVIEW-CYCLE gate: the two options the human
+/// sees («вернуть в анализ» / «на подпись») and the reply syntax the answer
+/// path accepts. ONE dictionary — the question's stored `options`, the words
+/// the window recognises and the parser live here, so a rename cannot leave
+/// the human reading an option the platform no longer takes.
+///
+/// A return names the items of the review report it wants worked on, in the
+/// report's own order and numbered from 1 (`вернуть в анализ 1,3` — commas
+/// with or without spaces), or says «все» — every item. An empty list, a
+/// number outside the report or an unknown phrase is a TYPED refusal: the
+/// platform never guesses a selection.
+pub mod review_cycle_answer {
+    /// The two options a review-cycle question carries, in the order the
+    /// human reads them.
+    pub const BACK_TO_ANALYSIS: &str = "вернуть в анализ";
+    pub const SIGN_OFF: &str = "на подпись";
+    pub const ALL: [&str; 2] = [BACK_TO_ANALYSIS, SIGN_OFF];
+    /// The word that selects every item of the report.
+    pub const ALL_ITEMS: &str = "все";
+
+    /// What the human chose, typed.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Answer {
+        /// Take these report items back into analysis (1-based, ascending,
+        /// de-duplicated — report order).
+        BackToAnalysis(Vec<usize>),
+        /// Send the requirements to the signature gate.
+        SignOff,
+    }
+
+    /// The stored tokens, as the decision row records them.
+    pub fn word(answer: &Answer) -> &'static str {
+        match answer {
+            Answer::BackToAnalysis(_) => BACK_TO_ANALYSIS,
+            Answer::SignOff => SIGN_OFF,
+        }
+    }
+
+    /// The human's reply, parsed against the report it answers.
+    ///
+    /// `report_items` is the number of items in the report being decided, and
+    /// it is the ONLY bound a number is checked against: a number the report
+    /// does not have is refused with that number named, never clamped or
+    /// dropped. `Err` carries the refusal text a human reads — the allowed
+    /// forms plus what was wrong with this one.
+    pub fn parse(text: &str, report_items: usize) -> Result<Answer, String> {
+        let asked = text.trim().to_lowercase();
+        if asked == SIGN_OFF {
+            return Ok(Answer::SignOff);
+        }
+        let Some(rest) = asked.strip_prefix(BACK_TO_ANALYSIS) else {
+            return Err(format!(
+                "ответ `{}` не распознан; допустимые ответы: `{} 1,2,3` (номера пунктов отчёта, с 1), `{} {}`, `{}`",
+                text.trim(),
+                BACK_TO_ANALYSIS,
+                BACK_TO_ANALYSIS,
+                ALL_ITEMS,
+                SIGN_OFF
+            ));
+        };
+        let rest = rest.trim();
+        if rest == ALL_ITEMS {
+            return Ok(Answer::BackToAnalysis((1..=report_items).collect()));
+        }
+        if rest.is_empty() {
+            return Err(format!(
+                "ответ `{} …` назвал пустой список пунктов; допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+            ));
+        }
+        let mut picks: Vec<usize> = Vec::new();
+        for raw in rest.split(',') {
+            let raw = raw.trim();
+            let n: usize = raw.parse().map_err(|_| {
+                format!(
+                    "`{raw}` — не номер пункта отчёта; допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                    BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+                )
+            })?;
+            if n == 0 || n > report_items {
+                return Err(format!(
+                    "пункта {n} в отчёте нет (в отчёте пунктов: {report_items}); допустимые ответы: `{} 1,2,3`, `{} {}`, `{}`",
+                    BACK_TO_ANALYSIS, BACK_TO_ANALYSIS, ALL_ITEMS, SIGN_OFF
+                ));
+            }
+            picks.push(n);
+        }
+        picks.sort_unstable();
+        picks.dedup();
+        Ok(Answer::BackToAnalysis(picks))
     }
 }
 
@@ -1692,10 +2074,22 @@ pub mod event_kind {
     pub const REQUIREMENTS_PUBLISHED: &str = "requirements.published";
     pub const REQUIREMENTS_REVISED: &str = "requirements.revised";
     pub const REVIEW_RECORDED: &str = "review.recorded";
+    /// Платформа сама открыла следующий круг «анализ → проверка»: в отчёте
+    /// проверки оказались блокирующие замечания (или мажорные, когда это
+    /// включено настройкой задачи). Задача ушла в ANALYSIS, аналитик запускается
+    /// тем же циклом. Payload: номер круга, число замечаний/блокеров/мажоров,
+    /// выбранные человеком пункты (пусто на автокруге) и причина.
+    pub const REVIEW_CYCLE_STARTED: &str = "review.cycle_started";
+    /// Человек отправил требования на подпись: вердикт проверки сам этого не
+    /// делает. Payload: вопрос гейта круга и адреса перехода.
+    pub const REVIEW_SIGNED_OFF: &str = "review.signed_off";
     pub const REQUIREMENTS_APPROVED: &str = "requirements.approved";
     pub const REQUIREMENTS_REJECTED: &str = "requirements.rejected";
     pub const IMPLEMENTATION_REPORTED: &str = "implementation.reported";
     pub const QUALITY_RETURNED: &str = "quality.returned";
+    /// Человек взял назад свой возврат: потушенный им отчёт приёмки снова
+    /// CURRENT, дело вернулось на приёмку (акт человека, а не роли).
+    pub const TASK_UNRETURNED: &str = "quality.unreturned";
     pub const TASK_ACCEPTED: &str = "task.accepted";
     pub const ARTIFACTS_STALED: &str = "artifacts.staled";
     pub const QUESTION_RAISED: &str = "question.raised";
@@ -1803,6 +2197,11 @@ pub mod event_kind {
     /// said, and a run with no report stays UNKNOWN. Payload: execution id,
     /// role, provider, model and the matched evidence text.
     pub const USAGE_QUOTA_EXHAUSTED: &str = "usage.quota_exhausted";
+    /// Человек объявил бюджеты дома (дверь `usage.budget_set`): прошлые и
+    /// новые значения, причина и автор — append-only факт, чтобы «кто поднял
+    /// лимит и почему» читался из истории, а не из памяти. Payload: previous,
+    /// next, reason, path of the declaration file.
+    pub const USAGE_BUDGETS_SET: &str = "usage.budgets_set";
     pub const ARTIFACT_PUBLISHED: &str = "artifact.published";
     /// Publishing a new artifact version supersedes the previous CURRENT
     /// row(s) of the same (task_id, kind) group: the status column flips,
@@ -1829,6 +2228,31 @@ pub mod event_kind {
     /// The human merge gate ran (REQ-WT-07): the task's `rework/<task-id>`
     /// branch was merged into the baseline by an explicit human command.
     pub const REWORK_MERGED: &str = "rework.merged";
+    /// A merge RUN (task 01a1a40a) prepared a set of accepted branches in its
+    /// own worktree: payload carries the run, the baseline ref/head, the
+    /// preview branch/head and the per-class counts. Task-idless on purpose —
+    /// the run is a platform-level process, not a step of any single task.
+    pub const MERGE_RUN_PREPARED: &str = "merge_run.prepared";
+    /// One case moved the prepared tree (REQ-MM-03/04): the class, the template
+    /// (if mechanical), and the points before/after. The TASK is named in the
+    /// payload; the task itself carries no reference back (REQ-MM-11).
+    pub const MERGE_CASE_INTEGRATED: &str = "merge_case.integrated";
+    /// One case could not be resolved mechanically (REQ-MM-06): the run stopped
+    /// it with a diagnosis, the baseline was not touched, and the queue went on
+    /// for the independent rows. Payload: task, class, reason, question id.
+    pub const MERGE_CASE_STOPPED: &str = "merge_case.stopped";
+    /// The operator SIGNED one prepared set (REQ-MM-09): the exact baseline and
+    /// preview points, the actor and the case list. Nothing was merged yet.
+    pub const MERGE_RUN_SIGNED: &str = "merge_run.signed";
+    /// The baseline advanced to the prepared tree (REQ-MM-09): one event per
+    /// applied run with the signed points and the per-case commits.
+    pub const MERGE_RUN_APPLIED: &str = "merge_run.applied";
+    /// The signature no longer fits (baseline moved / preview changed): the run
+    /// refuses, nothing is merged, a fresh preparation is required (ratified Q4).
+    pub const MERGE_RUN_REFUSED: &str = "merge_run.refused";
+    /// A semantic stop's question was answered (REQ-MM-06 AC4): the answer is
+    /// data of the RUN, the stalled case still waits for a fresh preparation.
+    pub const MERGE_QUESTION_ANSWERED: &str = "merge_question.answered";
     /// A writing stage was isolated: the platform created/reused the task's
     /// git worktree (REQ-WT-01) and/or committed the agent's work to the
     /// task's own branch (REQ-WT-06). Platform repository facts, not judgment.
@@ -1903,11 +2327,14 @@ pub mod event_kind {
         REQUIREMENTS_PUBLISHED,
         REQUIREMENTS_REVISED,
         REVIEW_RECORDED,
+        REVIEW_CYCLE_STARTED,
+        REVIEW_SIGNED_OFF,
         REQUIREMENTS_APPROVED,
         REQUIREMENTS_REJECTED,
         IMPLEMENTATION_REPORTED,
         QUALITY_RETURNED,
         TASK_ACCEPTED,
+        TASK_UNRETURNED,
         ARTIFACTS_STALED,
         QUESTION_RAISED,
         QUESTION_ANSWERED,
@@ -1936,6 +2363,7 @@ pub mod event_kind {
         USAGE_BUDGET_REFUSED,
         USAGE_BUDGET_STOPPED,
         USAGE_QUOTA_EXHAUSTED,
+        USAGE_BUDGETS_SET,
         AGENT_FAILED,
         ARTIFACT_PUBLISHED,
         ARTIFACT_SUPERSEDED,
@@ -1945,6 +2373,13 @@ pub mod event_kind {
         QA_FRESH_AWAITING_DECISION,
         QA_REAUDIT_FORCED,
         REWORK_MERGED,
+        MERGE_RUN_PREPARED,
+        MERGE_CASE_INTEGRATED,
+        MERGE_CASE_STOPPED,
+        MERGE_RUN_SIGNED,
+        MERGE_RUN_APPLIED,
+        MERGE_RUN_REFUSED,
+        MERGE_QUESTION_ANSWERED,
         WORKTREE_PREPARED,
         WORKTREE_COMMITTED,
         QA_REWORK_GATE_TRIPPED,
@@ -2108,6 +2543,15 @@ pub mod json_field {
     // the stored decision.
     pub const LIMIT: &str = "limit";
     pub const ANSWER: &str = "answer";
+    // Гейт круга «анализ ↔ проверка» (номер круга, замечания отчёта по весу,
+    // выбранные человеком пункты и настройка «мажорные тоже крутят круг»):
+    // один словарь на событие, вопрос, решение и доставку контекста.
+    pub const ROUND: &str = "round";
+    pub const FINDINGS: &str = "findings";
+    pub const BLOCKERS: &str = "blockers";
+    pub const MAJORS: &str = "majors";
+    pub const SELECTED: &str = "selected";
+    pub const MAJOR_TRIGGERS_CYCLE: &str = "major_triggers_cycle";
     /// The observation time of the failure itself.
     pub const AT: &str = "at";
     // The STOP surface (task 01a1ca39, REQ-PK-01/02/06): the brake token a
@@ -2228,6 +2672,12 @@ pub mod json_field {
         EXPECTED,
         LEVEL,
         TOKEN_BUDGET,
+        ROUND,
+        FINDINGS,
+        BLOCKERS,
+        MAJORS,
+        SELECTED,
+        MAJOR_TRIGGERS_CYCLE,
     ];
 }
 

@@ -116,6 +116,13 @@
       "to": 16,
       "script": "migrations/016_execution_usage.sql",
       "apply": "script"
+    },
+    {
+      "id": "017_merge_runs",
+      "from": 16,
+      "to": 17,
+      "script": "migrations/017_merge_runs.sql",
+      "apply": "script"
     }
   ]
 }

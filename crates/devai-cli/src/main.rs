@@ -8,6 +8,7 @@
 
 mod commands;
 mod out;
+mod platform;
 
 use clap::{Parser, Subcommand};
 use commands::Ctx;
@@ -41,6 +42,14 @@ enum Cmd {
         #[arg(long)]
         config: Option<std::path::PathBuf>,
     },
+    /// Догнать дом после обновления софта: платформенные декларации (процесс и
+    /// его компаньоны) обновляются до версии сборки, настройки человека не
+    /// перетираются — рядом кладётся `<файл>.platform-new` для сравнения.
+    Upgrade {
+        /// Применить (по умолчанию — только показать, что изменится)
+        #[arg(long)]
+        apply: bool,
+    },
     #[command(subcommand)]
     Project(ProjectCmd),
     /// Project RULES ratification (task 01a1bacf): a HUMAN act that gives a
@@ -51,6 +60,11 @@ enum Cmd {
     Profile(ProfileCmd),
     #[command(subcommand)]
     Task(TaskCmd),
+    /// Очередь вливания (task 01a1a40a): принятые ветки выстраиваются по
+    /// зависимостям, укладываются в ОТДЕЛЬНОЕ рабочее дерево с разбором
+    /// каждого столкновения, и только подпись человека двигает основную ветку.
+    #[command(subcommand)]
+    Merge(MergeCmd),
     #[command(subcommand)]
     Artifact(ArtifactCmd),
     #[command(subcommand)]
@@ -71,6 +85,19 @@ enum Cmd {
     /// (CLI first) is built on. Read-only, machine-complete.
     #[command(subcommand)]
     Api(ApiCmd),
+    /// Бюджеты токенов дома: без флагов — что объявлено, с флагами — объявить
+    /// (акт человека: нужна причина, она остаётся в истории). Уровни: прогон,
+    /// задача, сутки; `0` снимает лимит.
+    Budget {
+        #[arg(long)]
+        run: Option<u64>,
+        #[arg(long)]
+        task: Option<u64>,
+        #[arg(long)]
+        day: Option<u64>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Токены: сколько израсходовано и сколько осталось (task 01a1b851).
     /// Читает СТОР (`usage.summary` / `task.usage`) — те же цифры, что окно.
     Usage {
@@ -93,8 +120,11 @@ enum Cmd {
     /// PLATFORM INTERNAL: one detached role runner (REQ-AR-01/03). Started by
     /// `task run` in its own session; it opens the execution row, writes the
     /// handshake the caller waits for, drives the chain and records the exit
-    /// code and output tail. Not an operator command.
-    #[command(hide = true, name = "__supervise")]
+    /// code and output tail. Not an operator command — that is why it is HIDDEN
+    /// from `--help`, and that is the ONLY thing marking it as internal: the
+    /// name itself is plain, because it shows up in `ps` and in the run's own
+    /// `supervisor.log`, and a reader there deserves a word, not `__`.
+    #[command(hide = true, name = "supervise")]
     Supervise {
         #[arg(long)]
         task: String,
@@ -108,6 +138,24 @@ enum Cmd {
         workspace: Option<std::path::PathBuf>,
         #[arg(long)]
         force_reaudit: bool,
+        /// Продолжить названную сессию драйвера вместо новой: то же исполнение
+        /// стадии, но роль открывает прошлый разговор (дверь «продолжить»).
+        #[arg(long)]
+        resume: Option<String>,
+    },
+    /// Запустить СЕРВЕР платформы (`devai demon`): он держит дом, стор и
+    /// единственную запись, а окно, телефон и консоль приходят к нему по API.
+    /// Поднимается только этой командой — фоновая служба и автозапуск не
+    /// входят в веху. Печатает адрес HTTP-двери, путь местной IPC-двери
+    /// (`<дом>/demon.sock`) и адрес OpenAPI-спецификации.
+    Demon {
+        /// Куда слушать (по умолчанию 127.0.0.1 и свободный порт)
+        #[arg(long)]
+        addr: Option<String>,
+        /// Область сервера: write (по умолчанию) или read — тогда любая
+        /// мутация отвергается сервером одинаково для всех клиентов
+        #[arg(long)]
+        scope: Option<String>,
     },
     /// Export a task bundle for portability (domain data + artifacts, no caches)
     Export {
@@ -116,10 +164,18 @@ enum Cmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
-    /// Import a task bundle produced by export
+    /// Импорт пакета задачи, созданного `export`
     Import {
         #[arg(long)]
         dir: std::path::PathBuf,
+    },
+    /// Напечатать OpenAPI-спецификацию платформы (артефакт контракта) или
+    /// записать её в дерево: документ собирается из того же реестра операций,
+    /// что и живой `/v1/openapi.json`, без запуска сервера.
+    Openapi {
+        /// Записать артефакт в `docs/openapi.json` вместо печати
+        #[arg(long)]
+        write: bool,
     },
 }
 
@@ -245,6 +301,9 @@ enum TaskCmd {
     /// data, never errors (with --json: the full machine view).
     Workspace {
         id: String,
+        /// Показать диапазон ОДНОГО прогона (по умолчанию — всю ветку задачи).
+        #[arg(long)]
+        execution: Option<String>,
     },
     /// Readable unified diff of ONE changeset-listed file of the task's
     /// rework branch against the stored baseline — the same range the
@@ -252,6 +311,9 @@ enum TaskCmd {
     WorkspaceDiff {
         id: String,
         path: String,
+        /// Диапазон ОДНОГО прогона (по умолчанию — вся ветка задачи).
+        #[arg(long)]
+        execution: Option<String>,
         /// Print the whole file as context instead of three lines around
         /// each hunk — the window unfolds hidden lines from this view.
         #[arg(long)]
@@ -325,6 +387,13 @@ enum TaskCmd {
     },
     /// QA → REWORK (return for fixes)
     Return {
+        id: String,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+    /// REWORK → QA: взять назад СВОЙ возврат на доработку (отчёт приёмки,
+    /// потушенный возвратом, снова в силе). Только человек.
+    Unreturn {
         id: String,
         #[arg(long)]
         rationale: Option<String>,
@@ -682,6 +751,10 @@ enum ExecCmd {
         #[arg(long)]
         execution: String,
     },
+    /// Продолжить прогон: текущая стадия идёт заново, но роль открывает
+    /// сессию прошлого прогона — контекст остаётся, токены не тратятся на
+    /// повторное выяснение уже выясненного.
+    Continue { exec_id: String },
     Fail {
         exec_id: String,
         #[arg(long)]
@@ -756,4 +829,52 @@ fn main() {
         eprintln!("devai: {e}");
         std::process::exit(1);
     }
+}
+
+/// Очередь вливания: один процесс, а не стадия задачи. Принятая задача
+/// терминальна и о вливании не знает; очередь, классы, подпись и вливание
+/// живут на уровне платформы.
+#[derive(Subcommand)]
+enum MergeCmd {
+    /// Очередь вливания: принятые задачи с невлитой веткой, в порядке укладки
+    Queue {
+        /// Репозиторий, чья текущая ветка — основная (по умолчанию текущий каталог)
+        #[arg(long)]
+        workspace: Option<std::path::PathBuf>,
+    },
+    /// Подготовить (или переиспользовать) набор вливания в отдельном дереве
+    Prepare {
+        #[arg(long)]
+        workspace: Option<std::path::PathBuf>,
+    },
+    /// Показать подготовленный набор: дерево, файлы, диффы, разбор каждого
+    /// случая и кнопку «влить» с причиной недоступности
+    Show {
+        /// Id прогона (или префикс); без него — самый свежий
+        run: Option<String>,
+    },
+    /// Подписать подготовленный набор: точки и каждый разрешённый случай
+    /// привязываются к подписи. Только человек.
+    Sign {
+        run: String,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+    /// Влить подписанный набор в основную ветку. Только человек; при
+    /// сдвинувшейся основной ветке — отказ и пересборка предпросмотра.
+    Apply {
+        run: String,
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+    /// Ответить на вопрос смысловой остановки (вопрос адресован прогону)
+    Answer {
+        run: String,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        question: Option<String>,
+        #[arg(long)]
+        answer: String,
+    },
 }

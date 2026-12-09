@@ -1,11 +1,21 @@
-// Единственная дверь фронта в данные: invoke к Rust-командам devai-ui.
-// Каждая команда — ровно одна опубликованная read-операция реестра API
-// (REQ-UI-02); список команд зеркалит COMMAND_OPERATIONS в src/commands.rs.
+// Единственная дверь фронта в данные — ОПЕРАЦИЯ ПО ИМЕНИ.
+//
+// Клиент не держит ни перечня команд, ни таблицы «команда → операция», ни
+// списка разрешённых мутаций (REQ-SRV-05 AC3/AC4): он называет опубликованную
+// операцию и передаёт её объявленные аргументы, а класс (чтение/мутация) и
+// право записи проверяет СЕРВЕР (REQ-SRV-04). Каждая функция ниже называет
+// операцию на месте вызова, поэтому новая операция сервера становится доступна
+// без выпуска нового окна — в пределах того, что окно умеет рисовать.
 //
 // Два транспорта, ОДНА дверь (task 01a1be98, REQ-LAN-05): в окне вызов идёт
-// через Tauri IPC, на телефоне — через POST /rpc того же процесса, который
-// диспетчеризует РОВНО те же команды (src/lan.rs → dispatch_rpc). Телефон не
-// получает отдельного набора прав и отдельной реализации чтения/записи.
+// через Tauri-команду `platform_call`, на телефоне — POST /rpc того же
+// процесса, который ПЕРЕСЫЛАЕТ `{op, args}` серверу. Отдельного набора прав и
+// отдельной реализации чтения/записи у телефона нет.
+//
+// Машинные команды (`session_info`, `stream_url`, `homes_activate`, `lan_*`,
+// `inbox_view`, `artifact_content`) остаются своими: это факты этой машины и
+// этого процесса, а не данные платформы (REQ-SRV-05 AC4). Влитие — НЕ такая
+// команда: это доменный акт, его выполняет сервер (`task.merge`).
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type {
   LiveDiffView,
@@ -20,9 +30,9 @@ import type {
   SourceSliceView,
   ActiveSnapshot,
   AgentStatusView,
-  Artifact,
   ArtifactContent,
   ArtifactView,
+  BudgetLimits,
   BundleFormInput,
   BundleHandleView,
   BundleMutationView,
@@ -48,6 +58,10 @@ import type {
   StatusView,
   SwitchResultView,
   Task,
+  MergePreviewView,
+  MergePrepareView,
+  MergeQueueView,
+  TaskCreated,
   UiError,
   WaitSnapshot,
   WorkflowEvent,
@@ -85,10 +99,15 @@ export const pageWatchesPairing = useRpc;
 /// Машинная страница — чужой origin, моста у неё нет по построению Tauri.
 export const pairingShell = hasTauriBridge && !lanShell;
 
+/// Телефонный клиент: у него своего дома быть не может, поэтому «сервер не
+/// запущен» — это не ошибка, а «ещё не подключён», и приводит к экрану кода.
+export const isPhoneClient = () =>
+  typeof navigator !== "undefined" && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
 /// POST /rpc: сервер уже знает сессию по HttpOnly-cookie, поэтому токена в
 /// JS нет вовсе (он живёт в адресе ровно один раз — при сканировании).
-async function rpc<T>(command: string, params?: Record<string, unknown>): Promise<T> {
-  const request: RpcRequest = { command, params: params ?? {} };
+async function rpc<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
+  const request: RpcRequest = { op: operation, args: args ?? {} };
   let response: Response;
   try {
     response = await fetch("./rpc", {
@@ -117,183 +136,313 @@ async function rpc<T>(command: string, params?: Record<string, unknown>): Promis
   return body.data as T;
 }
 
-// Один и тот же вызов на обоих транспортах. Имя объявлено без generic-скобки:
-// тест src/commands.rs сканирует api.ts по вызовам-точкам и должен видеть
-// ровно реальные вызовы команд, а не объявление обёртки.
-//
-// Экспортируется для `pairingNative.ts`: приглашение — не чтение данных, но
-// IPC-дверь остаётся одной (выбор транспорта и адрес машины решаются здесь).
+/// ОДНА дверь платформы: операция по имени и её аргументы. Окно зовёт
+/// `platform_call`, телефон постит `{op, args}` в `/rpc`, который пересылает
+/// их тому же серверу.
+export const callOperation = <T,>(
+  operation: string,
+  args?: Record<string, unknown>,
+): Promise<T> =>
+  useRpc
+    ? rpc<T>(operation, args)
+    : tauriInvoke<T>("platform_call", { operation, args: args ?? {} });
+
+/// Машинная команда этого процесса (не операция платформы): выбор папки,
+/// трей, LAN-доступ, адрес потока. Объявлена отдельно, чтобы смешение дверей
+/// осталось видимым.
+///
+/// Экспортируется для `pairingNative.ts`: приглашение — не чтение данных, но
+/// IPC-дверь остаётся одной (выбор транспорта и адрес машины решаются здесь).
 export const invoke = <T,>(command: string, params?: Record<string, unknown>): Promise<T> =>
   useRpc ? rpc<T>(command, params) : tauriInvoke<T>(command, params);
 
+/// Какой транспорт говорит этот экран: HTTP машины (`/rpc`, `/events`,
+/// `/session` — телефон и отданная машиной страница) или IPC окна. Поток и
+/// приглашение выбирают адрес по этому же признаку, чтобы «окно» и «телефон»
+/// не разошлись в том, куда они ходят.
+export const isRpcTransport = (): boolean => useRpc;
+
+/// Факты сессии: в окне — машинная команда, на телефоне — `GET /session` той
+/// же машины (статусная строка страницы, а не доменные данные).
+async function sessionInfo(): Promise<SessionInfo> {
+  if (!useRpc) return tauriInvoke<SessionInfo>("session_info");
+  let response: Response;
+  try {
+    response = await fetch("./session", { credentials: "include" });
+  } catch {
+    throw {
+      code: "lan_unreachable",
+      message: "связь с машиной потеряна — доступ выключен или сменилась сеть",
+    };
+  }
+  if (response.status === 401 || response.status === 403) {
+    throw {
+      code: "lan_unauthorized",
+      message: "доступ с телефона закрыт — откройте страницу по новому коду",
+    };
+  }
+  return (await response.json()) as SessionInfo;
+}
+
+/// Операции, после которых карточка показывает ПЕРЕЧИТАННОЕ состояние: акт
+/// возвращает запись платформы, а карточка рисует опубликованный вид. Два
+/// вызова по имени — композиция КЛИЕНТА из двух операций, а не своё состояние.
+async function writeThen<T>(
+  operation: string,
+  args: Record<string, unknown>,
+  read: () => Promise<T>,
+): Promise<T> {
+  await callOperation<unknown>(operation, args);
+  return read();
+}
+
 export const api = {
-  sessionInfo: () => invoke<SessionInfo>("session_info"),
+  sessionInfo,
   registryOperations: () => invoke<OpDescriptor[]>("registry_operations"),
 
-  projectsList: () => invoke<Project[]>("projects_list"),
-  projectGet: (id_or_name: string) =>
-    invoke<Project | null>("projects_get", { id_or_name }),
+  projectsList: () => callOperation<Project[]>("project.list", {}),
+  projectGet: (id_or_name: string) => callOperation<Project | null>("project.get", { id_or_name }),
 
-  tasksList: () => invoke<Task[]>("tasks_list"),
+  tasksList: () => callOperation<Task[]>("task.list", {}),
   // Постановка задачи из окна — та же операция, что `devai task new`:
   // задача рождается в DRAFT, платформа владеет ею с рождения.
+  // Зависимости объявляются явно пустыми: форма входа их знает, и «я их не
+  // указал» должно означать «их нет», а не «поле забыли».
   taskNew: (title: string, description: string, project_id: string | null) =>
-    invoke<Task>("task_new", { title, description, project_id }),
+    callOperation<TaskCreated>("task.create", {
+      title,
+      description,
+      project_id,
+      parent: [],
+      blocked_by: [],
+    }),
   // Запуск поставленной задачи: DRAFT → STATEMENT, тот же акт `task start`.
-  taskStart: (id_prefix: string) => invoke<StatusView>("task_start", { id_prefix }),
-  taskGet: (id_prefix: string) => invoke<Task>("task_get", { id_prefix }),
-  taskStatus: (id_prefix: string) =>
-    invoke<StatusView>("task_status", { id_prefix }),
+  taskStart: (id_prefix: string) =>
+    writeThen("task.start", { id_prefix }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
+  taskGet: (id_prefix: string) => callOperation<Task>("task.get", { id_prefix }),
+  taskStatus: (id_prefix: string) => callOperation<StatusView>("task.status", { id_prefix }),
   // Секция подписи спеки на гейте APPROVAL (REQ-SIGN-07): один read на всю
   // карточку и две мутации — те же акты платформы, что `devai task
-  // approve/reject` (REQ-SIGN-05).
+  // approve/reject` (REQ-SIGN-05). Ответ — перечитанная подпись, не патч.
   taskSignature: (id_prefix: string) =>
-    invoke<SignatureView>("task_signature", { id_prefix }),
+    callOperation<SignatureView>("task.signature", { id_prefix }),
   taskApprove: (id_prefix: string, rationale: string | null) =>
-    invoke<SignatureView>("task_approve", { id_prefix, rationale }),
+    writeThen("task.approve", { id_prefix, rationale }, () =>
+      callOperation<SignatureView>("task.signature", { id_prefix }),
+    ),
   taskReject: (id_prefix: string, rationale: string | null) =>
-    invoke<SignatureView>("task_reject", { id_prefix, rationale }),
+    writeThen("task.reject", { id_prefix, rationale }, () =>
+      callOperation<SignatureView>("task.signature", { id_prefix }),
+    ),
   // Гейт качества (REQ-QG-01): те же операции, что `devai task accept|return`;
   // ответ — ПЕРЕЧИТАННЫЙ статус с публичным `quality_gate`, локального патча нет.
   taskAccept: (id_prefix: string, rationale: string | null) =>
-    invoke<StatusView>("task_accept", { id_prefix, rationale }),
-  /** Влитие ветки задачи в выложенную baseline — тот же акт, что `task merge`. */
-  taskMerge: (id_prefix: string, rationale: string | null) =>
-    invoke<MergeOutcome>("task_merge", { id_prefix, rationale }),
+    writeThen("task.accept", { id_prefix, rationale }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
+  /** Влитие ветки задачи в baseline — ТОТ ЖЕ акт, что `devai task merge`:
+   *  операция `task.merge` СЕРВЕРА (git-действие у сервера, REQ-SRV-05 AC4);
+   *  окно только называет операцию и рисует ответ, своей реализации git нет. */
+  taskMerge: async (id_prefix: string, rationale: string | null): Promise<MergeOutcome> => {
+    const r = await callOperation<{
+      branch: string;
+      workspace: string;
+      head_before: string;
+      head_after: string;
+    }>("task.merge", { id_prefix, workspace: null, rationale });
+    return {
+      branch: r.branch,
+      commit: r.head_after,
+      text: `merged ${r.branch} into ${r.workspace}  ${r.head_before} → ${r.head_after}`,
+    };
+  },
+  /** Очередь вливания (task 01a1a40a): те же шесть операций, что `devai merge`:
+   *  очередь, подготовка в ОТДЕЛЬНОМ дереве, чтение набора, подпись, вливание
+   *  и ответ на смысловую остановку. Подпись и вливание сервер сам отказывает
+   *  не-человеческой сессии — окно только называет операцию. */
+  mergeQueue: (workspace: string) =>
+    callOperation<MergeQueueView>("merge.queue", { workspace }),
+  mergePrepare: (workspace: string) =>
+    callOperation<MergePrepareView>("merge.prepare", { workspace }),
+  mergeShow: (run: string | null) =>
+    callOperation<MergePreviewView>("merge.preview", { run }),
+  mergeSign: (run: string, rationale: string) =>
+    writeThen("merge.sign", { run, rationale }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run }),
+    ),
+  mergeApply: (run: string, rationale: string) =>
+    writeThen("merge.apply", { run, rationale }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run: run ?? null }),
+    ),
+  mergeAnswer: (run: string, task: string, answer: string) =>
+    writeThen("merge.answer", { run, task, answer }, () =>
+      callOperation<MergePreviewView>("merge.preview", { run }),
+    ),
   taskReturn: (id_prefix: string, rationale: string | null) =>
-    invoke<StatusView>("task_return", { id_prefix, rationale }),
-  taskProgress: (id_prefix: string) =>
-    invoke<ProgressView>("task_progress", { id_prefix }),
+    writeThen("task.return", { id_prefix, rationale }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
+  taskUnreturn: (id_prefix: string, rationale: string | null) =>
+    writeThen("task.unreturn", { id_prefix, rationale }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
+  taskProgress: (id_prefix: string) => callOperation<ProgressView>("task.progress", { id_prefix }),
   taskDependencies: (id_prefix: string) =>
-    invoke<DependenciesView>("task_dependencies", { id_prefix }),
-  taskReport: (id_prefix: string) =>
-    invoke<QualityReportView>("task_report", { id_prefix }),
+    callOperation<DependenciesView>("task.dependencies", { id_prefix }),
+  taskReport: (id_prefix: string) => callOperation<QualityReportView>("task.report", { id_prefix }),
   taskEvents: (id_prefix: string, limit: number | null) =>
-    invoke<WorkflowEvent[]>("task_events", { id_prefix, limit }),
+    callOperation<WorkflowEvent[]>("task.events", { id_prefix, limit }),
   taskDecisions: (id_prefix: string) =>
-    invoke<Decision[]>("task_decisions", { id_prefix }),
-  taskActive: () => invoke<ActiveSnapshot>("task_active"),
-  taskWorkspaceChanges: (id_prefix: string) =>
-    invoke<WorkspaceChangesView>("task_workspace_changes", { id_prefix }),
-  taskWorkspaceDiff: (id_prefix: string, path: string) =>
-    invoke<WorkspaceDiffView>("task_workspace_diff", { id_prefix, path }),
+    callOperation<Decision[]>("task.decisions", { id_prefix }),
+  taskActive: () => callOperation<ActiveSnapshot>("task.active", {}),
+  // `execution` сужает диапазон до коммита ВЫБРАННОГО прогона — иначе все
+  // прогоны показывают работу последнего.
+  taskWorkspaceChanges: (id_prefix: string, execution: string | null = null) =>
+    callOperation<WorkspaceChangesView>("task.workspace_changes", { id_prefix, execution }),
+  taskWorkspaceDiff: (id_prefix: string, path: string, execution: string | null = null) =>
+    callOperation<WorkspaceDiffView>("task.workspace_diff", { id_prefix, path, execution }),
   // тот же diff с полным контекстом файла: по нему окно разворачивает
   // скрытые строки, не пересчитывая git
-  taskWorkspaceDiffFull: (id_prefix: string, path: string) =>
-    invoke<WorkspaceDiffView>("task_workspace_diff_full", { id_prefix, path }),
+  taskWorkspaceDiffFull: (id_prefix: string, path: string, execution: string | null = null) =>
+    callOperation<WorkspaceDiffView>("task.workspace_diff_full", { id_prefix, path, execution }),
 
   artifactsList: (id_prefix: string) =>
-    invoke<ArtifactView[]>("artifacts_list", { id_prefix }),
+    callOperation<ArtifactView[]>("artifact.list", { id_prefix }),
+  /** Отображение содержимого: текст, а для двоичного — факт размера. */
   artifactContent: (artifact_id: string) =>
     invoke<ArtifactContent>("artifact_content", { artifact_id }),
 
-  questionsList: (id_prefix: string) =>
-    invoke<Question[]>("questions_list", { id_prefix }),
+  questionsList: (id_prefix: string) => callOperation<Question[]>("question.list", { id_prefix }),
   // Ответ на вопрос платформы — тот же акт, что `devai question answer`.
   // Возвращается ПЕРЕЧИТАННЫЙ статус: карточка не собирает состояние сама.
   questionAnswer: (id_prefix: string, question_id: string, text: string) =>
-    invoke<StatusView>("question_answer", { id_prefix, question_id, text }),
+    writeThen("question.answer", { question_id, text }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
   // Отмена задачи — тот же акт, что `devai task cancel`: причина и автор
   // остаются в истории, строка не исчезает.
   taskCancel: (id_prefix: string, reason: string | null) =>
-    invoke<StatusView>("task_cancel", { id_prefix, reason }),
+    writeThen("task.cancel", { id_prefix, reason }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
   // Возврат в работу: тот же акт, что `devai task resume` — платформа помнит
   // стадию, на которой дело закрыли.
   taskResume: (id_prefix: string) =>
-    invoke<StatusView>("task_resume", { id_prefix }),
+    writeThen("task.resume", { id_prefix }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
   // Пройти путь заново с шага и переписать постановку: акты человека, причина
   // обязательна — журнал должен объяснять, зачем путь пройден дважды.
   taskRewind: (id_prefix: string, to: string, reason: string) =>
-    invoke<StatusView>("task_rewind", { id_prefix, to, reason }),
-  taskRestate: (id_prefix: string, title: string | null, description: string | null, reason: string) =>
-    invoke<StatusView>("task_restate", { id_prefix, title, description, reason }),
+    writeThen("task.rewind", { id_prefix, to, reason }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
+  taskRestate: (
+    id_prefix: string,
+    title: string | null,
+    description: string | null,
+    reason: string,
+  ) =>
+    writeThen("task.restate", { id_prefix, title, description, reason }, () =>
+      callOperation<StatusView>("task.status", { id_prefix }),
+    ),
   // Строки статуса агентов (задача 01a1b60c, REQ-AF-07): одна фраза платформы
   // на агента — окно ничего не собирает и не перефразирует.
-  agentStatuses: () => invoke<AgentStatusView[]>("agent_statuses"),
-  executionsList: (task_ref: string | null) =>
-    invoke<ExecutionView[]>("executions_list", { task_ref }),
+  agentStatuses: () => callOperation<AgentStatusView[]>("agent.status", {}),
+  executionsList: (task: string | null) => callOperation<ExecutionView[]>("exec.list", { task }),
   // Перезапуск мёртвого исполнения (REQ-LV-05 AC3): та же операция платформы,
   // что `devai task run` — она сама снимает доказанно мёртвого владельца и
   // запускает по обычным правилам. Ответ несёт готовую фразу `line`.
   taskRun: (id_prefix: string, agent: string | null, force_reaudit: boolean) =>
-    invoke<RunStartOutcome>("task_run", { id_prefix, agent, force_reaudit }),
-  // Остановка живого прогона: платформа закрывает исполнение (exec.cancel),
-  // статус и причина остаются в истории.
+    callOperation<RunStartOutcome>("task.run", { id: id_prefix, agent, force_reaudit }),
   // Правила оценки дома: то, чем судит качество (профиль оценки как данные).
-  evaluationRules: () => invoke<RulebookView>("evaluation_rules"),
-  // Расход токенов задачи по прогонам (файлы улик драйвера).
+  evaluationRules: () => callOperation<RulebookView>("eval.rules", {}),
   /** Дифф одного файла живого дерева (незакоммиченные правки). */
   workspaceLiveDiff: (id_prefix: string, path: string) =>
-    invoke<LiveDiffView>("workspace_live_diff", { id_prefix, path }),
+    callOperation<LiveDiffView>("task.workspace_live_diff", { id_prefix, path }),
   /** Живое рабочее дерево задачи: изменённые файлы прямо сейчас. */
   workspaceLive: (id_prefix: string) =>
-    invoke<LiveWorktreeView>("workspace_live", { id_prefix }),
+    callOperation<LiveWorktreeView>("task.workspace_live", { id_prefix }),
   /** Одна строка исполнения: статус, класс и текст отказа. */
-  execGet: (exec_id: string) => invoke<ExecRow>("execution_get", { exec_id }),
+  execGet: (exec_id: string) => callOperation<ExecRow>("exec.get", { exec_id }),
   /** Консоль прогона: то, что роль пишет в свои потоки. */
   execTranscript: (id_prefix: string, execution: string) =>
-    invoke<ExecTranscriptView>("exec_transcript", { id_prefix, execution }),
-  taskUsage: (id_prefix: string) => invoke<TaskUsageView>("task_usage", { id_prefix }),
+    callOperation<ExecTranscriptView>("exec.transcript", { id_prefix, execution }),
+  /** «Продолжить»: тот же шаг, но роль открывает сессию прошлого прогона —
+   *  контекст остаётся, токены не тратятся на повторное выяснение. */
+  execContinue: (exec_id: string) => callOperation<RunStartOutcome>("exec.continue", { exec_id }),
+  taskUsage: (id_prefix: string) => callOperation<TaskUsageView>("task.usage", { id_prefix }),
   // Экран расхода (REQ-USG-08): один снимок — сутки, месяц, топ-задачи, прогноз.
-  usageOverview: () => invoke<UsageOverviewView>("usage_overview"),
+  usageOverview: () => callOperation<UsageOverviewView>("usage.overview", {}),
+  /** Бюджеты дома как они объявлены (то же, что печатает `devai budget`). */
+  usageLimits: () => callOperation<BudgetLimits>("usage.budget", {}),
+  /** Объявить бюджеты — акт человека: причина обязательна, числа уходят в
+   *  декларацию дома и в историю. `null` = не менять уровень, `0` = без лимита. */
+  usageBudgetSet: (run: number | null, task: number | null, day: number | null, reason: string) =>
+    callOperation<BudgetLimits>("usage.budget_set", { run, task, day, reason }),
   // Расход по разрезу за период (REQ-USG-03): те же цифры, что у CLI.
   usageSummary: (period: string, group_by: string, task: string | null) =>
-    invoke<UsageSummaryView>("usage_summary", { period, group_by, task }),
+    callOperation<UsageSummaryView>("usage.summary", { period, group_by, task }),
   // Кусок исходника на коммите по ссылке «путь:строки».
   sourceSlice: (id_prefix: string, rev: string, path: string, from: number, to: number) =>
-    invoke<SourceSliceView>("source_slice", { id_prefix, rev, path, from, to }),
+    callOperation<SourceSliceView>("source.slice", { id_prefix, rev, path, from, to }),
   execCancel: (exec_id: string, reason: string | null) =>
-    invoke<ExecutionView>("execution_cancel", { exec_id, reason }),
+    callOperation<ExecutionView>("exec.cancel", { exec_id, reason }),
   executionLiveness: (exec_id: string) =>
-    invoke<LivenessView>("execution_liveness", { exec_id }),
+    callOperation<LivenessView>("exec.liveness", { exec_id }),
 
   // Секция ожидания человека (REQ-GATE-01..10): один снимок — строки
-  // гейтов, остановленные, справочные заметки и бейдж на нём же.
-  inboxView: () => invoke<WaitSnapshot>("inbox_view"),
+  // гейтов, остановленные, справочные заметки и бейдж на нём же. Чтение —
+  // одна операция `inbox.snapshot`, композиция секции — машинная (отображение).
+  // Публикуемая операция называется `inbox.snapshot`: прежнее имя `inbox_view`
+  // в реестре не публиковалось, и телефон отвечал `unknown_operation`
+  // (живой факт 26.11).
+  inboxView: () => invoke<WaitSnapshot>("inbox.snapshot"),
 
   // Раздел связок модели (REQ-MS-07): ОДИН read на весь экран и две
   // записи — проба и переключение. Те же операции, что `devai model …`.
-  modelSnapshot: () => invoke<ModelSnapshot>("model_snapshot"),
-  modelProbe: (bundle_id: string) =>
-    invoke<ProbeView>("model_probe", { bundle_id }),
+  modelSnapshot: () => callOperation<ModelSnapshot>("model.snapshot", {}),
+  modelProbe: (bundle_id: string) => callOperation<ProbeView>("model.probe", { bundle_id }),
   modelSwitch: (bundle_id: string, reason: string) =>
-    invoke<SwitchResultView>("model_switch", { bundle_id, reason }),
+    callOperation<SwitchResultView>("model.switch", { bundle_id, reason }),
   // Авторская поверхность связок (REQ-MC-01..09): идентификатор новой
   // связки считает СЕРВЕР (ASM-9), проверка черновика и три записи в тот
-  // же файл, который читает консоль. Payload — те же имена полей
-  // объявления, никаких ключей/адресов сервиса.
+  // же файл, который читает консоль.
   modelBundleHandle: (label: string) =>
-    invoke<BundleHandleView>("model_bundle_handle", { label }),
+    callOperation<BundleHandleView>("model.bundle_handle", { label }),
   modelBundleCheck: (input: BundleFormInput) =>
-    invoke<ProbeView>("model_bundle_check", { input }),
+    callOperation<ProbeView>("model.bundle_check", { ...input }),
   modelBundleCreate: (input: BundleFormInput) =>
-    invoke<BundleMutationView>("model_bundle_create", { input }),
+    callOperation<BundleMutationView>("model.bundle_create", { ...input }),
   modelBundleUpdate: (input: BundleFormInput) =>
-    invoke<BundleMutationView>("model_bundle_update", { input }),
+    callOperation<BundleMutationView>("model.bundle_update", { ...input }),
   modelBundleDelete: (bundle_id: string, file_revision: string) =>
-    invoke<BundleMutationView>("model_bundle_delete", { bundle_id, file_revision }),
+    callOperation<BundleMutationView>("model.bundle_delete", { bundle_id, file_revision }),
 
   // --- homes registry (REQ-HOME-01…09) ---
-  // Чтение: home.list / home.projects_all / home.tasks_all (Read-плоскость).
-  // Управление реестром: home.add / home.set_enabled / home.activate
-  // (Registry-плоскость, пишет только homes.json контрольного дома).
-  homesList: () => invoke<HomeRecord[]>("homes_list"),
-  homesAdd: (path: string) => invoke<HomeRecord>("homes_add", { path }),
+  // Чтение и регистрация — операции; включение и активация меняют дом,
+  // который СМОТРИТ это окно, поэтому остаются машинными командами.
+  homesList: () => callOperation<HomeRecord[]>("home.list", {}),
+  homesAdd: (path: string) => callOperation<HomeRecord>("home.add", { path }),
   homesSetEnabled: (path: string, enabled: boolean) =>
     invoke<HomeRecord[]>("homes_set_enabled", { path, enabled }),
   homesActivate: (path: string) => invoke<SessionInfo>("homes_activate", { path }),
   projectsAll: (home: string | null) =>
-    invoke<HomeRecordsView<Project>[]>("projects_all", { home }),
+    callOperation<HomeRecordsView<Project>[]>("home.projects_all", { home }),
   tasksAll: (home: string | null) =>
-    invoke<HomeRecordsView<Task>[]>("tasks_all", { home }),
+    callOperation<HomeRecordsView<Task>[]>("home.tasks_all", { home }),
 
   // --- доступ с телефона (task 01a1be98, REQ-LAN-01…09) ---
-  // Один снимок состояния + управляющие действия. Те же команды
-  // диспетчеризуются по HTTP, поэтому панель работает и на самом телефоне.
+  // Один снимок состояния + управляющие действия — машинные команды машины,
+  // которая делится собой; на телефоне они не нужны и не вызываются.
   lanStatus: () => invoke<LanStatus>("lan_status"),
   lanEnable: () => invoke<LanStatus>("lan_enable"),
   lanDisable: () => invoke<LanStatus>("lan_disable"),
   lanNewInvite: () => invoke<LanStatus>("lan_new_invite"),
+  /** Выдать код конкретной просьбе телефона (одно нажатие человека). */
+  lanGrantInvite: (id: string) => invoke<LanStatus>("lan_grant_invite", { id }),
   lanDisconnect: (id: string) => invoke<LanStatus>("lan_disconnect", { id }),
 };
 

@@ -28,7 +28,8 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
-vi.mock("../api", () => ({ api: mocks, toUiError: (e: unknown) => e }));
+vi.mock("../api", () => ({
+  isRpcTransport: () => false, api: mocks, toUiError: (e: unknown) => e }));
 
 import ProtoTask from "../proto/ProtoTask.vue";
 

@@ -264,8 +264,8 @@ fn v3_database_gains_the_graph_additively() {
     );
     assert_eq!(
         devai_store::SCHEMA_VERSION,
-        16,
-        "the ladder top is now v16 (rung 014 agent-failures + rung 015 run-identity + rung 016 execution-usage)"
+        17,
+        "the ladder top is now v17 (rungs 014 agent-failures, 015 run-identity, 016 execution-usage, 017 merge-runs)"
     );
 
     let t = store.get_task(&t_id.to_string()).unwrap();

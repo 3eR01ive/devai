@@ -11,7 +11,7 @@ use devai_store::StoreError;
 
 /// The category an error belongs to — a stable machine token, not the Rust
 /// variant name. Consumers may match on it across API versions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 pub struct ErrorCode(pub &'static str);
 
 impl std::fmt::Display for ErrorCode {
@@ -80,6 +80,13 @@ pub enum ApiError {
         contract: String,
         violations: Vec<String>,
     },
+    /// The server plane of this milestone (REQ-SRV-01/02): a client that
+    /// cannot reach `devai demon` says so — it never opens the home itself
+    /// and never pretends the platform is alive. `code` carries the machine
+    /// token the client branches on (`no_server` when nothing is listening,
+    /// the server's own token when the server refused the call).
+    #[error("{message}")]
+    Server { code: String, message: String },
 }
 
 impl ApiError {
@@ -106,6 +113,70 @@ pub(crate) fn store_code(e: &StoreError) -> ErrorCode {
     // The token lives on the error itself (QA R2): the convergence read
     // brands the SAME code, so the two surfaces cannot drift.
     ErrorCode(e.code())
+}
+
+/// The static token a SERVER refusal is re-branded with inside a client
+/// (REQ-SRV-04 AC2: one refusal reads the same no matter which client made
+/// the call). `ErrorCode` is a `&'static str`, so the client-side token must
+/// come from a fixed vocabulary: the codes clients actually BRANCH on are
+/// listed here (the server's own tokens, including the ones only the server
+/// can produce), and an unknown future code honestly collapses to the widest
+/// token — the message text is carried through untouched either way, so
+/// nothing is lost to the human, only the machine branch falls back.
+pub(crate) fn server_code_token(code: &str) -> &'static str {
+    match code {
+        crate::codes::NO_SERVER => crate::codes::NO_SERVER,
+        crate::codes::READ_ONLY_SERVER => crate::codes::READ_ONLY_SERVER,
+        crate::codes::UNKNOWN_OPERATION => crate::codes::UNKNOWN_OPERATION,
+        crate::codes::SERVER_RECORD_INVALID => crate::codes::SERVER_RECORD_INVALID,
+        "invalid_session" => "invalid_session",
+        "invalid_request" => "invalid_request",
+        "server_panic" => "server_panic",
+        "not_found" => "not_found",
+        "invalid_input" => "invalid_input",
+        "bad_request" => "bad_request",
+        "conflict" => "conflict",
+        "io" => "io",
+        "corrupt" => "corrupt",
+        "schema_version" => "schema_version",
+        "invalid_transition" => "invalid_transition",
+        "guard" => "guard",
+        "open_blockers" => "open_blockers",
+        "human_only" => "human_only",
+        "contract_unregistered" => "contract_unregistered",
+        "contract_violation" => "contract_violation",
+        "not_utf8" => "not_utf8",
+        "missing_role" => "missing_role",
+        "missing_artifact" => "missing_artifact",
+        "missing_contract" => "missing_contract",
+        "missing_profile" => "missing_profile",
+        "usage_budget_refused" => "usage_budget_refused",
+        "already_running" => "already_running",
+        "process_declaration" => "process_declaration",
+        // The platform's machine vocabulary is NOT closed by this list — a
+        // refusal the server sends must reach the client with its OWN token
+        // (a window branches on `no_op`, the console prints it). The remaining
+        // tokens are interned: one copy per DISTINCT token for the life of the
+        // process, never one per call.
+        other => intern_code(other),
+    }
+}
+
+/// Intern a server-side code into the `&'static str` an [`ErrorCode`] needs.
+/// The set is the platform's own finite vocabulary of machine tokens, so the
+/// allocation happens once per distinct token, not once per refusal.
+fn intern_code(code: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let set = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(existing) = guard.get(code) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(code.to_string().into_boxed_str());
+    guard.insert(leaked);
+    leaked
 }
 
 fn core_code(e: &CoreError) -> ErrorCode {
@@ -191,6 +262,27 @@ impl ApiError {
             Self::Refused { code, .. } => *code,
             Self::ContractUnregistered { .. } => ErrorCode("contract_unregistered"),
             Self::ContractRejected { .. } => ErrorCode("contract_violation"),
+            Self::Server { code, .. } => ErrorCode(server_code_token(code)),
+        }
+    }
+
+    /// The ONE constructor of the server-plane refusal (REQ-SRV-02 AC1): the
+    /// message names the command that brings the server up, so no client
+    /// invents its own wording for «сервера нет».
+    pub fn no_server(home: &std::path::Path) -> ApiError {
+        ApiError::Server {
+            code: crate::codes::NO_SERVER.to_string(),
+            message: crate::codes::no_server_message(Some(home)),
+        }
+    }
+
+    /// A refusal the SERVER sent back (its own code + text), re-raised inside
+    /// the client so callers keep branching on `code()` and rendering the
+    /// platform's sentence unchanged.
+    pub fn from_server(code: impl Into<String>, message: impl Into<String>) -> ApiError {
+        ApiError::Server {
+            code: code.into(),
+            message: message.into(),
         }
     }
 }

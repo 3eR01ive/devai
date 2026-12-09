@@ -12,15 +12,18 @@ const mocks = vi.hoisted(() => ({
   lanEnable: vi.fn(),
   lanDisable: vi.fn(),
   lanNewInvite: vi.fn(),
+  lanGrantInvite: vi.fn(),
   lanDisconnect: vi.fn(),
 }));
 
 vi.mock("../api", () => ({
+  isRpcTransport: () => false,
   api: {
     lanStatus: mocks.lanStatus,
     lanEnable: mocks.lanEnable,
     lanDisable: mocks.lanDisable,
     lanNewInvite: mocks.lanNewInvite,
+    lanGrantInvite: mocks.lanGrantInvite,
     lanDisconnect: mocks.lanDisconnect,
   },
   toUiError: (e: unknown) => e,
@@ -40,6 +43,7 @@ function status(over: Partial<LanStatus>): LanStatus {
     reason: null,
     persist_error: null,
     devices: [],
+    invite_requests: [],
     started_at: null,
     ...over,
   };
@@ -231,5 +235,32 @@ describe("доступ с телефона", () => {
     expect(mocks.lanDisable).toHaveBeenCalledTimes(1);
     expect(view.get("[data-testid='lan-state']").text()).toContain("выключен");
     view.unmount();
+  });
+
+  it("просьба телефона о новом коде видна и выдаётся одним нажатием", async () => {
+    mocks.lanStatus.mockResolvedValue(
+      status({
+        state: "awaiting",
+        invite_requests: [
+          {
+            id: "req-1",
+            device: "Linux; Android 14; Pixel 7",
+            addr: "192.168.1.42",
+            asked_at: "2026-11-17T12:00:00Z",
+            state: "pending",
+          },
+        ],
+      }),
+    );
+    mocks.lanGrantInvite.mockResolvedValue(status({ state: "awaiting" }));
+    const w = mount(LanView);
+    await flushPromises();
+
+    const box = w.find("[data-testid=lan-requests]");
+    expect(box.exists()).toBe(true);
+    expect(box.text()).toContain("просит новый код");
+    await box.find("button").trigger("click");
+    await flushPromises();
+    expect(mocks.lanGrantInvite).toHaveBeenCalledWith("req-1");
   });
 });

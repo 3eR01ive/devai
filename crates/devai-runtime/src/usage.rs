@@ -222,6 +222,18 @@ impl BudgetLevel {
     }
 }
 
+/// The runtime's level IS the core's level: the stop value carries it into the
+/// question, the event and the decision, so both spellings never diverge.
+impl From<BudgetLevel> for devai_core::workflow::UsageLevel {
+    fn from(level: BudgetLevel) -> Self {
+        match level {
+            BudgetLevel::Run => Self::Run,
+            BudgetLevel::Task => Self::Task,
+            BudgetLevel::Day => Self::Day,
+        }
+    }
+}
+
 /// Where the EXPECTED cost of this run came from — printed in the refusal so
 /// the operator knows whether the platform reasoned from history or from the
 /// declared upper bound (REQ-USG-05 AC2).
@@ -331,18 +343,54 @@ pub fn expected_run_cost(
 }
 
 /// The effective TASK budget: the declared config value, raised only by a
-/// stored human decision (REQ-USG-06 AC3 — «никаких автоматических подъёмов»).
+/// stored human decision of the TASK level (REQ-USG-06 AC3 — «никаких
+/// автоматических подъёмов»).
 pub fn effective_task_budget(
     store: &Store,
     task_id: Id,
     policy: &UsagePolicy,
 ) -> StoreResult<Option<u64>> {
-    let raised = store.usage_budget_raise(task_id)?.map(|(amount, _)| amount);
-    Ok(match (policy.budgets.task, raised) {
+    let raised = store
+        .usage_budget_raise_for_level(task_id, BudgetLevel::Task.as_str())?
+        .map(|(amount, _)| amount);
+    Ok(raised_limit(policy.budgets.task, raised))
+}
+
+/// The effective RUN budget: the declared config value, raised only by a
+/// stored human decision of the RUN level for THIS task. A run-level raise is
+/// what a «поднять до N» answer to a run-level refusal means — without it the
+/// next [`check_budget`] of the same task would refuse again, forever.
+pub fn effective_run_budget(
+    store: &Store,
+    task_id: Id,
+    policy: &UsagePolicy,
+) -> StoreResult<Option<u64>> {
+    let raised = store
+        .usage_budget_raise_for_level(task_id, BudgetLevel::Run.as_str())?
+        .map(|(amount, _)| amount);
+    Ok(raised_limit(policy.budgets.run, raised))
+}
+
+/// The effective DAY budget: the declared config value, raised only by a
+/// stored human decision of the DAY level. The day is ONE shared capacity of
+/// the home, so the latest such decision of any task is the day's limit for
+/// every gate — the launch, the screen ([`day_gate`]) and the next check.
+pub fn effective_day_budget(store: &Store, policy: &UsagePolicy) -> StoreResult<Option<u64>> {
+    let raised = store
+        .usage_budget_raise_any(BudgetLevel::Day.as_str())?
+        .map(|(amount, _)| amount);
+    Ok(raised_limit(policy.budgets.day, raised))
+}
+
+/// A declared limit with the human's raise applied: the larger of the two,
+/// and the raise alone when nothing was declared. The platform never invents
+/// a raise — `raised` is `None` unless the human answered.
+fn raised_limit(declared: Option<u64>, raised: Option<u64>) -> Option<u64> {
+    match (declared, raised) {
         (Some(config), Some(raised)) => Some(config.max(raised)),
         (None, Some(raised)) => Some(raised),
         (config, None) => config,
-    })
+    }
 }
 
 /// CHECK BEFORE ANY SPEND (REQ-USG-05). `None` = the run may start; `Some` =
@@ -351,9 +399,11 @@ pub fn effective_task_budget(
 ///
 /// Levels are checked from the narrowest: a run that cannot pay for itself is
 /// refused on the run level even when the task still has room; a task that
-/// cannot pay for one more run is refused (and the caller parks it with the
-/// human question); the DAY budget refuses new runs for the rest of the day
-/// (ratified OQ-1: already-started runs are allowed to finish).
+/// cannot pay for one more run is refused; the DAY budget refuses new runs for
+/// the rest of the day (ratified OQ-1: already-started runs are allowed to
+/// finish). EVERY refusal — whatever its level and whoever asked for the run —
+/// is then parked with ONE human question by [`stop_task`]: a refusal the
+/// human never sees is a task that just stands still.
 pub fn check_budget(
     store: &Store,
     task_id: Id,
@@ -362,7 +412,7 @@ pub fn check_budget(
     now: Timestamp,
 ) -> StoreResult<Option<BudgetRefusal>> {
     let (expected, basis) = expected_run_cost(store, task_id, role, policy)?;
-    if let Some(refusal) = run_level_refusal(policy, role, expected, basis) {
+    if let Some(refusal) = run_level_refusal(store, task_id, policy, role, expected, basis)? {
         return Ok(Some(refusal));
     }
     if let Some(refusal) = task_level_refusal(store, task_id, role, policy, expected, basis)? {
@@ -373,18 +423,24 @@ pub fn check_budget(
     )?)
 }
 
-/// The RUN level: this one run cannot pay for itself.
+/// The RUN level: this one run cannot pay for itself. The limit is the
+/// declared run budget raised by a stored human answer to an EARLIER run-level
+/// stop — otherwise «поднять до N» would change nothing.
 fn run_level_refusal(
+    store: &Store,
+    task_id: Id,
     policy: &UsagePolicy,
     role: &str,
     expected: i64,
     basis: ExpectationBasis,
-) -> Option<BudgetRefusal> {
-    let limit = policy.budgets.run?;
+) -> StoreResult<Option<BudgetRefusal>> {
+    let Some(limit) = effective_run_budget(store, task_id, policy)? else {
+        return Ok(None);
+    };
     if expected <= limit as i64 {
-        return None;
+        return Ok(None);
     }
-    Some(BudgetRefusal {
+    Ok(Some(BudgetRefusal {
         level: BudgetLevel::Run,
         role: role.to_string(),
         spent: 0,
@@ -392,7 +448,7 @@ fn run_level_refusal(
         expected,
         basis,
         line: BudgetRefusal::sentence(BudgetLevel::Run, 0, limit, expected, basis),
-    })
+    }))
 }
 
 /// The TASK level: what the task already spent plus one more run does not fit
@@ -425,7 +481,9 @@ fn task_level_refusal(
 }
 
 /// The DAY level: the rest of today cannot pay for one more run; already
-/// started runs are not killed (ratified OQ-1/OQ-2).
+/// started runs are not killed (ratified OQ-1/OQ-2). The limit is the declared
+/// day budget raised by a stored human answer to an earlier day-level stop, so
+/// a raised day keeps its room to the end of the day.
 fn day_level_refusal(
     store: &Store,
     policy: &UsagePolicy,
@@ -434,7 +492,7 @@ fn day_level_refusal(
     basis: ExpectationBasis,
     now: Timestamp,
 ) -> StoreResult<Option<BudgetRefusal>> {
-    let Some(limit) = policy.budgets.day else {
+    let Some(limit) = effective_day_budget(store, policy)? else {
         return Ok(None);
     };
     let spent = day_spent(store, now)?;
@@ -473,7 +531,7 @@ pub fn day_gate(
     policy: &UsagePolicy,
     now: Timestamp,
 ) -> StoreResult<Option<String>> {
-    let Some(limit) = policy.budgets.day else {
+    let Some(limit) = effective_day_budget(store, policy)? else {
         return Ok(None);
     };
     let (expected, basis) = typical_day_run_cost(store, policy, now)?;
@@ -602,39 +660,52 @@ pub fn now() -> Timestamp {
     Utc::now()
 }
 
-/// The TASK-level stop a refusal describes, with the absolute budget the human
-/// is offered: the amount already spent plus the DECLARED task budget, so the
-/// raise covers the next run and keeps the same room the task was given.
-/// `None` when the refusal is not the task level — the run and day levels never
-/// park a task (ratified OQ-1: the day gate stops NEW runs only).
+/// The stop a refusal describes, with the absolute budget the human is
+/// offered and the LEVEL that ran out. The raise is always the new limit of
+/// THAT level, and it is exactly enough for the refused run to fit:
+///
+/// * RUN — the expected cost of the refused run (`N = expected`): the run the
+///   platform just refused becomes payable, nothing more;
+/// * TASK — what the task already spent plus its DECLARED budget
+///   (`N = spent + declared`): the raise keeps the room the task was given;
+/// * DAY — what the day already spent plus the refused run
+///   (`N = day_spent + expected`): the rest of the day can pay for this run.
+///
+/// `declared` is the declared TASK budget; the run and day raises do not use
+/// it (their arithmetic is the level's own fact).
 pub fn task_stop(
     refusal: &BudgetRefusal,
     declared: Option<u64>,
-) -> Option<devai_core::workflow::UsageStop> {
-    if refusal.level != BudgetLevel::Task {
-        return None;
-    }
-    let declared = declared.unwrap_or(refusal.limit);
-    let raise_to = (refusal.spent.max(0) as u64).saturating_add(declared);
-    Some(devai_core::workflow::UsageStop::new(
+) -> devai_core::workflow::UsageStop {
+    let spent = refusal.spent.max(0) as u64;
+    let expected = refusal.expected.max(0) as u64;
+    let raise_to = match refusal.level {
+        BudgetLevel::Run => expected,
+        BudgetLevel::Task => spent.saturating_add(declared.unwrap_or(refusal.limit)),
+        BudgetLevel::Day => spent.saturating_add(expected),
+    };
+    devai_core::workflow::UsageStop::for_level(
+        refusal.level.into(),
         &refusal.role,
-        refusal.spent.max(0) as u64,
+        spent,
         refusal.limit,
-        refusal.expected.max(0) as u64,
+        expected,
         raise_to,
-    ))
+    )
 }
 
-/// The ONE door both budget gates go through (REQ-USG-05/06): a TASK-level
-/// refusal parks the task with its ONE human question, every other refusal is
-/// recorded as its own event with the same numbers. The API admission gate and
-/// the engine's pre-stage gate call THIS, so the two doors cannot drift apart
-/// in wording, numbers or parking behaviour.
+/// The ONE door both budget gates go through (REQ-USG-05/06): EVERY refusal —
+/// the run level, the task level, the day level — parks the task with its ONE
+/// human question, and the refusal is recorded with the same numbers on every
+/// surface. Whoever asked for the run (a human command, a UI button, the
+/// platform's autostart after a return to rework) meets this same door, so no
+/// initiator can leave a task standing still with no question to answer.
 ///
-/// Parking happens only when it is answerable (the state has a role) and no
-/// human question is already open: one question per exhaustion FACT, never a
-/// stack of them (ratified assumption). Returns `true` when the task was
-/// parked.
+/// Parking happens only when it is answerable (the state has a role, the task
+/// is not already in a custody hold) and no human question is already open:
+/// one question per exhaustion FACT, never a stack of them (ratified
+/// assumption). A refusal that was not parked is recorded as its own event.
+/// Returns `true` when the task was parked.
 pub fn stop_task(
     store: &Store,
     process: &devai_core::process::Process,
@@ -644,14 +715,12 @@ pub fn stop_task(
     actor: &str,
     at: Timestamp,
 ) -> crate::RuntimeResult<bool> {
-    let parked = match task_stop(refusal, declared) {
-        Some(stop) => answerable_park(store, process, task, &stop, actor, at)?,
-        None => false,
-    };
+    let stop = task_stop(refusal, declared);
+    let parked = answerable_park(store, process, task, &stop, actor, at)?;
     // The event is written once per refusal; when the task was parked the park
     // mutation already carries it with the question id.
     if !parked {
-        record_refusal(store, task.id, refusal, actor)?;
+        record_refusal(store, task.id, refusal, stop.raise_to, actor)?;
     }
     Ok(parked)
 }
@@ -667,7 +736,7 @@ fn answerable_park(
     actor: &str,
     at: Timestamp,
 ) -> crate::RuntimeResult<bool> {
-    if !parking_is_answerable(store, process, task)? {
+    if !parking_is_answerable(store, task)? {
         return Ok(false);
     }
     let m = devai_core::workflow::park_usage_budget(
@@ -682,14 +751,15 @@ fn answerable_park(
     Ok(true)
 }
 
-/// A task is answerable when its state names a role, it is not already held,
-/// and no human question is open — one question per exhaustion fact.
-fn parking_is_answerable(
-    store: &Store,
-    process: &devai_core::process::Process,
-    task: &devai_core::types::Task,
-) -> StoreResult<bool> {
-    if process.role_for(task.state.as_str()).is_none() || task.state.is_hold() {
+/// A task is answerable when it is not ALREADY waiting for an answer, it is not
+/// finished, and no human question is open — one question per exhaustion fact.
+/// The state's role is NOT a condition: a budget refuses to start a run, and
+/// the stage it stands on (a working stage, a rework return, even a custody
+/// hold a human left) is remembered by the park itself, so the answer always
+/// has a stage to return to. Whoever asked for the run — a human command, a UI
+/// button, the platform's own autostart — is asked in one voice.
+fn parking_is_answerable(store: &Store, task: &devai_core::types::Task) -> StoreResult<bool> {
+    if task.state == devai_core::types::TaskState::WaitingForInput || task.state.is_terminal() {
         return Ok(false);
     }
     Ok(!store
@@ -698,13 +768,17 @@ fn parking_is_answerable(
         .any(|q| q.status == devai_core::types::QuestionStatus::Open))
 }
 
-/// Record a refusal that did NOT park the task (the run and day levels, or a
-/// task that was already held / already asking) as its own event, with the
-/// same numbers the operator's sentence carries (REQ-USG-05 AC4).
+/// Record a refusal that did NOT park the task (the task was already in a hold,
+/// or already asking — one question per exhaustion fact) as its own event, with
+/// the same numbers the operator's sentence carries (REQ-USG-05 AC4) — the
+/// level, the spent/limit pair, the expectation AND the absolute limit the
+/// human would have been offered, so one refusal reads the same whether or not
+/// it could ask.
 pub fn record_refusal(
     store: &Store,
     task_id: Id,
     refusal: &BudgetRefusal,
+    raise_to: u64,
     actor: &str,
 ) -> StoreResult<()> {
     store.insert_event(
@@ -717,6 +791,7 @@ pub fn record_refusal(
             (devai_core::types::json_field::SPENT): refusal.spent,
             (devai_core::types::json_field::LIMIT): refusal.limit,
             (devai_core::types::json_field::EXPECTED): refusal.expected,
+            (devai_core::types::json_field::TOKEN_BUDGET): raise_to,
             (devai_core::types::json_field::BASIS): refusal.basis.as_str(),
             (devai_core::types::json_field::REASON): refusal.line,
         }),
@@ -1123,6 +1198,340 @@ mod tests {
         assert_eq!(day_gate(&store, &roomy, Utc::now()).unwrap(), None);
         // No declared day budget: nothing to exhaust, no gate.
         assert_eq!(day_gate(&store, &policy, Utc::now()).unwrap(), None);
+    }
+
+    /// A store with one task standing on a WORKING stage — the fixture the
+    /// budget-stop tests share, so each test states only what it is about.
+    fn store_with_task_in(
+        title: &str,
+        state: devai_core::types::TaskState,
+    ) -> (Store, devai_core::types::Task) {
+        let dir = std::env::temp_dir().join(format!("devai-usage-park-{}", uuid::Uuid::now_v7()));
+        let store = Store::open(&dir).unwrap();
+        let task = devai_core::types::Task {
+            id: devai_core::types::new_id(),
+            project_id: None,
+            title: title.into(),
+            business_description: String::new(),
+            human_name: None,
+            state,
+            return_state: None,
+            requirements_seq: 0,
+            lock_version: 1,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        store.create_task(&task).unwrap();
+        (store, task)
+    }
+
+    /// A stored human answer to a token-budget question, of ONE level.
+    fn budget_decision(
+        task: &devai_core::types::Task,
+        level: &str,
+        token_budget: Option<u64>,
+        verdict: devai_core::types::Verdict,
+    ) -> devai_core::types::Decision {
+        devai_core::types::Decision {
+            id: devai_core::types::new_id(),
+            task_id: task.id,
+            kind: devai_core::types::decision_kind::USAGE_BUDGET.to_string(),
+            verdict,
+            actor: "human".into(),
+            rationale: Some("the operator's answer".into()),
+            refs: Vec::new(),
+            created_at: Utc::now(),
+            payload: serde_json::json!({
+                (devai_core::types::json_field::LEVEL): level,
+                (devai_core::types::json_field::TOKEN_BUDGET): token_budget,
+            }),
+        }
+    }
+
+    /// The policy with a run limit too small for the fixture's ~1000-token run.
+    fn run_tight() -> UsagePolicy {
+        UsagePolicy {
+            budgets: TokenBudgets {
+                run: Some(500),
+                task: None,
+                day: None,
+            },
+            ..UsagePolicy::default()
+        }
+    }
+
+    /// REQ-USG-05/06: a RUN-level refusal is a human gate exactly like the task
+    /// level — the question offers the refused run's own cost as the new run
+    /// limit, and the task remembers the stage it was stopped on.
+    #[test]
+    fn a_run_level_refusal_parks_the_task_with_one_question() {
+        let (store, task) = store_with_task_in("park-run", devai_core::types::TaskState::Rework);
+        measured_run(&store, task.id, "role-a", 900, 100);
+        let policy = run_tight();
+
+        let refusal = check_budget(&store, task.id, "role-a", &policy, Utc::now())
+            .unwrap()
+            .expect("the run level refuses");
+        assert_eq!(refusal.level, BudgetLevel::Run);
+
+        let stop = task_stop(&refusal, policy.budgets.task);
+        assert_eq!(stop.level, devai_core::workflow::UsageLevel::Run);
+        assert_eq!(stop.raise_to, 1_000, "N is the cost of the refused run");
+
+        let parked = stop_task(
+            &store,
+            devai_core::process::Process::factory(),
+            &task,
+            &refusal,
+            policy.budgets.task,
+            "platform",
+            Utc::now(),
+        )
+        .unwrap();
+        assert!(parked, "the task is parked before anything is spent");
+
+        let after = store.get_task(&task.id.to_string()).unwrap();
+        assert_eq!(after.state, devai_core::types::TaskState::WaitingForInput);
+        assert_eq!(
+            after.return_state,
+            Some(devai_core::types::TaskState::Rework),
+            "the stage it was stopped on is remembered"
+        );
+        let questions = store.list_questions(task.id).unwrap();
+        assert_eq!(questions.len(), 1, "exactly one question");
+        assert_eq!(questions[0].status, devai_core::types::QuestionStatus::Open);
+        assert!(questions[0].blocking, "the task waits for an answer");
+        assert!(
+            questions[0]
+                .options
+                .contains(&"поднять до 1000".to_string()),
+            "the raise names the same N as the refusal: {:?}",
+            questions[0].options
+        );
+        assert!(questions[0].options.contains(&"остановиться".to_string()));
+        assert!(
+            questions[0].text.contains("бюджет прогона"),
+            "the question names the capacity: {}",
+            questions[0].text
+        );
+    }
+
+    /// ONE question per exhaustion fact: a refusal that meets a task already
+    /// asking is recorded as its own event and adds no second question.
+    #[test]
+    fn a_second_refusal_opens_no_second_question() {
+        let (store, task) = store_with_task_in("park-twice", devai_core::types::TaskState::Rework);
+        measured_run(&store, task.id, "role-a", 900, 100);
+        let policy = run_tight();
+        let refusal = check_budget(&store, task.id, "role-a", &policy, Utc::now())
+            .unwrap()
+            .expect("refused");
+        stop_task(
+            &store,
+            devai_core::process::Process::factory(),
+            &task,
+            &refusal,
+            None,
+            "platform",
+            Utc::now(),
+        )
+        .unwrap();
+
+        // The same refusal meets the parked task (it is already asking).
+        let parked = store.get_task(&task.id.to_string()).unwrap();
+        let again = stop_task(
+            &store,
+            devai_core::process::Process::factory(),
+            &parked,
+            &refusal,
+            None,
+            "platform",
+            Utc::now(),
+        )
+        .unwrap();
+        assert!(!again, "a task already asking is not asked a second time");
+        assert_eq!(
+            store.list_questions(task.id).unwrap().len(),
+            1,
+            "still ONE question"
+        );
+        let refusals: Vec<_> = store
+            .events(task.id, None)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == devai_core::types::event_kind::USAGE_BUDGET_REFUSED)
+            .collect();
+        assert_eq!(refusals.len(), 2, "both refusals are recorded as facts");
+        assert!(
+            refusals
+                .iter()
+                .all(|e| e.payload[devai_core::types::json_field::TOKEN_BUDGET] == 1_000),
+            "the same N is on both facts, parked or not: {refusals:?}"
+        );
+    }
+
+    /// «Поднять до N» on a RUN stop raises the RUN limit: the very same check
+    /// lets the next run through — and the task budget is not touched.
+    #[test]
+    fn a_run_level_raise_opens_the_run_gate_of_the_same_task() {
+        let (store, task) = store_with_task_in("raise-run", devai_core::types::TaskState::Rework);
+        measured_run(&store, task.id, "role-a", 900, 100);
+        let policy = run_tight();
+        let refusal = check_budget(&store, task.id, "role-a", &policy, Utc::now())
+            .unwrap()
+            .expect("refused");
+
+        // Nobody answered yet: the platform raises nothing by itself.
+        assert_eq!(
+            effective_run_budget(&store, task.id, &policy).unwrap(),
+            Some(500)
+        );
+        assert!(
+            check_budget(&store, task.id, "role-a", &policy, Utc::now())
+                .unwrap()
+                .is_some()
+        );
+
+        store
+            .record_decision(&budget_decision(
+                &task,
+                "run",
+                Some(task_stop(&refusal, None).raise_to),
+                devai_core::types::Verdict::Approved,
+            ))
+            .unwrap();
+
+        assert_eq!(
+            effective_run_budget(&store, task.id, &policy).unwrap(),
+            Some(1_000),
+            "the stored answer is the new run limit"
+        );
+        assert_eq!(
+            check_budget(&store, task.id, "role-a", &policy, Utc::now()).unwrap(),
+            None,
+            "the same run passes now, with no new refusal"
+        );
+        assert_eq!(
+            effective_task_budget(&store, task.id, &policy).unwrap(),
+            None,
+            "a run-level raise is not a task-level raise"
+        );
+    }
+
+    /// The DAY level is answered the same way: N is what the day spent plus the
+    /// refused run, and an answered raise of the DAY level carries the rest of
+    /// the day — the door and the screen read the same raised limit.
+    #[test]
+    fn a_day_level_answer_raises_the_day_budget_for_the_rest_of_the_day() {
+        let (store, task) = store_with_task_in("day-raise", devai_core::types::TaskState::Rework);
+        // One run of 1_100 tokens today: the next one is expected to cost 1_100.
+        measured_run(&store, task.id, "role-a", 1_000, 100);
+        let policy = UsagePolicy {
+            budgets: TokenBudgets {
+                run: Some(10_000),
+                task: None,
+                day: Some(1_500),
+            },
+            ..UsagePolicy::default()
+        };
+        let refusal = check_budget(&store, task.id, "role-a", &policy, Utc::now())
+            .unwrap()
+            .expect("the day level refuses");
+        assert_eq!(refusal.level, BudgetLevel::Day);
+        let stop = task_stop(&refusal, None);
+        assert_eq!(
+            stop.raise_to, 2_200,
+            "N is what the day spent plus the refused run"
+        );
+        assert!(
+            day_gate(&store, &policy, Utc::now()).unwrap().is_some(),
+            "the screen paints the exhausted day"
+        );
+
+        store
+            .record_decision(&budget_decision(
+                &task,
+                "day",
+                Some(stop.raise_to),
+                devai_core::types::Verdict::Approved,
+            ))
+            .unwrap();
+
+        assert_eq!(effective_day_budget(&store, &policy).unwrap(), Some(2_200));
+        assert_eq!(
+            check_budget(&store, task.id, "role-a", &policy, Utc::now()).unwrap(),
+            None,
+            "the raised day pays for the refused run"
+        );
+        assert_eq!(
+            day_gate(&store, &policy, Utc::now()).unwrap(),
+            None,
+            "the door and the screen read the same raised limit"
+        );
+    }
+
+    /// «Остановиться» raises nothing: the limit stays declared, and the task
+    /// stays in the hold the stop put it in — with the human.
+    #[test]
+    fn a_stop_answer_raises_nothing_and_leaves_the_task_with_the_human() {
+        let (store, task) = store_with_task_in("stop-run", devai_core::types::TaskState::Rework);
+        measured_run(&store, task.id, "role-a", 900, 100);
+        let policy = run_tight();
+        let refusal = check_budget(&store, task.id, "role-a", &policy, Utc::now())
+            .unwrap()
+            .expect("refused");
+        let stop = task_stop(&refusal, None);
+        let qid = devai_core::types::new_id();
+        let process = devai_core::process::Process::factory();
+        let m = devai_core::workflow::park_usage_budget(
+            &process,
+            &task,
+            qid,
+            &stop,
+            "platform",
+            Utc::now(),
+        )
+        .unwrap();
+        store.commit(task.lock_version, &m).unwrap();
+
+        store
+            .record_decision(&budget_decision(
+                &task,
+                "run",
+                None,
+                devai_core::types::Verdict::Rejected,
+            ))
+            .unwrap();
+        let stopped_task = store.get_task(&task.id.to_string()).unwrap();
+        let released = devai_core::workflow::answer_usage_budget_stop(
+            &process,
+            &stopped_task,
+            qid,
+            &stop,
+            "human",
+            Utc::now(),
+        )
+        .unwrap();
+        store.commit(stopped_task.lock_version, &released).unwrap();
+
+        assert!(
+            store
+                .get_task(&task.id.to_string())
+                .unwrap()
+                .state
+                .is_hold(),
+            "the task stays with the human"
+        );
+        assert_eq!(
+            effective_run_budget(&store, task.id, &policy).unwrap(),
+            Some(500),
+            "«остановиться» raises nothing"
+        );
+        assert!(
+            check_budget(&store, task.id, "role-a", &policy, Utc::now())
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A store with one draft task on it — the fixture the three checks above

@@ -1,12 +1,12 @@
 //! Session bootstrap for devai-ui (REQ-UI-01, extended by the homes
 //! registry cycle REQ-HOME-02/06/07).
 //!
-//! Opening a home is NOT a registry operation — it is the bootstrap entry
-//! `Api::open` (RATIFIED OQ-10 — cited by symbol in
-//! `crates/devai-api/src/lib.rs`, by symbol and not by line number so the
-//! citation cannot rot). The UI
-//! never touches the store, never calls init/seed: it opens the chosen home
-//! through the API and holds the handle inside itself.
+//! The bootstrap resolves WHICH home the window watches; it never opens it.
+//! Since the server split (REQ-SRV-05) the store belongs to `devai demon`
+//! alone: the window reads the homes registry (machine state), reports the
+//! chosen path and the honest degradation fact, and every domain read/write
+//! goes to the server as a named operation. Opening a home here would make the
+//! window a second writer — exactly what this milestone removed.
 //!
 //! Resolution chains are the operator-ratified GUI answers:
 //!   * home  (OQ-UI-1 → OQ-HOME-7): the launch home is the env chain —
@@ -24,10 +24,11 @@
 //!                       actor marks the session and registry management
 //!                       only.
 
+use schemars::JsonSchema;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use devai_api::{Api, ApiError, ApiResult, DB_FILE_NAME, HOME_DIR_NAME, Homes, LaunchResolution};
+use devai_api::{ApiError, DB_FILE_NAME, HOME_DIR_NAME, Homes, LaunchResolution};
 use serde::Serialize;
 
 /// A resolved launch home for the GUI window. REQ-HOME-02 keeps the CHAIN
@@ -65,7 +66,8 @@ pub fn resolve_control_home(lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf 
         })
 }
 
-/// Actor identity for `Api::open` (OQ-UI-8 chain: DEVAI_USER > USER > "ui").
+/// Actor identity the client records its calls under (OQ-UI-8 chain:
+/// DEVAI_USER > USER > "ui").
 pub fn resolve_actor(lookup: &dyn Fn(&str) -> Option<String>) -> String {
     let non_empty = |k: &str| {
         lookup(k)
@@ -77,12 +79,17 @@ pub fn resolve_actor(lookup: &dyn Fn(&str) -> Option<String>) -> String {
         .unwrap_or_else(|| "ui".to_string())
 }
 
-/// The open session: the ACTIVE home's API handle, the loaded homes
-/// registry, and the facts the status bar renders (REQ-UI-01 AC3: the home
-/// path must be visible; REQ-HOME-01: which home is active is stored data).
+/// The open session: WHICH home the window watches and the facts the status
+/// bar renders (REQ-UI-01 AC3: the home path must be visible; REQ-HOME-01:
+/// which home is active is stored data).
+///
+/// It holds NO platform handle: since the server split (REQ-SRV-05) the home
+/// is opened by `devai demon` alone, and every read and write is one published
+/// operation answered by it. What the window learns here is machine state —
+/// the registry of homes on this machine and which one the operator chose —
+/// plus whether that home even has a store on disk (a `read_dir` fact, not an
+/// open). Without a server the window says so; it never opens the home itself.
 pub struct Session {
-    pub api: Api,
-    pub homes: Homes,
     pub info: SessionInfo,
 }
 
@@ -92,7 +99,7 @@ pub struct Session {
 /// gone; `home_no_store` — path present, no initialised store;
 /// `home_schema_version` — the stored rank refused this build), never a
 /// category re-parsed from prose. `message` keeps the operator-facing text.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct HomeFailure {
     pub code: &'static str,
     pub home: String,
@@ -106,16 +113,6 @@ impl HomeFailure {
             home: home.display().to_string(),
             message: message.into(),
         }
-    }
-
-    /// The bootstrap boundary's translation of an API refusal: the API's
-    /// own machine code decides the KIND, the text stays the human half.
-    fn from_open(home: &Path, error: &ApiError) -> HomeFailure {
-        HomeFailure::new(
-            home_failure_code(error.code().0),
-            home,
-            format!("cannot open home {}: {error}", home.display()),
-        )
     }
 }
 
@@ -195,7 +192,7 @@ fn registry_failure(control: &Path, error: &ApiError) -> BootstrapError {
     )
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, JsonSchema)]
 pub struct SessionInfo {
     pub home: String,
     pub actor: String,
@@ -258,20 +255,6 @@ fn register_launch(
         );
         failure
     })
-}
-
-/// The observation open of ONE home (REQ-HOME-09): a store already on disk
-/// is opened read-only — no migration ladder, no `user_version` bump, no
-/// directory seeding. The migrating bootstrap `Api::open` is kept for the
-/// single case of a home that carries no store yet and must be CREATED once
-/// (a first launch, REQ-HOME-02). The typed refusal is returned as-is, so
-/// the caller keeps its machine code (R5).
-fn open_home(home: &Path, actor: &str) -> ApiResult<Api> {
-    if home.join(DB_FILE_NAME).exists() {
-        Api::open_observed(home, actor)
-    } else {
-        Api::open(home, actor)
-    }
 }
 
 /// The startup verdict on the stored ACTIVE home's disk state (R3: the
@@ -351,86 +334,46 @@ pub(crate) fn no_active_failure(control: &Path) -> HomeFailure {
     )
 }
 
-/// Open the active home for observation, or degrade to the control home and
-/// say honestly why (REQ-HOME-07). Only a refusal of the CONTROL home itself
-/// has nowhere left to degrade to, so that one is the startup error.
-///
-/// `resolution.active == None` is the ratified "no active home" state
-/// (OQ-HOME-8): every record is switched off, so the session observes
-/// through the control home and reports `home_none_active` — no home is
-/// invented and no record is re-enabled by starting the process (R1).
-fn open_active_or_control(
+/// Which home the window WATCHES, and the honest degradation fact when the
+/// stored active home cannot be shown. The disk check is a fact about this
+/// machine (does the store file exist), NOT an open: opening the home is the
+/// server's act, and a client that opened it to "check" would be the second
+/// writer the split exists to prevent.
+fn resolve_watched(
     homes: &Homes,
     launch: &Path,
     resolution: &LaunchResolution,
-    actor: &str,
     env_set: bool,
-) -> Result<(Api, Option<HomeFailure>), BootstrapError> {
+) -> (PathBuf, Option<HomeFailure>) {
     let Some(active) = resolution.active.as_deref() else {
+        // Ratified OQ-HOME-8: every record is switched off. The control home
+        // is named, no record is invented and none is re-enabled by starting.
         let failure = no_active_failure(homes.control_home());
-        let fallback = degrade_to_control(homes.control_home(), &failure, actor)?;
-        return Ok((fallback, Some(failure)));
+        return (homes.control_home().to_path_buf(), Some(failure));
     };
-    let state = active_disk_state(
+    match active_disk_state(
         launch,
         active,
         homes.control_home(),
         env_set,
         resolution.registered_here,
-    );
-    let failure = match state {
-        ActiveDiskState::Openable => match open_home(active, actor) {
-            Ok(api) => return Ok((api, None)),
-            Err(error) => {
-                let failure = HomeFailure::from_open(active, &error);
-                if canonical_path(active) == canonical_path(homes.control_home()) {
-                    // The one refusal with nowhere to degrade to: typed at
-                    // the bootstrap boundary by its domain code (R3).
-                    return Err(BootstrapError::from_home_failure(failure));
-                }
-                // The active home refused the bootstrap (e.g. its schema
-                // rank is ahead of this binary, REQ-HOME-09): degrade to
-                // the control plane, keep the stored record.
-                failure
-            }
-        },
-        ActiveDiskState::Gone(failure) => failure,
-    };
-    let fallback = degrade_to_control(homes.control_home(), &failure, actor)?;
-    Ok((fallback, Some(failure)))
-}
-
-/// The last resort of a session whose active home cannot be observed: the
-/// control home's handle. Only a refusal of the CONTROL home itself is a
-/// startup error — it has nowhere left to degrade to — and it names both
-/// causes.
-fn degrade_to_control(
-    control: &Path,
-    active_failure: &HomeFailure,
-    actor: &str,
-) -> Result<Api, BootstrapError> {
-    open_home(control, actor).map_err(|e| {
-        let control_failure = HomeFailure::from_open(control, &e);
-        BootstrapError::new(
-            control_failure.code,
-            control,
-            format!(
-                "{}; the active home could not be observed either: {}",
-                control_failure.message, active_failure.message
-            ),
-        )
-    })
+    ) {
+        ActiveDiskState::Openable => (active.to_path_buf(), None),
+        // A broken active home degrades the session to the control home with
+        // its typed cause; the stored record stays (REQ-HOME-07).
+        ActiveDiskState::Gone(failure) => (homes.control_home().to_path_buf(), Some(failure)),
+    }
 }
 
 impl Session {
     /// Opens the session with the process environment (the chains above):
     /// load the registry of the control home, auto-register the launch
-    /// home (REQ-HOME-02), resolve the stored active home, and open it for
-    /// OBSERVATION (`Api::open_observed`; the migrating bootstrap is kept
-    /// for a home that does not exist yet). A broken ACTIVE home is no
-    /// longer a startup death (REQ-HOME-07 changes exactly the old exit
-    /// 2 path): the session falls back to the control home's handle for
-    /// observation and reports the failed home + typed cause.
+    /// home (REQ-HOME-02), resolve the stored active home, and report which
+    /// home the window watches. The home itself is NOT opened: `devai demon`
+    /// owns it, and a window that could open it would be a second writer
+    /// (REQ-SRV-01/05). A broken ACTIVE home is not a startup death
+    /// (REQ-HOME-07): the session watches the control home and reports the
+    /// failed home + typed cause.
     pub fn open_env() -> Result<Session, BootstrapError> {
         let lookup = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let env_set = lookup("DEVAI_HOME").is_some();
@@ -442,13 +385,7 @@ impl Session {
 
     /// The session bootstrap over already-resolved facts (the env chains of
     /// `open_env` live above; this is the seam the tests drive — no process
-    /// env mutation anywhere). Every home this function opens is an
-    /// OBSERVED home: an existing store is opened through
-    /// `Api::open_observed` (read-only, no migration ladder, no
-    /// `user_version` bump — REQ-HOME-09, R1 quality return), and the
-    /// migrating bootstrap `Api::open` is used for exactly one case: a home
-    /// that carries no store on disk yet and must be created once (the
-    /// first launch of a home, REQ-HOME-02).
+    /// env mutation anywhere).
     /// Дом платформы внутри каталога данных приложения (Android): ни $HOME,
     /// ни $DEVAI_HOME у процесса нет, поэтому путь приходит снаружи, а
     /// контрольный дом совпадает с домом запуска — реестр домов живёт рядом
@@ -468,16 +405,16 @@ impl Session {
     ) -> Result<Session, BootstrapError> {
         let mut homes = load_registry(&control)?;
         let resolution = register_launch(&mut homes, &launch, env_set)?;
-        let (api, degraded_from) =
-            open_active_or_control(&homes, &launch, &resolution, &actor, env_set)?;
-        let info = SessionInfo {
-            home: api.home().display().to_string(),
-            actor: api.actor().to_string(),
-            opened_at: Utc::now(),
-            control_home: homes.control_home().display().to_string(),
-            degraded_from,
-        };
-        Ok(Session { api, homes, info })
+        let (home, degraded_from) = resolve_watched(&homes, &launch, &resolution, env_set);
+        Ok(Session {
+            info: SessionInfo {
+                home: home.display().to_string(),
+                actor,
+                opened_at: Utc::now(),
+                control_home: homes.control_home().display().to_string(),
+                degraded_from,
+            },
+        })
     }
 }
 
@@ -579,10 +516,11 @@ mod tests {
         (lagging, session)
     }
 
-    /// The rank is still 7: no rung ran, no `user_version` bump. The probe
-    /// is the API's own live attribute, not a test-side sqlite read.
-    fn assert_lagging_rank_untouched(session: &mut Session) {
-        let rec = session.homes.records().unwrap().remove(0);
+    /// The rank is still 7 and the marker unchanged: the window's startup is a
+    /// REGISTRY read now — it opens no store, so it cannot migrate one either.
+    fn assert_lagging_rank_untouched(control: &Path) {
+        let mut records = Homes::load(control).unwrap().records().unwrap();
+        let rec = records.remove(0);
         assert_eq!(rec.schema_version, Some(7), "startup migrated the home");
         assert!(rec.active, "the stored active marker is unchanged");
         assert!(
@@ -594,42 +532,21 @@ mod tests {
         );
     }
 
-    /// R1/R2 quality return: the v7 tasks table has no `human_name` and the
-    /// fixture carries real rows — the task plane reads them (no
-    /// missing-column failure), both through the session and through the
-    /// merged home view.
-    fn assert_lagging_rows_are_read(session: &mut Session) {
-        let projects = session.api.project_list().unwrap();
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].name, "lagging");
-        let tasks = session.api.task_list().unwrap();
-        assert_eq!(tasks.len(), 2, "the lagging home's tasks are readable");
-        assert!(tasks.iter().all(|t| t.human_name.is_none()));
-        let mut view = session.homes.tasks_all(None).unwrap();
-        let block = view
-            .iter_mut()
-            .find(|b| b.available)
-            .expect("the enabled home answers");
-        assert_eq!(block.records.len(), 2);
-        assert!(block.error.is_none());
-    }
-
     #[test]
     fn startup_with_a_stored_active_home_of_an_older_schema_never_migrates_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        let (lagging, mut session) = open_lagging_active_session(dir.path());
+        let (lagging, session) = open_lagging_active_session(dir.path());
 
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
+            std::fs::canonicalize(&session.info.home).unwrap(),
             std::fs::canonicalize(&lagging).unwrap(),
-            "the session holds the stored active home itself"
+            "the session names the stored active home"
         );
         assert!(
             session.info.degraded_from.is_none(),
-            "observation is not a degradation"
+            "a readable registry is not a degradation"
         );
-        assert_lagging_rank_untouched(&mut session);
-        assert_lagging_rows_are_read(&mut session);
+        assert_lagging_rank_untouched(&dir.path().join("control"));
     }
 
     /// R4 quality return: creating a store is the FIRST registration's act.
@@ -673,7 +590,7 @@ mod tests {
             "the bootstrap created a home over a vanished registry record"
         );
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
+            std::fs::canonicalize(&session.info.home).unwrap(),
             std::fs::canonicalize(&control).unwrap(),
             "observation falls back to the control home"
         );
@@ -708,7 +625,7 @@ mod tests {
         let failure = session.info.degraded_from.as_ref().expect("reported");
         assert_eq!(failure.code, devai_api::codes::HOME_NONE_ACTIVE);
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
+            std::fs::canonicalize(&session.info.home).unwrap(),
             std::fs::canonicalize(&control).unwrap(),
             "the session observes the control home, no domain home is picked"
         );
@@ -775,7 +692,7 @@ mod tests {
         assert_eq!(json["message"], failure.message);
         // The session observes through the control home; the record stays.
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
+            std::fs::canonicalize(&session.info.home).unwrap(),
             std::fs::canonicalize(&control).unwrap()
         );
     }
@@ -846,21 +763,23 @@ mod tests {
             "the observer created an empty store over the deleted one"
         );
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
+            std::fs::canonicalize(&session.info.home).unwrap(),
             std::fs::canonicalize(&control).unwrap(),
             "observation falls back to the control home"
         );
-        let entries = session.homes.entries();
+        let entries = Homes::load(&control).unwrap().entries().to_vec();
         assert_eq!(entries.len(), 1, "the launch record still exists");
         assert!(entries[0].active, "the stored active mark is unchanged");
     }
 
-    /// R1/R4 quality return, in acceptance terms: the FIRST RUN of a new
-    /// operator — no control home, no registry, no store in the launch home.
-    /// Startup must create everything it needs (control home + lock anchor +
-    /// registry record + launch store) and return a session instead of the
-    /// old exit-2 path. `open_resolved` is exactly what `main` calls, so a
-    /// session returned here is the "UI opens" verdict of that run.
+    /// The FIRST RUN of a new operator — no control home, no registry, no
+    /// store in the launch home. The WINDOW's startup creates only what a
+    /// machine needs to say where the platform would live: the registry of the
+    /// control home and its record. The home itself (its directory and its
+    /// store) belongs to `devai init` / `devai demon`, so a first run must not
+    /// materialise one — that was the second writer this milestone removed.
+    /// `open_resolved` is exactly what `main` calls, so the session returned
+    /// here is the "UI opens" verdict of that run.
     #[test]
     fn first_ever_launch_registers_a_home_with_no_control_home_on_disk() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -875,23 +794,28 @@ mod tests {
                 .expect("first run must open, not exit 2");
 
         assert_eq!(
-            std::fs::canonicalize(session.api.home()).unwrap(),
-            std::fs::canonicalize(&launch).unwrap(),
-            "the session observes the launch home it just created"
+            session.info.home,
+            launch.display().to_string(),
+            "the session names the launch home the operator pointed at"
         );
         assert!(session.info.degraded_from.is_none());
         let registry = control.join(devai_api::HOMES_FILE);
         assert!(registry.is_file(), "the registry was created on first run");
         let entries = devai_api::Homes::load(&control).unwrap().entries().to_vec();
         assert_eq!(entries.len(), 1, "exactly the launch home is registered");
+        assert!(
+            !launch.exists(),
+            "the window created the home directory: only `devai init` / `devai demon` may"
+        );
         assert!(entries[0].active && entries[0].enabled);
         assert_eq!(
-            std::fs::canonicalize(&entries[0].path).unwrap(),
-            std::fs::canonicalize(&launch).unwrap()
+            entries[0].path,
+            launch.display().to_string(),
+            "the record names the launch path the operator gave"
         );
         assert!(
-            launch.join(DB_FILE_NAME).is_file(),
-            "the launch store was created once — Bootstrap created the home"
+            !launch.join(DB_FILE_NAME).exists(),
+            "the window created a store: only `devai init` / `devai demon` may"
         );
     }
 
